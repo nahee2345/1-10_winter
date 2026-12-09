@@ -1,0 +1,35 @@
+name: Stage 1 prototype smoke check
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Gazebo Harmonic
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl gnupg lsb-release
+          sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
+          sudo apt-get update
+          sudo apt-get install -y gz-harmonic
+      - name: Generate and check SDF
+        run: |
+          python3 scripts/generate_model.py
+          gz sdf -k models/tt02_bumperless/model.sdf
+          gz sdf -k worlds/bench.sdf
+      - name: Headless simulation smoke check
+        run: |
+          mkdir -p results
+          set -o pipefail
+          timeout 90s gz sim -s -r --iterations 2000 worlds/bench.sdf 2>&1 | tee results/smoke.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage1-smoke
+          path: |
+            results/
+            models/
+            worlds/
