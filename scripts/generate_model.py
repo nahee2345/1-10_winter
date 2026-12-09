@@ -67,7 +67,7 @@ def link(m,n,x,y,z,mass,dx,dy,dz):
     for k,v in [('ixx',mass*(dy*dy+dz*dz)/12),('iyy',mass*(dx*dx+dz*dz)/12),('izz',mass*(dx*dx+dy*dy)/12),('ixy',0),('ixz',0),('iyz',0)]: add(a,k,v)
     return l
 def shape(l,n,xyz,size,color,kind='box',collision=True,rotation=(0,0,0)):
-    for tag in (['visual','collision'] if collision else ['visual']):
+    for tag in (['visual','collision'] if collision is True else ['collision'] if collision=='only' else ['visual']):
         a=add(l,tag,name=n+'_'+tag); pose(a,*xyz,*rotation)
         g=add(add(a,'geometry'),kind)
         if kind=='box': add(g,'size',' '.join(map(str,size)))
@@ -76,6 +76,24 @@ def shape(l,n,xyz,size,color,kind='box',collision=True,rotation=(0,0,0)):
             mat=add(a,'material');add(mat,'ambient',color);add(mat,'diffuse',color)
         elif kind=='cylinder':
             ode=add(add(add(a,'surface'),'friction'),'ode');add(ode,'mu',0.8);add(ode,'mu2',0.8)
+def ring_mesh():
+    # annular tread with exact outer/inner radii at vertices; axis Y
+    path=ROOT/'models/tt02_bumperless/meshes/tire.obj'
+    path.parent.mkdir(parents=True,exist_ok=True)
+    N=96; lines=[]
+    for y,r in [(-W/2,D/2),(W/2,D/2),(-W/2,.022),(W/2,.022)]:
+        for i in range(N):
+            a=2*math.pi*i/N
+            lines.append(f'v {r*math.cos(a)} {y} {r*math.sin(a)}')
+    for i in range(N):
+        j=(i+1)%N
+        for a,b,rev in [(0,1,False),(2,3,True),(0,2,True),(1,3,False)]:
+            ids=[a*N+i+1,a*N+j+1,b*N+j+1,b*N+i+1]
+            if rev:ids.reverse()
+            lines.append('f '+' '.join(map(str,ids)))
+    path.write_text('\n'.join(lines)+'\n')
+    return path
+mesh=ring_mesh()
 def joint(m,n,parent,child,axis,limits=None):
     j=add(m,'joint',name=n,type='revolute');add(j,'parent',parent);add(j,'child',child)
     a=add(j,'axis');add(a,'xyz',axis)
@@ -105,6 +123,8 @@ for n,x in [('rear',0),('front',L)]:
             for end in [-1,1]:
                 shape(b,n+'_arm_'+level+'_'+str(side)+'_'+str(end),(x+end*.009,side*.033,z),(.010,.021,.006),'0.2 0.2 0.2 1')
         shape(b,n+'_inboard_upright_'+str(side),(x,side*.043,0),(.012,.003,.033),'0.35 0.35 0.35 1')
+        # Candidate drive shaft/connection visual; no claim of mechanical load path.
+        shape(b,n+'_axle_stub_'+str(side),(x,side*.055,0),(.003,.023),'0.55 0.55 0.55 1','cylinder',False,(math.pi/2,0,0))
         shape(b,n+'_damper_'+str(side),(x,side*0.034,0.021),(0.006,0.046),'0.65 0.65 0.65 1','cylinder',True,(side*0.35,0,0))
 shape(b,'shaft',(L/2,0,0.008),(0.004,0.205),'0.7 0.7 0.7 1','cylinder',False,(0,math.pi/2,0))
 shape(b,'motor',(0.045,-0.034,0.015),(0.018,0.050),'0.55 0.55 0.55 1','cylinder',True,(0,math.pi/2,0))
@@ -116,7 +136,9 @@ for axle,x in [('rear',0),('front',L)]:
         parent='base_link'
         if axle=='front':
             k=link(m,n+'_knuckle',x,y,0,0.02,0.015,0.015,0.02)
-            shape(k,'hub',(0,0,0),(0.014,0.014,0.02),'0.3 0.3 0.3 1',collision=False)
+            shape(k,'hub',(0,0,0),(0.007,.015),'0.3 0.3 0.3 1','cylinder',False,(math.pi/2,0,0))
+            # Candidate inward axle extension follows steering, not a fixed bar across the swept tire.
+            shape(k,'bearing_carrier',(0,-sign*.018,0),(.006,.025),'0.4 0.4 0.4 1','cylinder',False,(math.pi/2,0,0))
             joint(m,n+'_steer',parent,n+'_knuckle','0 0 1',(-INNER_LIMIT,INNER_LIMIT));parent=n+'_knuckle'
         w=link(m,n+'_wheel',x,y,0,0.045,D,W,D)
         # Uniform solid-cylinder approximation, rotation axis Y; not measured tire/rim distribution.
@@ -124,7 +146,12 @@ for axle,x in [('rear',0),('front',L)]:
         axial=.5*.045*(D/2)**2
         transverse=.045*(3*(D/2)**2+W**2)/12
         for key,value in [('ixx',transverse),('iyy',axial),('izz',transverse)]: inertia.find(key).text=str(value)
-        shape(w,'tire',(0,0,0),(D/2,W),'0.07 0.07 0.07 1','cylinder',True,(math.pi/2,0,0))
+        shape(w,'tire',(0,0,0),(D/2,W),'0.07 0.07 0.07 1','cylinder','only',(math.pi/2,0,0))
+        # Visual wheel cavity only: rolling collision retained pending annular physics validation.
+        v=add(w,'visual',name='annular_tread');g=add(add(v,'geometry'),'mesh')
+        add(g,'uri',mesh.as_uri())
+        mat=add(v,'material');add(mat,'ambient','0.07 0.07 0.07 1');add(mat,'diffuse','0.07 0.07 0.07 1')
+        shape(w,'wheel_center',(0,sign*.012,0),(.010,.003),'0.5 0.5 0.5 1','cylinder',False,(math.pi/2,0,0))
         shape(w,'rim',(0,sign*W/2,0),(0.022,0.002),'0.65 0.65 0.65 1','cylinder',False,(math.pi/2,0,0))
         joint(m,n+'_spin',parent,n+'_wheel','0 1 0')
 # Evaluation-only instrumentation. Not exposed as autonomy inputs.
@@ -153,12 +180,31 @@ for filename,name in [('gz-sim-contact-system','gz::sim::systems::Contact'),('gz
 p=add(w,'physics',name='bench_physics',type='ignored');add(p,'max_step_size',0.001);add(p,'real_time_factor',1)
 ground=add(w,'model',name='ground');add(ground,'static','true');g=add(ground,'link',name='ground_link');shape(g,'floor',(0,0,-0.025),(8,8,0.05),'0.35 0.35 0.35 1')
 light=add(w,'light',name='sun',type='directional');pose(light,0,0,5);add(light,'direction','-0.5 0.2 -1');add(light,'diffuse','0.8 0.8 0.8 1')
-pose(m,0,0,D/2+0.002);w.append(m);write(world,ROOT/'worlds/bench.sdf')
+pose(m,0,0,D/2+0.002);w.append(m)
+# Separate rendering world: fixed display vehicle, no ground occlusion for underside.
+# Cameras are evaluation-only, and not the proposed autonomy camera.
+import copy
+render=copy.deepcopy(world);rw=render.find('world');rw.set('name','render_bench')
+rw.remove(rw.find("model[@name='ground']"))
+rm=rw.find("model[@name='tt02_bumperless']");add(rm,'static','true')
+target=(L/2,0,.055)
+views={'front':(.65,0,.13),'rear':(-.40,0,.13),'left':(.1285,.58,.13),'right':(.1285,-.58,.13),'top':(.1285,0,.72),'bottom':(.1285,0,-.58),'oblique':(.52,.43,.38)}
+for name,xyz in views.items():
+    cam=add(rw,'model',name='view_'+name);add(cam,'static','true')
+    dx,dy,dz=[target[j]-xyz[j] for j in range(3)]
+    pose(cam,*xyz,0,-math.atan2(dz,math.hypot(dx,dy)),math.atan2(dy,dx))
+    cl=add(cam,'link',name='camera_link');sen=add(cl,'sensor',name=name,type='camera')
+    add(sen,'always_on','true');add(sen,'update_rate',5);add(sen,'topic','/evaluation/render/'+name)
+    ca=add(sen,'camera');add(ca,'horizontal_fov',.9);im=add(ca,'image');add(im,'width',800);add(im,'height',600);add(im,'format','R8G8B8')
+    clip=add(ca,'clip');add(clip,'near',.01);add(clip,'far',10)
+    save=add(ca,'save',enabled='true');add(save,'path',str(ROOT/'results/render'/name))
+write(render,ROOT/'worlds/render_bench.sdf')
+write(world,ROOT/'worlds/bench.sdf')
 # Static COM and axle reactions (not measured tire loads).
 points=[(base_mass,base_com)]+[(.045,(x,y,0)) for x in (0,L) for y in (-TRACK/2,TRACK/2)]+[(.02,(L,y,0)) for y in (-TRACK/2,TRACK/2)]
 total=sum(p[0] for p in points)
 com=[sum(p[0]*p[1][j] for p in points)/total for j in range(3)]
-report={'mass_profile':args.mass,'mass_kg':total,'com_rear_axle_m':com,'com_ground_height_m':com[2]+D/2,'front_static_fraction':com[0]/L,'left_static_fraction':.5+com[1]/TRACK,'equivalent_limit_deg':28,'inner_candidate_deg':math.degrees(INNER_LIMIT),'outer_candidate_deg':math.degrees(OUTER_LIMIT),'rear_radius_m':R_MIN,'ackermann_samples':[{'command_deg':a,'left_right_deg':[math.degrees(v) for v in ackermann(math.radians(a))]} for a in range(-28,29)],'mass_parts':PARTS+(PAYLOAD if args.mass=='3kg' else []),'limitations':['All mass and mounting values provisional','Payload mass only; no placement clearance claim','No steering actuator or suspension dynamics','Static reactions are analytical, not actual loads']}
+report={'mass_profile':args.mass,'mass_kg':total,'com_rear_axle_m':com,'com_ground_height_m':com[2]+D/2,'front_static_fraction':com[0]/L,'left_static_fraction':.5+com[1]/TRACK,'equivalent_limit_deg':28,'inner_candidate_deg':math.degrees(INNER_LIMIT),'outer_candidate_deg':math.degrees(OUTER_LIMIT),'rear_radius_m':R_MIN,'ackermann_samples':[{'command_deg':a,'left_right_deg':[math.degrees(v) for v in ackermann(math.radians(a))]} for a in range(-28,29)],'mass_parts':PARTS+(PAYLOAD if args.mass=='3kg' else []),'limitations':['All mass and mounting values provisional','Payload mass only; no placement clearance claim','No steering actuator or suspension dynamics; annular tire visual only, solid rolling collision retained; candidate axle stub not validated load path','Static reactions are analytical, not actual loads']}
 out=ROOT/'results';out.mkdir(exist_ok=True);
 manifest=[]
 for l in m.findall('link'):
