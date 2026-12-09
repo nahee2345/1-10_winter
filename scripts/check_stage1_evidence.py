@@ -112,7 +112,7 @@ for name in names:
                         lo=num(axis,'limit_lower');hi=num(axis,'limit_upper')
                         if lo is None or hi is None or lo>=hi:raise ValueError('invalid steering limits')
                     valid+=1
-            except Exception:pass
+            except Exception as e:errors.append('invalid joint sample '+name+': '+str(e));break
     if valid<100:errors.append('insufficient actual joint samples '+name)
 manifest=json.loads(Path('results/contact_manifest.json').read_text())
 model=ET.parse('models/tt02_bumperless/model.sdf').getroot().find('model')
@@ -163,6 +163,7 @@ for topic,kind in [('/world/bench/pose/info','pose'),('/evaluation/odometry','od
 if len(ranges)!=4 or min(b for a,b in ranges)-max(a for a,b in ranges)<10:errors.append('insufficient common sensor time window')
 # Exact tire-ground pair and actual nonzero vertical force. Retain independent
 # load summation requirement; no fabricated contact or heartbeat data.
+wheel_forces={}
 for entry in manifest:
     t=entry['topic']
     expected_name='tt02_bumperless::'+entry['link']+'::'+entry['collision']
@@ -170,19 +171,48 @@ for entry in manifest:
         errors.append('wrong manifest topic '+t)
     if not entry['wheel']:continue
     good=0
+    samples={}
     for msg in messages(t):
-        if len(headers(msg))!=1:continue
+        stamp=headers(msg)
+        if len(stamp)!=1:continue
+        force=0.
         for c in msg.get('contact',[]):
             a=c.get('collision1',[]);b=c.get('collision2',[])
             if len(a)!=1 or len(b)!=1:continue
-            a=a[0].removeprefix('bench::');b=b[0].removeprefix('bench::')
+            def collision_name(value):
+                if isinstance(value,dict):
+                    names=value.get('name',[])
+                    if len(names)!=1 or not isinstance(names[0],str):return None
+                    value=names[0]
+                return value.removeprefix('bench::') if isinstance(value,str) else None
+            a=collision_name(a[0]);b=collision_name(b[0])
+            if a is None or b is None:
+                errors.append('invalid collision identity '+t);continue
             ground='ground::ground_link::floor_collision'
             if {a,b}!={expected_name,ground}:continue
             key='body_1_wrench' if a==expected_name else 'body_2_wrench'
             for w in c.get('wrench',[]):
                 for bw in w.get(key,[]):
-                    if vector(bw,'force') and abs(num(bw['force'][0],'z',0.))>1e-6:good+=1
+                    if vector(bw,'force'):
+                        z=num(bw['force'][0],'z',0.)
+                        if stamp[0]>=1 and z<0:errors.append('negative support force '+t)
+                        force+=z
+        if stamp[0]>=1:
+            if force>1e-6:good+=1
+            samples[round(stamp[0],6)]=force
+    wheel_forces[t]=samples
     if good<100:errors.append('missing exact tire-ground nonzero force '+t)
+if len(wheel_forces)==4:
+    common=set.intersection(*(set(v) for v in wheel_forces.values()))
+    if len(common)<100 or max(common,default=0)-min(common,default=0)<10:
+        errors.append('insufficient common settled wheel contact window')
+    else:
+        mass=sum(float(l.findtext('inertial/mass')) for l in model.findall('link'))
+        weight=mass*9.8
+        totals=[sum(v[t] for v in wheel_forces.values()) for t in common]
+        # Production diagnostic tolerance, not a change to independent acceptance.
+        if any(abs(v-weight)>weight*.05 for v in totals):errors.append('settled wheel forces inconsistent with weight')
+        summary['weight_check']={'expected_N':weight,'mean_N':sum(totals)/len(totals),'max_abs_error_N':max(abs(v-weight) for v in totals),'samples':len(common)}
 report={'summary':summary,'errors':errors,'scope':'conservative evidence gate, not independent PASS'}
 Path('results/evidence_summary.json').write_text(json.dumps(report,indent=2))
 print(json.dumps(report,indent=2))
