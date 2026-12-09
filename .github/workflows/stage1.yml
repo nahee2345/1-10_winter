@@ -18,7 +18,7 @@ jobs:
           sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
           sudo apt-get update
-          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri
+          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri libgz-transport13-dev libgz-msgs10-dev libpng-dev pkg-config g++ time
       - name: Configure model resource path
         run: |
           echo "GZ_SIM_RESOURCE_PATH=$GITHUB_WORKSPACE/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}" >> "$GITHUB_ENV"
@@ -67,16 +67,20 @@ jobs:
           gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: true' >> results/control.log
           for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
           kill -0 "$sim"
-          python3 scripts/check_stage1_evidence.py
+          /usr/bin/time -v -o results/checker_resources.txt python3 scripts/check_stage1_evidence.py
           echo 'Evidence checks only; independent review required.'
       - name: Actual Gazebo camera render attempt
         if: always()
         run: |
           mkdir -p results/render
           export LIBGL_ALWAYS_SOFTWARE=1
-          timeout 90s xvfb-run -a gz sim -v 4 -s -r --iterations 1000 worlds/render_bench.sdf > results/render.log 2>&1
+          g++ -std=c++17 -O2 scripts/capture_render.cc -o /tmp/capture_render $(pkg-config --cflags --libs gz-transport13 gz-msgs10 libpng) -pthread
+          timeout 90s xvfb-run -a gz sim -v 4 -s -r worlds/render_bench.sdf > results/render.log 2>&1 &
+          render_pid=$!
+          trap 'kill "$render_pid" 2>/dev/null || true' EXIT
+          /tmp/capture_render > results/render_capture.log 2>&1
           for view in front rear left right top bottom oblique; do
-            test -n "$(find "results/render/$view" -type f -name '*.png' -print -quit)"
+            test -n "$(find "results/render/$view" -type f -name 'actual.png' -print -quit)"
           done
       - uses: actions/upload-artifact@v4
         if: always()
