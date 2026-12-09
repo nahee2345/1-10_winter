@@ -6,7 +6,55 @@ import math
 ROOT=Path(__file__).resolve().parents[1]
 L,D,W=0.257,0.067,0.027
 TRACK=0.162 # provisional, not inferred from body width
-LIMIT=math.radians(28)
+EQUIVALENT_LIMIT=math.radians(28)
+R_MIN=L/math.tan(EQUIVALENT_LIMIT)
+INNER_LIMIT=math.atan(L/(R_MIN-TRACK/2))
+OUTER_LIMIT=math.atan(L/(R_MIN+TRACK/2))
+# Individual joint limits are simulation candidates, not measured hardware limits.
+def ackermann(delta):
+    if abs(delta)>EQUIVALENT_LIMIT+1e-12: raise ValueError("equivalent steering limit exceeded")
+    if abs(delta)<1e-12: return 0.,0.
+    r=L/math.tan(abs(delta))
+    inner=math.atan(L/(r-TRACK/2))
+    outer=math.atan(L/(r+TRACK/2))
+    return (inner,outer) if delta>0 else (-outer,-inner)
+# Bare chassis mass budget; positions and dimensions in rear-axle frame, SI.
+# Fixed parts are aggregated into base_link using parallel axis theorem.
+PARTS=[
+('tub',.350,(.1285,0,-.006),(.292,.120,.034)),
+('drivetrain',.220,(.1285,0,.008),(.285,.055,.040)),
+('suspension',.110,(.1285,0,.005),(.257,.120,.045)),
+('motor',.180,(.045,-.034,.015),(.050,.036,.036)),
+('servo',.060,(.205,-.031,.014),(.040,.020,.036)),
+]
+# Equipment mass proxies: no equipment collision/visual geometry until placement is reviewed.
+PAYLOAD=[
+('battery',.450,(.135,.035,.025),(.135,.042,.035)),
+('jetson',.450,(.145,-.025,.075),(.100,.080,.045)),
+('lidar',.200,(.145,0,.090),(.070,.070,.050)),
+('camera',.050,(.1285,0,.2665),(.035,.035,.025)),
+('power',.230,(.185,.020,.055),(.070,.050,.035)),
+('mount',.300,(.1285,0,.135),(.110,.100,.230)),
+('wiring_imu_encoder_switches',.180,(.120,0,.045),(.150,.100,.035)),
+]
+import argparse,json
+parser=argparse.ArgumentParser()
+parser.add_argument('--mass',choices=['bare','3kg'],default='3kg')
+args=parser.parse_args()
+def aggregate(l,parts):
+    total=sum(p[1] for p in parts)
+    center=[sum(p[1]*p[2][j] for p in parts)/total for j in range(3)]
+    inertia=[0.]*6
+    for _,mass,xyz,size in parts:
+        x,y,z=[xyz[j]-center[j] for j in range(3)]
+        a,b,c=size
+        terms=[mass*((b*b+c*c)/12+y*y+z*z),mass*((a*a+c*c)/12+x*x+z*z),mass*((a*a+b*b)/12+x*x+y*y),-mass*x*y,-mass*x*z,-mass*y*z]
+        inertia=[u+v for u,v in zip(inertia,terms)]
+    i=l.find('inertial');i.clear();pose(i,*center);add(i,'mass',total)
+    a=add(i,'inertia')
+    for key,value in zip(('ixx','iyy','izz','ixy','ixz','iyz'),inertia):add(a,key,value)
+    return total,center
+
 def add(p,t,v=None,**attrs):
     e=E.SubElement(p,t,attrs)
     if v is not None: e.text=str(v)
@@ -35,20 +83,26 @@ def joint(m,n,parent,child,axis,limits=None):
         lim=add(a,'limit');add(lim,'lower',limits[0]);add(lim,'upper',limits[1])
     return j
 s=E.Element('sdf',version='1.9');m=add(s,'model',name='tt02_bumperless')
-b=link(m,'base_link',0,0,0,0.75,0.30,0.13,0.06)
+b=link(m,'base_link',0,0,0,1,0.30,0.13,0.06)
+base_mass,base_com=aggregate(b,PARTS+(PAYLOAD if args.mass=='3kg' else []))
+# Rear and front wheel wells are formed by a narrow spine and wider central tub.
+# Conservative wheel sweep clearance: inner lateral edge >= TRACK/2 - hypot(D/2,W/2).
+# Full-width region ends 40 mm before each axle; wheel swept radius <=36.2 mm.
 # Model origin at rear axle center; floor is 0.0335 m below it.
 # Tub floor and sidewalls, separate gearbox covers, shaft, motor and servo.
-shape(b,'tub_floor',(L/2,0,-0.013),(0.292,0.120,0.008),'0.12 0.12 0.15 1')
+shape(b,'tub_floor',(L/2,0,-0.013),(L-.080,.120,.008),'0.12 0.12 0.15 1')
+for n,x in [('rear',.01125),('front',L-.01125)]:
+    shape(b,n+'_floor',(x,0,-.013),(.0575,.080,.008),'0.12 0.12 0.15 1')
 for side in [-1,1]:
-    shape(b,'tub_wall_'+str(side),(L/2,side*0.057,0.008),(0.278,0.006,0.034),'0.15 0.15 0.18 1')
+    shape(b,'tub_wall_'+str(side),(L/2,side*0.057,0.008),(L-.080,0.006,0.034),'0.15 0.15 0.18 1')
 for n,x in [('rear',0),('front',L)]:
     shape(b,n+'_gearbox',(x,0,0.008),(0.057,0.055,0.040),'0.2 0.2 0.22 1')
     for side in [-1,1]:
         shape(b,n+'_arm_'+str(side),(x,side*0.045,-0.007),(0.028,0.048,0.009),'0.2 0.2 0.2 1',collision=False)
-        shape(b,n+'_damper_'+str(side),(x,side*0.045,0.021),(0.006,0.046),'0.65 0.65 0.65 1','cylinder',False,(side*0.35,0,0))
+        shape(b,n+'_damper_'+str(side),(x,side*0.034,0.021),(0.006,0.046),'0.65 0.65 0.65 1','cylinder',False,(side*0.35,0,0))
 shape(b,'shaft',(L/2,0,0.008),(0.004,0.205),'0.7 0.7 0.7 1','cylinder',False,(0,math.pi/2,0))
 shape(b,'motor',(0.045,-0.034,0.015),(0.018,0.050),'0.55 0.55 0.55 1','cylinder',True,(0,math.pi/2,0))
-shape(b,'servo',(0.205,-0.031,0.014),(0.040,0.020,0.036),'0.15 0.17 0.22 1')
+shape(b,'servo',(0.195,-0.025,0.014),(0.035,0.020,0.036),'0.15 0.17 0.22 1')
 for axle,x in [('rear',0),('front',L)]:
     for side,sign in [('left',1),('right',-1)]:
         n=axle+'_'+side;y=sign*TRACK/2
@@ -56,7 +110,7 @@ for axle,x in [('rear',0),('front',L)]:
         if axle=='front':
             k=link(m,n+'_knuckle',x,y,0,0.02,0.015,0.015,0.02)
             shape(k,'hub',(0,0,0),(0.014,0.014,0.02),'0.3 0.3 0.3 1',collision=False)
-            joint(m,n+'_steer',parent,n+'_knuckle','0 0 1',(-LIMIT,LIMIT));parent=n+'_knuckle'
+            joint(m,n+'_steer',parent,n+'_knuckle','0 0 1',(-INNER_LIMIT,INNER_LIMIT));parent=n+'_knuckle'
         w=link(m,n+'_wheel',x,y,0,0.045,D,W,D)
         shape(w,'tire',(0,0,0),(D/2,W),'0.07 0.07 0.07 1','cylinder',True,(math.pi/2,0,0))
         shape(w,'rim',(0,sign*W/2,0),(0.022,0.002),'0.65 0.65 0.65 1','cylinder',False,(math.pi/2,0,0))
@@ -71,4 +125,12 @@ p=add(w,'physics',name='bench_physics',type='ignored');add(p,'max_step_size',0.0
 ground=add(w,'model',name='ground');add(ground,'static','true');g=add(ground,'link',name='ground_link');shape(g,'floor',(0,0,-0.025),(8,8,0.05),'0.35 0.35 0.35 1')
 light=add(w,'light',name='sun',type='directional');pose(light,0,0,5);add(light,'direction','-0.5 0.2 -1');add(light,'diffuse','0.8 0.8 0.8 1')
 pose(m,0,0,D/2+0.002);w.append(m);write(world,ROOT/'worlds/bench.sdf')
+# Static COM and axle reactions (not measured tire loads).
+points=[(base_mass,base_com)]+[(.045,(x,y,0)) for x in (0,L) for y in (-TRACK/2,TRACK/2)]+[(.02,(L,y,0)) for y in (-TRACK/2,TRACK/2)]
+total=sum(p[0] for p in points)
+com=[sum(p[0]*p[1][j] for p in points)/total for j in range(3)]
+report={'mass_profile':args.mass,'mass_kg':total,'com_rear_axle_m':com,'com_ground_height_m':com[2]+D/2,'front_static_fraction':com[0]/L,'left_static_fraction':.5+com[1]/TRACK,'equivalent_limit_deg':28,'inner_candidate_deg':math.degrees(INNER_LIMIT),'outer_candidate_deg':math.degrees(OUTER_LIMIT),'rear_radius_m':R_MIN,'ackermann_samples':[{'command_deg':a,'left_right_deg':[math.degrees(v) for v in ackermann(math.radians(a))]} for a in range(-28,29)],'mass_parts':PARTS+(PAYLOAD if args.mass=='3kg' else []),'limitations':['All mass and mounting values provisional','Payload mass only; no placement clearance claim','No steering actuator or suspension dynamics','Static reactions are analytical, not actual loads']}
+out=ROOT/'results';out.mkdir(exist_ok=True);(out/'model_parameters.json').write_text(json.dumps(report,indent=2))
+assert abs(total-(3.0 if args.mass=='3kg' else 1.14))<1e-9
+print(json.dumps(report,indent=2))
 print('Generated prototype; no runtime validation performed.')
