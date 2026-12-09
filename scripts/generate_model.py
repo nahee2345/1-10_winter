@@ -80,7 +80,8 @@ def ring_mesh():
     # annular tread with exact outer/inner radii at vertices; axis Y
     path=ROOT/'models/tt02_bumperless/meshes/tire.obj'
     path.parent.mkdir(parents=True,exist_ok=True)
-    N=96; lines=[]
+    N=96; lines=['mtllib tire.mtl','usemtl rubber']
+    (path.parent/'tire.mtl').write_text('newmtl rubber\nKa 0.07 0.07 0.07\nKd 0.07 0.07 0.07\nKs 0.02 0.02 0.02\n')
     for y,r in [(-W/2,D/2),(W/2,D/2),(-W/2,.022),(W/2,.022)]:
         for i in range(N):
             a=2*math.pi*i/N
@@ -89,7 +90,7 @@ def ring_mesh():
         j=(i+1)%N
         for a,b,rev in [(0,1,False),(2,3,True),(0,2,True),(1,3,False)]:
             ids=[a*N+i+1,a*N+j+1,b*N+j+1,b*N+i+1]
-            if rev:ids.reverse()
+            if not rev:ids.reverse()
             lines.append('f '+' '.join(map(str,ids)))
     path.write_text('\n'.join(lines)+'\n')
     return path
@@ -149,7 +150,7 @@ for axle,x in [('rear',0),('front',L)]:
         shape(w,'tire',(0,0,0),(D/2,W),'0.07 0.07 0.07 1','cylinder','only',(math.pi/2,0,0))
         # Visual wheel cavity only: rolling collision retained pending annular physics validation.
         v=add(w,'visual',name='annular_tread');g=add(add(v,'geometry'),'mesh')
-        add(g,'uri',mesh.as_uri())
+        add(g,'uri','model://tt02_bumperless/meshes/tire.obj')
         mat=add(v,'material');add(mat,'ambient','0.07 0.07 0.07 1');add(mat,'diffuse','0.07 0.07 0.07 1')
         shape(w,'wheel_center',(0,sign*.012,0),(.010,.003),'0.5 0.5 0.5 1','cylinder',False,(math.pi/2,0,0))
         shape(w,'rim',(0,sign*W/2,0),(0.022,0.002),'0.65 0.65 0.65 1','cylinder',False,(math.pi/2,0,0))
@@ -198,6 +199,7 @@ for name,xyz in views.items():
     ca=add(sen,'camera');add(ca,'horizontal_fov',.9);im=add(ca,'image');add(im,'width',800);add(im,'height',600);add(im,'format','R8G8B8')
     clip=add(ca,'clip');add(clip,'near',.01);add(clip,'far',10)
     save=add(ca,'save',enabled='true');add(save,'path',str(ROOT/'results/render'/name))
+    (ROOT/'results/render'/name).mkdir(parents=True,exist_ok=True)
 write(render,ROOT/'worlds/render_bench.sdf')
 write(world,ROOT/'worlds/bench.sdf')
 # Static COM and axle reactions (not measured tire loads).
