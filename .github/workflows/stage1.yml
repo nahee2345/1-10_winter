@@ -24,7 +24,25 @@ jobs:
         run: |
           mkdir -p results
           set -o pipefail
-          timeout 90s gz sim -s -r --iterations 2000 worlds/bench.sdf 2>&1 | tee results/smoke.log
+          # Start paused so pose recording can subscribe before physics starts.
+          gz sim -s worlds/bench.sdf > results/smoke.log 2>&1 &
+          sim=$!
+          trap 'kill "$sim" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if gz service -l | grep -Fxq /world/bench/control; then break; fi
+            sleep 1
+          done
+          gz topic -l > results/topics.txt
+          timeout 90s gz topic -e -t /world/bench/pose/info > results/pose.log &
+          recorder=$!
+          sleep 2
+          gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: false' > results/control.log
+          sleep 15
+          gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: true' >> results/control.log
+          kill "$recorder" 2>/dev/null || true
+          test -s results/pose.log
+          # Evidence collection only: elapsed wall time is not a simulation-time pass.
+          echo 'Physical stability, contacts and simulated duration require independent review.'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
