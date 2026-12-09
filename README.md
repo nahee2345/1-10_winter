@@ -1,0 +1,5 @@
+# Winter 1/10 — TT-02 digital vehicle
+Stage 1 prototype: body, spoiler, body posts and bumpers excluded by project decision. Ubuntu 24.04 / ROS 2 Jazzy / Gazebo Harmonic. No autonomy or sensor placement yet.
+Fixed project inputs: wheelbase 0.257 m, tire diameter 0.067 m, width 0.027 m, equivalent steering limit 28 degrees (interpretation provisional). Tamiya 58645 reference: https://www.tamiya.com/english/products/58645/index.html ; chassis assembly reference: https://www.tamiya.com/cms/english/rc/rcmanual/tt02.pdf
+No physical car available. All remaining dimensions, masses, joint positions and friction are provisional engineering assumptions, not measured or photo-calibrated. See model generator. No simulation test has passed yet.
+Run python3 scripts/generate_model.py then gz sim -r worlds/bench.sdf from repository root. Model is embedded in generated world. Stage 1 is geometry and articulated wheel prototype only; shaft 4WD torque distribution, double-wishbone kinematics, Ackermann control and ROS bridges are not yet implemented. Do not treat as dynamics-validated.
