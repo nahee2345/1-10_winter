@@ -5,6 +5,10 @@ on:
 jobs:
   smoke:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mass: [bare, 3kg]
     steps:
       - uses: actions/checkout@v4
       - name: Install Gazebo Harmonic
@@ -17,7 +21,7 @@ jobs:
           sudo apt-get install -y gz-harmonic
       - name: Generate and check SDF
         run: |
-          python3 scripts/generate_model.py
+          python3 scripts/generate_model.py --mass ${{ matrix.mass }}
           gz sdf -k models/tt02_bumperless/model.sdf
           gz sdf -k worlds/bench.sdf
       - name: Headless simulation smoke check
@@ -33,20 +37,25 @@ jobs:
             sleep 1
           done
           gz topic -l > results/topics.txt
-          timeout 90s gz topic -e -t /world/bench/pose/info > results/pose.log &
-          recorder=$!
+          mkdir -p results/topics
+          pids=()
+          for topic in /world/bench/pose/info /world/bench/stats /evaluation/joints /evaluation/odometry /evaluation/imu $(grep '^/evaluation/contact/' results/topics.txt); do
+            filename=$(echo "$topic" | tr '/' '_')
+            timeout 90s gz topic -e -t "$topic" > "results/topics/$filename.log" &
+            pids+=("$!")
+          done
           sleep 2
           gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: false' > results/control.log
-          sleep 15
+          sleep 22
           gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: true' >> results/control.log
-          kill "$recorder" 2>/dev/null || true
-          test -s results/pose.log
-          # Evidence collection only: elapsed wall time is not a simulation-time pass.
-          echo 'Physical stability, contacts and simulated duration require independent review.'
+          for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+          kill -0 "$sim"
+          python3 scripts/check_stage1_evidence.py
+          echo 'Evidence checks only; independent review required.'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stage1-smoke
+          name: stage1-smoke-${{ matrix.mass }}
           path: |
             results/
             models/
