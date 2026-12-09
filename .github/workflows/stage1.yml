@@ -19,9 +19,15 @@ jobs:
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
           sudo apt-get update
           sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri
+      - name: Configure model resource path
+        run: |
+          echo "GZ_SIM_RESOURCE_PATH=$GITHUB_WORKSPACE/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}" >> "$GITHUB_ENV"
       - name: Generate and check SDF
         run: |
           python3 scripts/generate_model.py --mass ${{ matrix.mass }}
+          test -s models/tt02_bumperless/meshes/tire.obj
+          test -s models/tt02_bumperless/meshes/tire.mtl
+          printf '%s\n' "$GZ_SIM_RESOURCE_PATH" > results/resource_path.txt
           gz sdf -k models/tt02_bumperless/model.sdf
           gz sdf -k worlds/bench.sdf
           gz sdf -k worlds/render_bench.sdf
@@ -33,10 +39,14 @@ jobs:
           gz sim -v 4 -s --physics-engine gz-physics-dartsim-plugin worlds/bench.sdf > results/smoke.log 2>&1 &
           sim=$!
           trap 'kill "$sim" 2>/dev/null || true' EXIT
-          for i in $(seq 1 60); do
-            if gz service -l | grep -Fxq /world/bench/control; then break; fi
+          ready=0
+          for i in $(seq 1 30); do
+            if ! kill -0 "$sim" 2>/dev/null; then cat results/smoke.log; exit 1; fi
+            if timeout 3s gz service -l > results/services.txt && grep -Fxq /world/bench/control results/services.txt; then ready=1; break; fi
             sleep 1
           done
+          if [ "$ready" != 1 ]; then echo "World control unavailable"; cat results/smoke.log; exit 1; fi
+          kill -0 "$sim"
           gz topic -l > results/topics.txt
           gz sim --versions > results/gazebo_versions.txt 2>&1 || true
           dpkg-query -W 'gz-*' 'libgz-*' > results/packages.txt 2>&1 || true
@@ -50,7 +60,10 @@ jobs:
           done
           sleep 2
           gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: false' > results/control.log
-          sleep 22
+          for i in $(seq 1 22); do
+            if ! kill -0 "$sim" 2>/dev/null; then cat results/smoke.log; exit 1; fi
+            sleep 1
+          done
           gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: true' >> results/control.log
           for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
           kill -0 "$sim"
