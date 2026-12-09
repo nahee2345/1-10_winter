@@ -1,0 +1,5 @@
+# 검증팀 문서 및 권한 지침의 소유자: 저장소 소유자.
+# 실제 승인 강제는 GitHub branch protection/ruleset에서 별도로 설정한다.
+/docs/verification/ @nahee2345
+/AGENTS.md @nahee2345
+/.github/CODEOWNERS @nahee2345
