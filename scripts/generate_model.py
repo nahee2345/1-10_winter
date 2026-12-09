@@ -25,7 +25,7 @@ PARTS=[
 ('drivetrain',.220,(.1285,0,.008),(.285,.055,.040)),
 ('suspension',.110,(.1285,0,.005),(.257,.120,.045)),
 ('motor',.180,(.045,-.034,.015),(.050,.036,.036)),
-('servo',.060,(.205,-.031,.014),(.040,.020,.036)),
+('servo',.060,(.195,-.025,.014),(.035,.020,.036)),
 ]
 # Equipment mass proxies: no equipment collision/visual geometry until placement is reviewed.
 PAYLOAD=[
@@ -98,11 +98,18 @@ for side in [-1,1]:
 for n,x in [('rear',0),('front',L)]:
     shape(b,n+'_gearbox',(x,0,0.008),(0.057,0.055,0.040),'0.2 0.2 0.22 1')
     for side in [-1,1]:
-        shape(b,n+'_arm_'+str(side),(x,side*0.045,-0.007),(0.028,0.048,0.009),'0.2 0.2 0.2 1',collision=False)
-        shape(b,n+'_damper_'+str(side),(x,side*0.034,0.021),(0.006,0.046),'0.65 0.65 0.65 1','cylinder',False,(side*0.35,0,0))
+        # Fixed-pose upper/lower wishbone approximations terminating in an inboard upright.
+        # Tire uses a conservative solid cylinder envelope.
+        # Arms stop inside the envelope's minimum lateral sweep; hub connection is a separate interface.
+        for level,z in [('lower',-.012),('upper',.015)]:
+            for end in [-1,1]:
+                shape(b,n+'_arm_'+level+'_'+str(side)+'_'+str(end),(x+end*.009,side*.033,z),(.010,.021,.006),'0.2 0.2 0.2 1')
+        shape(b,n+'_inboard_upright_'+str(side),(x,side*.043,0),(.012,.003,.033),'0.35 0.35 0.35 1')
+        shape(b,n+'_damper_'+str(side),(x,side*0.034,0.021),(0.006,0.046),'0.65 0.65 0.65 1','cylinder',True,(side*0.35,0,0))
 shape(b,'shaft',(L/2,0,0.008),(0.004,0.205),'0.7 0.7 0.7 1','cylinder',False,(0,math.pi/2,0))
 shape(b,'motor',(0.045,-0.034,0.015),(0.018,0.050),'0.55 0.55 0.55 1','cylinder',True,(0,math.pi/2,0))
-shape(b,'servo',(0.195,-0.025,0.014),(0.035,0.020,0.036),'0.15 0.17 0.22 1')
+servo=next(p for p in PARTS if p[0]=='servo')
+shape(b,'servo',servo[2],servo[3],'0.15 0.17 0.22 1')
 for axle,x in [('rear',0),('front',L)]:
     for side,sign in [('left',1),('right',-1)]:
         n=axle+'_'+side;y=sign*TRACK/2
@@ -112,15 +119,37 @@ for axle,x in [('rear',0),('front',L)]:
             shape(k,'hub',(0,0,0),(0.014,0.014,0.02),'0.3 0.3 0.3 1',collision=False)
             joint(m,n+'_steer',parent,n+'_knuckle','0 0 1',(-INNER_LIMIT,INNER_LIMIT));parent=n+'_knuckle'
         w=link(m,n+'_wheel',x,y,0,0.045,D,W,D)
+        # Uniform solid-cylinder approximation, rotation axis Y; not measured tire/rim distribution.
+        inertia=w.find('inertial/inertia')
+        axial=.5*.045*(D/2)**2
+        transverse=.045*(3*(D/2)**2+W**2)/12
+        for key,value in [('ixx',transverse),('iyy',axial),('izz',transverse)]: inertia.find(key).text=str(value)
         shape(w,'tire',(0,0,0),(D/2,W),'0.07 0.07 0.07 1','cylinder',True,(math.pi/2,0,0))
         shape(w,'rim',(0,sign*W/2,0),(0.022,0.002),'0.65 0.65 0.65 1','cylinder',False,(math.pi/2,0,0))
         joint(m,n+'_spin',parent,n+'_wheel','0 1 0')
+# Evaluation-only instrumentation. Not exposed as autonomy inputs.
+plugin=add(m,'plugin',filename='gz-sim-joint-state-publisher-system',name='gz::sim::systems::JointStatePublisher')
+add(plugin,'topic','/evaluation/joints')
+for l in m.findall('link'):
+    sensor=add(l,'sensor',name=l.attrib['name']+'_odometry',type='imu') if l.attrib['name']=='base_link' else None
+    if sensor is not None:
+        add(sensor,'always_on','true');add(sensor,'update_rate',50);add(sensor,'topic','/evaluation/imu')
+    for c in l.findall('collision'):
+        sensor=add(l,'sensor',name=c.attrib['name']+'_contact',type='contact')
+        add(sensor,'always_on','true');add(sensor,'update_rate',100)
+        add(sensor,'topic','/evaluation/contact/'+l.attrib['name']+'/'+c.attrib['name'])
+        add(add(sensor,'contact'),'collision',c.attrib['name'])
+odom=add(m,'plugin',filename='gz-sim-odometry-publisher-system',name='gz::sim::systems::OdometryPublisher')
+add(odom,'odom_topic','/evaluation/odometry');add(odom,'dimensions',3);add(odom,'odom_publish_frequency',50)
 def write(root,path):
     path.parent.mkdir(parents=True,exist_ok=True); E.indent(root);E.ElementTree(root).write(path,encoding='utf-8',xml_declaration=True)
 write(s,ROOT/'models/tt02_bumperless/model.sdf')
 c=E.Element('model');add(c,'name','TT-02 bumperless prototype');add(c,'version','0.1');add(c,'sdf','model.sdf',version='1.9');write(c,ROOT/'models/tt02_bumperless/model.config')
 world=E.Element('sdf',version='1.9');w=add(world,'world',name='bench')
 for filename,name in [('gz-sim-physics-system','gz::sim::systems::Physics'),('gz-sim-user-commands-system','gz::sim::systems::UserCommands'),('gz-sim-scene-broadcaster-system','gz::sim::systems::SceneBroadcaster')]:add(w,'plugin',filename=filename,name=name)
+for filename,name in [('gz-sim-contact-system','gz::sim::systems::Contact'),('gz-sim-imu-system','gz::sim::systems::Imu'),('gz-sim-sensors-system','gz::sim::systems::Sensors')]:
+    plugin=add(w,'plugin',filename=filename,name=name)
+    if filename=='gz-sim-sensors-system':add(plugin,'render_engine','ogre2')
 p=add(w,'physics',name='bench_physics',type='ignored');add(p,'max_step_size',0.001);add(p,'real_time_factor',1)
 ground=add(w,'model',name='ground');add(ground,'static','true');g=add(ground,'link',name='ground_link');shape(g,'floor',(0,0,-0.025),(8,8,0.05),'0.35 0.35 0.35 1')
 light=add(w,'light',name='sun',type='directional');pose(light,0,0,5);add(light,'direction','-0.5 0.2 -1');add(light,'diffuse','0.8 0.8 0.8 1')
