@@ -23,7 +23,7 @@ def ackermann(delta):
 PARTS=[
 ('tub',.350,(.1285,0,-.006),(.292,.120,.034)),
 ('drivetrain',.220,(.1285,0,.008),(.285,.055,.040)),
-('suspension',.110,(.1285,0,.005),(.257,.120,.045)),
+('suspension_fixed_dampers',.030,(.1285,0,.005),(.257,.120,.045)),
 ('motor',.180,(.045,-.034,.015),(.050,.036,.036)),
 ('servo',.060,(.195,-.025,.014),(.035,.020,.036)),
 ]
@@ -117,15 +117,6 @@ for side in [-1,1]:
 for n,x in [('rear',0),('front',L)]:
     shape(b,n+'_gearbox',(x,0,0.008),(0.057,0.055,0.040),'0.2 0.2 0.22 1')
     for side in [-1,1]:
-        # Fixed-pose upper/lower wishbone approximations terminating in an inboard upright.
-        # Tire uses a conservative solid cylinder envelope.
-        # Arms stop inside the envelope's minimum lateral sweep; hub connection is a separate interface.
-        for level,z in [('lower',-.012),('upper',.015)]:
-            for end in [-1,1]:
-                shape(b,n+'_arm_'+level+'_'+str(side)+'_'+str(end),(x+end*.009,side*.033,z),(.010,.021,.006),'0.2 0.2 0.2 1')
-        shape(b,n+'_inboard_upright_'+str(side),(x,side*.043,0),(.012,.003,.033),'0.35 0.35 0.35 1')
-        # Candidate drive shaft/connection visual; no claim of mechanical load path.
-        shape(b,n+'_axle_stub_'+str(side),(x,side*.055,0),(.003,.023),'0.55 0.55 0.55 1','cylinder',False,(math.pi/2,0,0))
         shape(b,n+'_damper_'+str(side),(x,side*0.034,0.021),(0.006,0.046),'0.65 0.65 0.65 1','cylinder',True,(side*0.35,0,0))
 shape(b,'shaft',(L/2,0,0.008),(0.004,0.205),'0.7 0.7 0.7 1','cylinder',False,(0,math.pi/2,0))
 shape(b,'motor',(0.045,-0.034,0.015),(0.018,0.050),'0.55 0.55 0.55 1','cylinder',True,(0,math.pi/2,0))
@@ -134,25 +125,47 @@ shape(b,'servo',servo[2],servo[3],'0.15 0.17 0.22 1')
 for axle,x in [('rear',0),('front',L)]:
     for side,sign in [('left',1),('right',-1)]:
         n=axle+'_'+side;y=sign*TRACK/2
-        parent='base_link'
+        # Fixed-pose load-path candidate: arms are a physical link, not a visual
+        # bridge. Suspension articulation and closed-loop wishbone motion deferred.
+        arm=link(m,n+'_arm_support',x,sign*.037,0,.015,.030,.035,.036)
+        for level,z in [('lower',-.012),('upper',.015)]:
+            for end in [-1,1]:
+                shape(arm,level+'_'+str(end),(end*.009,0,z),(.010,.028,.006),'0.2 0.2 0.2 1')
+        shape(arm,'upright_support',(0,sign*.014,0),(.012,.006,.033),'0.35 0.35 0.35 1')
+        # Short link to steering pivot; within the open center of the tire.
+        shape(arm,'pivot_support',(0,sign*.022,0),(.010,.016,.010),'0.4 0.4 0.4 1')
+        fix=add(m,'joint',name=n+'_arm_fixed',type='fixed')
+        add(fix,'parent','base_link');add(fix,'child',n+'_arm_support')
+        parent=n+'_arm_support'
         if axle=='front':
-            k=link(m,n+'_knuckle',x,y,0,0.02,0.015,0.015,0.02)
-            shape(k,'hub',(0,0,0),(0.007,.015),'0.3 0.3 0.3 1','cylinder',False,(math.pi/2,0,0))
-            # Candidate inward axle extension follows steering, not a fixed bar across the swept tire.
-            shape(k,'bearing_carrier',(0,-sign*.018,0),(.006,.025),'0.4 0.4 0.4 1','cylinder',False,(math.pi/2,0,0))
+            # Steering axis remains at wheel center (zero scrub candidate).
+            k=link(m,n+'_knuckle',x,y,0,.020,.015,.043,.020)
+            shape(k,'bearing_carrier',(0,-sign*.012,0),(.006,.027),'0.4 0.4 0.4 1','cylinder',True,(math.pi/2,0,0))
+            shape(k,'inner_pivot',(0,-sign*.024,0),(.010,.010,.019),'0.3 0.3 0.3 1')
             joint(m,n+'_steer',parent,n+'_knuckle','0 0 1',(-INNER_LIMIT,INNER_LIMIT));parent=n+'_knuckle'
+        else:
+            k=link(m,n+'_upright',x,y,0,.010,.015,.043,.020)
+            shape(k,'bearing_carrier',(0,-sign*.012,0),(.006,.027),'0.4 0.4 0.4 1','cylinder',True,(math.pi/2,0,0))
+            shape(k,'inner_pivot',(0,-sign*.024,0),(.010,.010,.019),'0.3 0.3 0.3 1')
+            fix=add(m,'joint',name=n+'_upright_fixed',type='fixed')
+            add(fix,'parent',parent);add(fix,'child',n+'_upright')
+            parent=n+'_upright'
         w=link(m,n+'_wheel',x,y,0,0.045,D,W,D)
         # Uniform solid-cylinder approximation, rotation axis Y; not measured tire/rim distribution.
         inertia=w.find('inertial/inertia')
         axial=.5*.045*(D/2)**2
         transverse=.045*(3*(D/2)**2+W**2)/12
         for key,value in [('ixx',transverse),('iyy',axial),('izz',transverse)]: inertia.find(key).text=str(value)
-        shape(w,'tire',(0,0,0),(D/2,W),'0.07 0.07 0.07 1','cylinder','only',(math.pi/2,0,0))
+        # Single nonconvex annular collision candidate. DART cavity retention
+        # must be independently demonstrated; never infer it from the mesh alone.
+        collision=add(w,'collision',name='tire_collision')
+        geo=add(add(collision,'geometry'),'mesh');add(geo,'uri','model://tt02_bumperless/meshes/tire.obj')
+        ode=add(add(add(collision,'surface'),'friction'),'ode');add(ode,'mu',.8);add(ode,'mu2',.8)
         # Visual wheel cavity only: rolling collision retained pending annular physics validation.
         v=add(w,'visual',name='annular_tread');g=add(add(v,'geometry'),'mesh')
         add(g,'uri','model://tt02_bumperless/meshes/tire.obj')
         mat=add(v,'material');add(mat,'ambient','0.07 0.07 0.07 1');add(mat,'diffuse','0.07 0.07 0.07 1')
-        shape(w,'wheel_center',(0,sign*.012,0),(.010,.003),'0.5 0.5 0.5 1','cylinder',False,(math.pi/2,0,0))
+        shape(w,'wheel_center',(0,sign*.012,0),(.010,.003),'0.5 0.5 0.5 1','cylinder',True,(math.pi/2,0,0))
         shape(w,'rim',(0,sign*W/2,0),(0.022,0.002),'0.65 0.65 0.65 1','cylinder',False,(math.pi/2,0,0))
         joint(m,n+'_spin',parent,n+'_wheel','0 1 0')
 # Evaluation-only instrumentation. Not exposed as autonomy inputs.
@@ -178,6 +191,7 @@ for filename,name in [('gz-sim-physics-system','gz::sim::systems::Physics'),('gz
 for filename,name in [('gz-sim-contact-system','gz::sim::systems::Contact'),('gz-sim-imu-system','gz::sim::systems::Imu'),('gz-sim-sensors-system','gz::sim::systems::Sensors')]:
     plugin=add(w,'plugin',filename=filename,name=name)
     if filename=='gz-sim-sensors-system':add(plugin,'render_engine','ogre2')
+add(w,'gravity','0 0 -9.8')
 p=add(w,'physics',name='bench_physics',type='ignored');add(p,'max_step_size',0.001);add(p,'real_time_factor',1)
 ground=add(w,'model',name='ground');add(ground,'static','true');g=add(ground,'link',name='ground_link');shape(g,'floor',(0,0,-0.025),(8,8,0.05),'0.35 0.35 0.35 1')
 light=add(w,'light',name='sun',type='directional');pose(light,0,0,5);add(light,'direction','-0.5 0.2 -1');add(light,'diffuse','0.8 0.8 0.8 1')
@@ -203,16 +217,20 @@ for name,xyz in views.items():
 write(render,ROOT/'worlds/render_bench.sdf')
 write(world,ROOT/'worlds/bench.sdf')
 # Static COM and axle reactions (not measured tire loads).
-points=[(base_mass,base_com)]+[(.045,(x,y,0)) for x in (0,L) for y in (-TRACK/2,TRACK/2)]+[(.02,(L,y,0)) for y in (-TRACK/2,TRACK/2)]
+points=[]
+for l in m.findall('link'):
+    lp=[float(v) for v in l.findtext('pose').split()[:3]]
+    ip=[float(v) for v in l.findtext('inertial/pose','0 0 0 0 0 0').split()[:3]]
+    points.append((float(l.findtext('inertial/mass')),[a+b for a,b in zip(lp,ip)]))
 total=sum(p[0] for p in points)
 com=[sum(p[0]*p[1][j] for p in points)/total for j in range(3)]
-report={'mass_profile':args.mass,'mass_kg':total,'com_rear_axle_m':com,'com_ground_height_m':com[2]+D/2,'front_static_fraction':com[0]/L,'left_static_fraction':.5+com[1]/TRACK,'equivalent_limit_deg':28,'inner_candidate_deg':math.degrees(INNER_LIMIT),'outer_candidate_deg':math.degrees(OUTER_LIMIT),'rear_radius_m':R_MIN,'ackermann_samples':[{'command_deg':a,'left_right_deg':[math.degrees(v) for v in ackermann(math.radians(a))]} for a in range(-28,29)],'mass_parts':PARTS+(PAYLOAD if args.mass=='3kg' else []),'limitations':['All mass and mounting values provisional','Payload mass only; no placement clearance claim','No steering actuator or suspension dynamics; annular tire visual only, solid rolling collision retained; candidate axle stub not validated load path','Static reactions are analytical, not actual loads']}
+report={'mass_profile':args.mass,'mass_kg':total,'com_rear_axle_m':com,'com_ground_height_m':com[2]+D/2,'front_static_fraction':com[0]/L,'left_static_fraction':.5+com[1]/TRACK,'equivalent_limit_deg':28,'inner_candidate_deg':math.degrees(INNER_LIMIT),'outer_candidate_deg':math.degrees(OUTER_LIMIT),'rear_radius_m':R_MIN,'ackermann_samples':[{'command_deg':a,'left_right_deg':[math.degrees(v) for v in ackermann(math.radians(a))]} for a in range(-28,29)],'mass_parts':PARTS+(PAYLOAD if args.mass=='3kg' else []),'limitations':['All mass and mounting values provisional','Payload mass only; no placement clearance claim','Fixed-pose arm-support and upright load path candidate; no moving double wishbone or steering actuator; annular collision requires DART cavity and contact tests','Static reactions are analytical, not actual loads']}
 out=ROOT/'results';out.mkdir(exist_ok=True);
 manifest=[]
 for l in m.findall('link'):
     for c in l.findall('collision'):
         name=l.attrib['name']; collision=c.attrib['name']
-        manifest.append({'link':name,'collision':collision,'topic':f'/world/bench/model/tt02_bumperless/link/{name}/sensor/{collision}_contact/contact','wheel':name.endswith('_wheel')})
+        manifest.append({'link':name,'collision':collision,'topic':f'/world/bench/model/tt02_bumperless/link/{name}/sensor/{collision}_contact/contact','wheel':name.endswith('_wheel') and collision=='tire_collision'})
 (out/'contact_manifest.json').write_text(json.dumps(manifest,indent=2))
 (out/'model_parameters.json').write_text(json.dumps(report,indent=2))
 assert abs(total-(3.0 if args.mass=='3kg' else 1.14))<1e-9
