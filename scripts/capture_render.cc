@@ -7,6 +7,9 @@
 #include <mutex>
 #include <set>
 #include <iostream>
+#include <vector>
+#include <functional>
+#include <string>
 int main(){
   gz::transport::Node node;
   std::mutex mutex;
