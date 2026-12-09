@@ -6,6 +6,10 @@ import xml.etree.ElementTree as ET
 root=Path("results/topics")
 errors=[]
 summary={}
+MAX_SAMPLE_GAP=.25 # diagnostic allowance, not independent acceptance
+MODEL_PATH=Path('models/tt02_bumperless/model.sdf')
+model=ET.parse(MODEL_PATH).getroot().find('model')
+steering_limits={j.get('name'):(float(j.findtext('axis/limit/lower')),float(j.findtext('axis/limit/upper'))) for j in model.findall('joint') if j.get('name').endswith('_steer')}
 # gz topic echo uses protobuf text format. Preserve repeated fields and message nesting.
 token=re.compile(r'"(?:\\.|[^"\\])*"|[{}:]|[^\s{}:]+')
 def parse(text):
@@ -34,22 +38,21 @@ def read(topic):
 def messages(topic, boundary='header'):
     # Split at top-level message boundary, not nested contact headers.
     p=root/(topic.replace('/','_')+'.log')
-    if not p.exists():return []
-    lines=p.read_text().splitlines()
-    chunks=[]; current=[]
-    for line in lines:
-        if re.match(r'^'+boundary+r'\s*\{',line) and current:
-            chunks.append('\n'.join(current));current=[]
-        if line.strip():current.append(line)
-    if current:chunks.append('\n'.join(current))
-    out=[]
-    for chunk in chunks:
+    if not p.exists():return
+    def chunks():
+        current=[]
+        with p.open() as stream:
+            for line in stream:
+                if re.match(r'^'+boundary+r'\s*\{',line) and current:
+                    yield ''.join(current);current=[]
+                if line.strip():current.append(line)
+        if current:yield ''.join(current)
+    for chunk in chunks():
         try:
             data=parse(chunk)
             if len(data.get(boundary,[]))!=1:raise ValueError('missing/duplicate message boundary')
-            out.append(data)
+            yield data
         except Exception as e:errors.append(f'{topic}: invalid message {e}')
-    return out
 def walk(obj):
     for key,values in obj.items():
         for v in values:
@@ -85,7 +88,9 @@ def stamps(items):
 def coverage(ts,label,min_samples=100):
     if len(set(ts))<min_samples or not ts or max(ts)-min(ts)<10 or any(b<a for a,b in zip(ts,ts[1:])):
         errors.append(label+": insufficient or reversed timestamp coverage")
-    summary[label]={'samples':len(ts),'duration_s':max(ts)-min(ts) if ts else 0}
+    gaps=[b-a for a,b in zip(ts,ts[1:])]
+    if gaps and max(gaps)>MAX_SAMPLE_GAP:errors.append(label+': excessive sample gap')
+    summary[label]={'samples':len(ts),'duration_s':max(ts)-min(ts) if ts else 0,'max_gap_s':max(gaps,default=0)}
 def headers(obj):return stamps([s for h in obj.get('header',[]) if isinstance(h,dict) for s in h.get('stamp',[])])
 stats=read('/world/bench/stats');finite(stats,'stats');coverage(stamps(stats.get('sim_time',[])),'clock',20)
 pose=read('/world/bench/pose/info');finite(pose,'pose');coverage(headers(pose),'pose')
@@ -111,11 +116,13 @@ for name in names:
                     if name.endswith('_steer'):
                         lo=num(axis,'limit_lower');hi=num(axis,'limit_upper')
                         if lo is None or hi is None or lo>=hi:raise ValueError('invalid steering limits')
+                        elo,ehi=steering_limits[name]
+                        if not math.isclose(lo,elo,abs_tol=1e-5) or not math.isclose(hi,ehi,abs_tol=1e-5):raise ValueError('steering limit differs from SDF')
+                        if not lo-1e-6<=num(axis,'position',0.)<=hi+1e-6:raise ValueError('steering position outside limit')
                     valid+=1
             except Exception as e:errors.append('invalid joint sample '+name+': '+str(e));break
     if valid<100:errors.append('insufficient actual joint samples '+name)
 manifest=json.loads(Path('results/contact_manifest.json').read_text())
-model=ET.parse('models/tt02_bumperless/model.sdf').getroot().find('model')
 expected={(l.get('name'),c.get('name')) for l in model.findall('link') for c in l.findall('collision')}
 if {(x['link'],x['collision']) for x in manifest}!=expected or len(manifest)!=len(expected):errors.append('contact manifest does not match SDF')
 if sum(x['wheel'] for x in manifest)!=4:errors.append('not four wheel contact sensors')
@@ -141,7 +148,8 @@ for entry in manifest:
             errors.append('chassis ground contact '+t)
 # Cross-stream validation at individual message level; event-driven chassis streams
 # are not promoted to PASS on empty files. A physics-system heartbeat is still required.
-ranges=[]
+clock_ts=stamps(stats.get('sim_time',[]))
+ranges=[(min(clock_ts),max(clock_ts))] if clock_ts else []
 for topic,kind in [('/world/bench/pose/info','pose'),('/evaluation/odometry','odom'),('/evaluation/imu','imu'),('/evaluation/joints','joint')]:
     ts=[]
     for msg in messages(topic):
@@ -160,7 +168,7 @@ for topic,kind in [('/world/bench/pose/info','pose'),('/evaluation/odometry','od
             js=msg.get('joint',[]);ok=all(sum(n in j.get('name',[]) for j in js)==1 for n in names)
         if not ok:errors.append(topic+': invalid payload at '+str(stamp[0]));break
     if ts:ranges.append((min(ts),max(ts)))
-if len(ranges)!=4 or min(b for a,b in ranges)-max(a for a,b in ranges)<10:errors.append('insufficient common sensor time window')
+if len(ranges)!=5 or min(b for a,b in ranges)-max(a for a,b in ranges)<10:errors.append('insufficient common sensor time window')
 # Exact tire-ground pair and actual nonzero vertical force. Retain independent
 # load summation requirement; no fabricated contact or heartbeat data.
 wheel_forces={}
@@ -172,10 +180,13 @@ for entry in manifest:
     if not entry['wheel']:continue
     good=0
     samples={}
+    contact_times=[]
     for msg in messages(t):
         stamp=headers(msg)
         if len(stamp)!=1:continue
         force=0.
+        seen_contacts=set()
+        contact_times.append(stamp[0])
         for c in msg.get('contact',[]):
             a=c.get('collision1',[]);b=c.get('collision2',[])
             if len(a)!=1 or len(b)!=1:continue
@@ -191,7 +202,16 @@ for entry in manifest:
             ground='ground::ground_link::floor_collision'
             if {a,b}!={expected_name,ground}:continue
             key='body_1_wrench' if a==expected_name else 'body_2_wrench'
-            for w in c.get('wrench',[]):
+            positions=c.get('position',[])
+            normals=c.get('normal',[])
+            wrenches=c.get('wrench',[])
+            for idx,w in enumerate(wrenches):
+                if idx<len(positions):
+                    point=positions[idx]
+                    normal=normals[idx] if idx<len(normals) else {}
+                    sig=json.dumps([sorted([a,b]),point,normal],sort_keys=True)
+                    if sig in seen_contacts:errors.append('duplicate physical contact point '+t);continue
+                    seen_contacts.add(sig)
                 for bw in w.get(key,[]):
                     if vector(bw,'force'):
                         z=num(bw['force'][0],'z',0.)
@@ -199,8 +219,15 @@ for entry in manifest:
                         force+=z
         if stamp[0]>=1:
             if force>1e-6:good+=1
-            samples[round(stamp[0],6)]=force
+            else:errors.append('settled wheel lost support '+t)
+            k=round(stamp[0],6)
+            if k in samples:
+                if not math.isclose(samples[k],force,rel_tol=1e-7,abs_tol=1e-7):errors.append('conflicting duplicate timestamp '+t)
+                # Preserve first measurement; never overwrite.
+            else:samples[k]=force
     wheel_forces[t]=samples
+    coverage(contact_times,t+' message times')
+    if samples:ranges.append((min(samples),max(samples)))
     if good<100:errors.append('missing exact tire-ground nonzero force '+t)
 if len(wheel_forces)==4:
     common=set.intersection(*(set(v) for v in wheel_forces.values()))
@@ -213,6 +240,8 @@ if len(wheel_forces)==4:
         # Production diagnostic tolerance, not a change to independent acceptance.
         if any(abs(v-weight)>weight*.05 for v in totals):errors.append('settled wheel forces inconsistent with weight')
         summary['weight_check']={'expected_N':weight,'mean_N':sum(totals)/len(totals),'max_abs_error_N':max(abs(v-weight) for v in totals),'samples':len(common)}
+if len(ranges)!=9 or min(b for a,b in ranges)-max(a for a,b in ranges)<10:
+    errors.append('clock, state and four wheel streams have insufficient common time')
 report={'summary':summary,'errors':errors,'scope':'conservative evidence gate, not independent PASS'}
 Path('results/evidence_summary.json').write_text(json.dumps(report,indent=2))
 print(json.dumps(report,indent=2))
