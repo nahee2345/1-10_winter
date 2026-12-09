@@ -137,7 +137,7 @@ for l in m.findall('link'):
     for c in l.findall('collision'):
         sensor=add(l,'sensor',name=c.attrib['name']+'_contact',type='contact')
         add(sensor,'always_on','true');add(sensor,'update_rate',100)
-        add(sensor,'topic','/evaluation/contact/'+l.attrib['name']+'/'+c.attrib['name'])
+        add(sensor,'topic','/world/bench/model/tt02_bumperless/link/'+l.attrib['name']+'/sensor/'+c.attrib['name']+'_contact/contact')
         add(add(sensor,'contact'),'collision',c.attrib['name'])
 odom=add(m,'plugin',filename='gz-sim-odometry-publisher-system',name='gz::sim::systems::OdometryPublisher')
 add(odom,'odom_topic','/evaluation/odometry');add(odom,'dimensions',3);add(odom,'odom_publish_frequency',50)
@@ -159,7 +159,14 @@ points=[(base_mass,base_com)]+[(.045,(x,y,0)) for x in (0,L) for y in (-TRACK/2,
 total=sum(p[0] for p in points)
 com=[sum(p[0]*p[1][j] for p in points)/total for j in range(3)]
 report={'mass_profile':args.mass,'mass_kg':total,'com_rear_axle_m':com,'com_ground_height_m':com[2]+D/2,'front_static_fraction':com[0]/L,'left_static_fraction':.5+com[1]/TRACK,'equivalent_limit_deg':28,'inner_candidate_deg':math.degrees(INNER_LIMIT),'outer_candidate_deg':math.degrees(OUTER_LIMIT),'rear_radius_m':R_MIN,'ackermann_samples':[{'command_deg':a,'left_right_deg':[math.degrees(v) for v in ackermann(math.radians(a))]} for a in range(-28,29)],'mass_parts':PARTS+(PAYLOAD if args.mass=='3kg' else []),'limitations':['All mass and mounting values provisional','Payload mass only; no placement clearance claim','No steering actuator or suspension dynamics','Static reactions are analytical, not actual loads']}
-out=ROOT/'results';out.mkdir(exist_ok=True);(out/'model_parameters.json').write_text(json.dumps(report,indent=2))
+out=ROOT/'results';out.mkdir(exist_ok=True);
+manifest=[]
+for l in m.findall('link'):
+    for c in l.findall('collision'):
+        name=l.attrib['name']; collision=c.attrib['name']
+        manifest.append({'link':name,'collision':collision,'topic':f'/world/bench/model/tt02_bumperless/link/{name}/sensor/{collision}_contact/contact','wheel':name.endswith('_wheel')})
+(out/'contact_manifest.json').write_text(json.dumps(manifest,indent=2))
+(out/'model_parameters.json').write_text(json.dumps(report,indent=2))
 assert abs(total-(3.0 if args.mass=='3kg' else 1.14))<1e-9
 print(json.dumps(report,indent=2))
 print('Generated prototype; no runtime validation performed.')
