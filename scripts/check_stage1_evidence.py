@@ -69,6 +69,7 @@ def finite(obj,topic):
 def num(obj,key,default=None):
     v=obj.get(key,[])
     if not v:return default
+    if len(v)!=1:raise ValueError('duplicate scalar '+key)
     n=float(v[0])
     if not math.isfinite(n):raise ValueError("nonfinite "+key)
     return n
@@ -84,7 +85,17 @@ def quaternion(obj,key):
     try:return abs(sum(num(q[0],k,0.)**2 for k in ('x','y','z','w'))-1)<.01
     except Exception:return False
 def stamps(items):
-    return [num(x,'sec',0)+num(x,'nsec',0)*1e-9 for x in items if isinstance(x,dict)]
+    out=[]
+    for x in items:
+        try:
+            if not isinstance(x,dict):raise ValueError('invalid timestamp object')
+            sec=x.get('sec',['0']);ns=x.get('nsec',['0'])
+            if len(sec)!=1 or len(ns)!=1 or not re.fullmatch(r'\d+',str(sec[0])) or not re.fullmatch(r'\d+',str(ns[0])):raise ValueError('invalid timestamp integer')
+            a,b=int(sec[0]),int(ns[0])
+            if b>=1000000000:raise ValueError('invalid nanosecond range')
+            out.append((a*1000000000+b)/1e9)
+        except Exception as e:errors.append(str(e))
+    return out
 def coverage(ts,label,min_samples=100):
     if len(set(ts))<min_samples or not ts or max(ts)-min(ts)<10 or any(b<a for a,b in zip(ts,ts[1:])):
         errors.append(label+": insufficient or reversed timestamp coverage")
@@ -166,6 +177,10 @@ for topic,kind in [('/world/bench/pose/info','pose'),('/evaluation/odometry','od
             ok=vector(msg,'linear_acceleration') and vector(msg,'angular_velocity') and quaternion(msg,'orientation')
         else:
             js=msg.get('joint',[]);ok=all(sum(n in j.get('name',[]) for j in js)==1 for n in names)
+            for j in js:
+                if any(n in j.get('name',[]) for n in names):
+                    ax=j.get('axis1',[])
+                    if len(ax)!=1 or not isinstance(ax[0],dict):ok=False
         if not ok:errors.append(topic+': invalid payload at '+str(stamp[0]));break
     if ts:ranges.append((min(ts),max(ts)))
 if len(ranges)!=5 or min(b for a,b in ranges)-max(a for a,b in ranges)<10:errors.append('insufficient common sensor time window')
@@ -205,6 +220,8 @@ for entry in manifest:
             positions=c.get('position',[])
             normals=c.get('normal',[])
             wrenches=c.get('wrench',[])
+            if not len(positions)==len(normals)==len(wrenches) or not wrenches:
+                errors.append('contact array mismatch '+t);continue
             for idx,w in enumerate(wrenches):
                 if idx<len(positions):
                     point=positions[idx]
@@ -235,7 +252,12 @@ if len(wheel_forces)==4:
         errors.append('insufficient common settled wheel contact window')
     else:
         mass=sum(float(l.findtext('inertial/mass')) for l in model.findall('link'))
-        weight=mass*9.8
+        gravity=ET.parse('worlds/bench.sdf').getroot().findtext('world/gravity')
+        if gravity is None:
+            errors.append('explicit world gravity missing');gravity='0 0 0'
+        gx,gy,gz=map(float,gravity.split())
+        if gx!=0 or gy!=0 or not math.isfinite(gz) or gz>=0:errors.append('invalid gravity for flat static support test')
+        weight=mass*abs(gz)
         totals=[sum(v[t] for v in wheel_forces.values()) for t in common]
         # Production diagnostic tolerance, not a change to independent acceptance.
         if any(abs(v-weight)>weight*.05 for v in totals):errors.append('settled wheel forces inconsistent with weight')
