@@ -31,6 +31,25 @@ def read(topic):
         if not p.is_file() or not p.stat().st_size:raise ValueError("missing or empty")
         return parse(p.read_text())
     except Exception as e:errors.append(f"{topic}: {e}");return {}
+def messages(topic, boundary='header'):
+    # Split at top-level message boundary, not nested contact headers.
+    p=root/(topic.replace('/','_')+'.log')
+    if not p.exists():return []
+    lines=p.read_text().splitlines()
+    chunks=[]; current=[]
+    for line in lines:
+        if re.match(r'^'+boundary+r'\s*\{',line) and current:
+            chunks.append('\n'.join(current));current=[]
+        if line.strip():current.append(line)
+    if current:chunks.append('\n'.join(current))
+    out=[]
+    for chunk in chunks:
+        try:
+            data=parse(chunk)
+            if len(data.get(boundary,[]))!=1:raise ValueError('missing/duplicate message boundary')
+            out.append(data)
+        except Exception as e:errors.append(f'{topic}: invalid message {e}')
+    return out
 def walk(obj):
     for key,values in obj.items():
         for v in values:
@@ -56,6 +75,11 @@ def vector(obj,key):
     if not vs or not isinstance(vs[0],dict):return False
     try:return all(math.isfinite(num(vs[0],k,0.)) for k in ('x','y','z'))
     except Exception:return False
+def quaternion(obj,key):
+    q=obj.get(key,[])
+    if len(q)!=1 or not isinstance(q[0],dict):return False
+    try:return abs(sum(num(q[0],k,0.)**2 for k in ('x','y','z','w'))-1)<.01
+    except Exception:return False
 def stamps(items):
     return [num(x,'sec',0)+num(x,'nsec',0)*1e-9 for x in items if isinstance(x,dict)]
 def coverage(ts,label,min_samples=100):
@@ -66,7 +90,7 @@ def headers(obj):return stamps([s for h in obj.get('header',[]) if isinstance(h,
 stats=read('/world/bench/stats');finite(stats,'stats');coverage(stamps(stats.get('sim_time',[])),'clock',20)
 pose=read('/world/bench/pose/info');finite(pose,'pose');coverage(headers(pose),'pose')
 ego=[p for p in pose.get('pose',[]) if 'tt02_bumperless' in p.get('name',[]) ]
-if len(ego)<100 or any(not vector(p,'position') or not p.get('orientation') for p in ego):errors.append('missing actual ego pose samples')
+if len(ego)<100 or any(not vector(p,'position') or not quaternion(p,'orientation') for p in ego):errors.append('missing actual ego pose samples')
 odom=read('/evaluation/odometry');finite(odom,'odometry');coverage(headers(odom),'odometry')
 twists=odom.get('twist',[])
 if len(twists)<100 or any(not vector(t,'linear') or not vector(t,'angular') for t in twists):errors.append('missing numeric twist vectors')
@@ -82,7 +106,12 @@ for name in names:
     for j in samples:
         for axis in j.get('axis1',[]):
             try:
-                if num(axis,'position') is not None and num(axis,'velocity') is not None:valid+=1
+                if isinstance(axis,dict):
+                    num(axis,'position',0.);num(axis,'velocity',0.)
+                    if name.endswith('_steer'):
+                        lo=num(axis,'limit_lower');hi=num(axis,'limit_upper')
+                        if lo is None or hi is None or lo>=hi:raise ValueError('invalid steering limits')
+                    valid+=1
             except Exception:pass
     if valid<100:errors.append('insufficient actual joint samples '+name)
 manifest=json.loads(Path('results/contact_manifest.json').read_text())
@@ -90,6 +119,7 @@ model=ET.parse('models/tt02_bumperless/model.sdf').getroot().find('model')
 expected={(l.get('name'),c.get('name')) for l in model.findall('link') for c in l.findall('collision')}
 if {(x['link'],x['collision']) for x in manifest}!=expected or len(manifest)!=len(expected):errors.append('contact manifest does not match SDF')
 if sum(x['wheel'] for x in manifest)!=4:errors.append('not four wheel contact sensors')
+if len({x['topic'] for x in manifest})!=len(manifest):errors.append('duplicate contact topics')
 for entry in manifest:
     t=entry['topic'];data=read(t);finite(data,t)
     times=headers(data);coverage(times,t)
@@ -109,6 +139,50 @@ for entry in manifest:
     else:
         if any('ground' in str(v) for c in contacts for k in ('collision1','collision2') for v in c.get(k,[])):
             errors.append('chassis ground contact '+t)
+# Cross-stream validation at individual message level; event-driven chassis streams
+# are not promoted to PASS on empty files. A physics-system heartbeat is still required.
+ranges=[]
+for topic,kind in [('/world/bench/pose/info','pose'),('/evaluation/odometry','odom'),('/evaluation/imu','imu'),('/evaluation/joints','joint')]:
+    ts=[]
+    for msg in messages(topic):
+        stamp=headers(msg)
+        if len(stamp)!=1:errors.append(topic+': missing message timestamp');continue
+        ts+=stamp
+        ok=True
+        if kind=='pose':
+            ego_msg=[p for p in msg.get('pose',[]) if 'tt02_bumperless' in p.get('name',[])]
+            ok=len(ego_msg)==1 and vector(ego_msg[0],'position') and quaternion(ego_msg[0],'orientation')
+        elif kind=='odom':
+            t=msg.get('twist',[]);ok=len(t)==1 and isinstance(t[0],dict) and vector(t[0],'linear') and vector(t[0],'angular')
+        elif kind=='imu':
+            ok=vector(msg,'linear_acceleration') and vector(msg,'angular_velocity') and quaternion(msg,'orientation')
+        else:
+            js=msg.get('joint',[]);ok=all(sum(n in j.get('name',[]) for j in js)==1 for n in names)
+        if not ok:errors.append(topic+': invalid payload at '+str(stamp[0]));break
+    if ts:ranges.append((min(ts),max(ts)))
+if len(ranges)!=4 or min(b for a,b in ranges)-max(a for a,b in ranges)<10:errors.append('insufficient common sensor time window')
+# Exact tire-ground pair and actual nonzero vertical force. Retain independent
+# load summation requirement; no fabricated contact or heartbeat data.
+for entry in manifest:
+    t=entry['topic']
+    expected_name='tt02_bumperless::'+entry['link']+'::'+entry['collision']
+    if t!='/world/bench/model/tt02_bumperless/link/'+entry['link']+'/sensor/'+entry['collision']+'_contact/contact':
+        errors.append('wrong manifest topic '+t)
+    if not entry['wheel']:continue
+    good=0
+    for msg in messages(t):
+        if len(headers(msg))!=1:continue
+        for c in msg.get('contact',[]):
+            a=c.get('collision1',[]);b=c.get('collision2',[])
+            if len(a)!=1 or len(b)!=1:continue
+            a=a[0].removeprefix('bench::');b=b[0].removeprefix('bench::')
+            ground='ground::ground_link::floor_collision'
+            if {a,b}!={expected_name,ground}:continue
+            key='body_1_wrench' if a==expected_name else 'body_2_wrench'
+            for w in c.get('wrench',[]):
+                for bw in w.get(key,[]):
+                    if vector(bw,'force') and abs(num(bw['force'][0],'z',0.))>1e-6:good+=1
+    if good<100:errors.append('missing exact tire-ground nonzero force '+t)
 report={'summary':summary,'errors':errors,'scope':'conservative evidence gate, not independent PASS'}
 Path('results/evidence_summary.json').write_text(json.dumps(report,indent=2))
 print(json.dumps(report,indent=2))
