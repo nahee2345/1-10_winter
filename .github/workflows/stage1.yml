@@ -37,9 +37,12 @@ jobs:
             sleep 1
           done
           gz topic -l > results/topics.txt
+          gz sim --versions > results/gazebo_versions.txt 2>&1 || true
+          dpkg-query -W 'gz-*' 'libgz-*' > results/packages.txt 2>&1 || true
+          gz topic -i -t /world/bench/stats > results/stats_topic_info.txt 2>&1 || true
           mkdir -p results/topics
           pids=()
-          for topic in /world/bench/pose/info /world/bench/stats /evaluation/joints /evaluation/odometry /evaluation/imu $(grep '^/evaluation/contact/' results/topics.txt); do
+          for topic in /world/bench/pose/info /world/bench/stats /evaluation/joints /evaluation/odometry /evaluation/imu $(python3 -c 'import json; print(" ".join(x["topic"] for x in json.load(open("results/contact_manifest.json"))))'); do
             filename=$(echo "$topic" | tr '/' '_')
             timeout 90s gz topic -e -t "$topic" > "results/topics/$filename.log" &
             pids+=("$!")
