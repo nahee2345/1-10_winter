@@ -115,6 +115,7 @@ for k in ('linear_acceleration','angular_velocity'):
     if len(imu.get(k,[]))<100:errors.append('missing IMU '+k)
 joint=read('/evaluation/joints');finite(joint,'/evaluation/joints');coverage(headers(joint),'joints')
 joint_types={j.get('name'):j.get('type') for j in model.findall('joint')}
+joint_connections={j.get('name'):(j.findtext('parent'),j.findtext('child')) for j in model.findall('joint')}
 names=list(joint_types)
 rotating=[n for n in names if joint_types[n]=='revolute']
 for name in rotating:
@@ -140,13 +141,23 @@ expected={(l.get('name'),c.get('name')) for l in model.findall('link') for c in 
 if {(x['link'],x['collision']) for x in manifest}!=expected or len(manifest)!=len(expected):errors.append('contact manifest does not match SDF')
 if len({x['link'] for x in manifest if x['wheel']})!=4:errors.append('not four wheel contact groups')
 if len({x['topic'] for x in manifest})!=len(manifest):errors.append('duplicate contact topics')
+clock_check=stamps(stats.get('sim_time',[]))
 for entry in manifest:
     t=entry['topic']
     if entry['wheel'] and entry['collision'].startswith('tire_segment_'):continue
     data=read(t);finite(data,t)
     times=headers(data)
+    if times and clock_check and (min(times)<min(clock_check)-.25 or max(times)>max(clock_check)+.25 or min(max(times),max(clock_check))-max(min(times),min(clock_check))<10):errors.append('contact clock mismatch '+t)
     if not entry['wheel'] or not entry['collision'].startswith('tire_segment_'):coverage(times,t)
     contacts=data.get('contact',[])
+    expected_contact='tt02_bumperless::'+entry['link']+'::'+entry['collision']
+    for c in contacts:
+        ids=[]
+        for k in ('collision1','collision2'):
+            for obj in c.get(k,[]):
+                if isinstance(obj,dict):ids.extend(obj.get('name',[]))
+                elif isinstance(obj,str):ids.append(obj)
+        if expected_contact not in [x.removeprefix('bench::') for x in ids]:errors.append('unrelated collision '+t);break
     if entry['wheel']:
         valid=0
         for c in contacts:
@@ -178,11 +189,18 @@ for topic,kind in [('/world/bench/pose/info','pose'),('/evaluation/odometry','od
             ok=len(ego_msg)==1 and vector(ego_msg[0],'position') and quaternion(ego_msg[0],'orientation')
         elif kind=='odom':
             t=msg.get('twist',[]);ok=len(t)==1 and isinstance(t[0],dict) and vector(t[0],'linear') and vector(t[0],'angular')
+            if ok and stamp[0]>=1:
+                speed=math.hypot(*(num(t[0]['linear'][0],k,0.) for k in ('x','y','z')))
+                if speed>.01:errors.append('static diagnostic speed exceeds 0.01 m/s at '+str(stamp[0]))
         elif kind=='imu':
             ok=vector(msg,'linear_acceleration') and vector(msg,'angular_velocity') and quaternion(msg,'orientation')
         else:
             js=msg.get('joint',[]);ok=all(sum(n in j.get('name',[]) for j in js)==1 for n in names)
             for j in js:
+                for n in j.get('name',[]):
+                    if n in joint_connections:
+                        for key,expected_link in zip(('parent','child'),joint_connections[n]):
+                            if key in j and (len(j[key])!=1 or j[key][0] not in (expected_link,'tt02_bumperless::'+expected_link)):ok=False
                 if any(n in j.get('name',[]) for n in rotating):
                     ax=j.get('axis1',[])
                     if len(ax)!=1 or not isinstance(ax[0],dict):ok=False
@@ -239,7 +257,7 @@ for entry in manifest:
                 if idx<len(positions):
                     point=positions[idx]
                     normal=normals[idx] if idx<len(normals) else {}
-                    sig=json.dumps([sorted([a,b]),point,normal],sort_keys=True)
+                    sig=(tuple(sorted([a,b])),tuple(num(point,k,0.) for k in ('x','y','z')),tuple(num(normal,k,0.) for k in ('x','y','z')))
                     if sig in seen_contacts:errors.append('duplicate physical contact point '+t);continue
                     seen_contacts.add(sig)
                 for bw in w.get(key,[]):
@@ -247,6 +265,7 @@ for entry in manifest:
                         z=num(bw['force'][0],'z',0.)
                         if stamp[0]>=1 and z<0:errors.append('negative support force '+t)
                         force+=z
+                    else:errors.append('invalid force vector '+t)
         if stamp[0]>=1:
             if force>1e-6:good+=1
             else:errors.append('settled wheel lost support '+t)
