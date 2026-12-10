@@ -14,7 +14,7 @@ def calibration(profile="nominal"):
     return (w,h),K,D
 
 class Lens:
-    def __init__(self, profile="nominal"):
+    def __init__(self, profile="nominal", estimated_calibration=None):
         self.size,self.K,self.D=calibration(profile)
         w,h=self.size
         x,y=np.meshgrid(np.arange(w,dtype=np.float32),np.arange(h,dtype=np.float32))
@@ -23,6 +23,12 @@ class Lens:
         ideal=cv2.undistortPointsIter(pix,self.K,self.D,None,self.K,
             (cv2.TERM_CRITERIA_COUNT|cv2.TERM_CRITERIA_EPS,50,1e-9)).reshape(h,w,2)
         self.inject_maps=cv2.convertMaps(ideal,None,cv2.CV_16SC2)
+        if estimated_calibration:
+            estimate=json.loads(Path(estimated_calibration).read_text())
+            if (estimate["width"],estimate["height"])!=self.size:
+                raise ValueError("calibration resolution mismatch")
+            self.K=np.asarray(estimate["K"],dtype=np.float64)
+            self.D=np.asarray(estimate["D"],dtype=np.float64)
         self.rect_maps=cv2.initUndistortRectifyMap(self.K,self.D,None,self.K,self.size,cv2.CV_16SC2)
         mask=np.full((h,w),255,np.uint8)
         self.raw_valid=self._remap(mask,self.inject_maps)

@@ -11,7 +11,8 @@ class LensNode(Node):
     def __init__(self):
         super().__init__("camera_lens_sim")
         profile=self.declare_parameter("profile","nominal").value
-        self.lens=Lens(profile)
+        estimate=self.declare_parameter("estimated_calibration","").value
+        self.lens=Lens(profile,estimate or None)
         self.bridge=CvBridge()
         q=QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT,history=HistoryPolicy.KEEP_LAST)
         self.raw=self.create_publisher(Image,"camera/image_raw",q)
