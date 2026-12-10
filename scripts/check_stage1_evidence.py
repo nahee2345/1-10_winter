@@ -325,8 +325,9 @@ if direct_required:
         if any(not math.isfinite(x) or x<=1e-6 for v in values.values() for x in v) or any(int(r['contacted_wheels'])!=4 for r in selected):errors.append('settled wheel lost support')
         if any(not math.isfinite(x) or abs(x-weight)>weight*.05 for x in totals):errors.append('settled wheel forces inconsistent with weight')
         summary['direct_weight_check']={'expected_N':weight,'duration_s':duration,'samples':len(selected),'mean_N':statistics.mean(totals),'min_N':min(totals),'max_N':max(totals),'wheel_N':{k:{'mean':statistics.mean(v),'min':min(v),'max':max(v),'std':statistics.pstdev(v)} for k,v in values.items()}}
-        # Pending quantitative ECM/Transport cross-check must not be bypassed.
-        errors.append('direct producer integration diagnostic: quantitative ECM/Transport cross-check pending')
+        cross=d.get('crosscheck',{})
+        if cross.get('status')!='PASS' or not cross.get('ecm_snapshots') or not cross.get('transport_messages') or any(cross.get(k,1) for k in ('ecm_mismatch','transport_mismatch','missing_transport_events')):errors.append('quantitative ECM/Transport cross-check failed or missing')
+        summary['contact_crosscheck']=cross
     except (OSError,ValueError,KeyError,TypeError) as e:errors.append('direct evidence: '+str(e))
 elif len(ranges)!=9 or min(b for a,b in ranges)-max(a for a,b in ranges)<10:
     errors.append('clock, state and four wheel streams have insufficient common time')

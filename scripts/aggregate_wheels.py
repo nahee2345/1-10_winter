@@ -128,6 +128,8 @@ Path('results/wheel_force_observed.json').write_text(json.dumps(report,indent=2)
 if os.environ.get('WINTER_REQUIRE_DIRECT')=='1':
     direct_errors=[]
     direct_rows={}
+    producer_points={}
+    producer_world=None
     run=os.environ.get('WINTER_RUN_ID')
     inverse={v:k for k,v in identity.items()}
     wheel_ids={identity.get('tt02_bumperless::'+e['link']+'::'+e['collision']):e['link'] for e in wheel_entries}
@@ -148,7 +150,10 @@ if os.environ.get('WINTER_REQUIRE_DIRECT')=='1':
                     require(i>0 and t>0 and world>0 and nworld==1 and world==stepped and (supported,acquired,completed)==(1,1,1) and raw==mapped and processed>=len(manifest) and p[13]=='COMPLETE','incomplete producer step')
                     require(prev is None or (i==prev[0]+1 and t==prev[1]+1000000),'producer gap or duplicate')
                     require(t not in direct_rows,'duplicate producer time')
-                    active=[i,t,raw,0,set(),dict.fromkeys(wheels,0.),set()]
+                    require(producer_world is None or producer_world==world,'world changed')
+                    producer_world=world
+                    require(t==i*1000000,'iteration/time mismatch')
+                    active=[i,t,raw,0,set(),dict.fromkeys(wheels,0.),set(),defaultdict(list)]
                 elif p[0]=='POINT':
                     require(active is not None and len(p)==13,'invalid producer point')
                     x,y=map(int,p[1:3]);v=list(map(float,p[3:]))
@@ -156,6 +161,8 @@ if os.environ.get('WINTER_REQUIRE_DIRECT')=='1':
                     sig=(min(x,y),max(x,y),*v[:3])
                     require(sig not in active[4],'duplicate physical point')
                     active[4].add(sig);active[3]+=1
+                    for owner,other,sign in [(x,y,1),(y,x,-1)]:
+                        active[7][owner].append((other,*v[:3],*(sign*k for k in v[3:9]),v[9]))
                     if gid in (x,y):
                         other=y if x==gid else x
                         require(other in wheel_ids,'non-tread ground contact: '+inverse[other])
@@ -165,7 +172,8 @@ if os.environ.get('WINTER_REQUIRE_DIRECT')=='1':
                         active[6].add(wheel_ids[other])
                 elif p==['END_STEP']:
                     require(active is not None and active[2]==active[3],'incomplete point count')
-                    i,t,_,_,_,values,contacted=active
+                    i,t,_,_,_,values,contacted,points=active
+                    producer_points[t]=points
                     direct_rows[t]=(values,contacted)
                     prev=(i,t);active=None
                 else:raise ValueError('unknown producer record')
@@ -175,7 +183,98 @@ if os.environ.get('WINTER_REQUIRE_DIRECT')=='1':
     with open('results/wheel_force_direct.csv','w',newline='') as f:
         out=csv.writer(f);out.writerow(['sim_time_ns',*wheels,'total_N','contacted_wheels'])
         for t,(v,contacted) in direct_rows.items():out.writerow([t,*[v[k] for k in wheels],sum(v.values()),len(contacted)])
-    report_direct={'scope':'producer contact evidence; not independent acceptance','errors':direct_errors,'samples':len(direct_rows),'run_id':run,'wheels':wheels}
+    # Compare every ECM snapshot, then each asynchronous Transport event to
+    # the ECM snapshot at its exact timestamp. Absence of an event is not zero.
+    cross={'ecm_snapshots':0,'ecm_points':0,'transport_messages':0,'transport_points':0,'ecm_exact':0,'ecm_mismatch':0,'transport_mismatch':0,'max_abs_delta':[0.]*10,'examples':[]}
+    def mismatch(kind,t,e,reason):
+        cross[kind+'_mismatch']+=1
+        if len(cross['examples'])<20:cross['examples'].append([kind,t,e,reason])
+    def point_rows(msg,owner,t=None):
+        rows=[]
+        for contact in msg.get('contact',[]):
+            x=identity[name(single(contact,'collision1'))];y=identity[name(single(contact,'collision2'))]
+            require(owner in (x,y),'unrelated contact owner')
+            if t is not None:
+                if 'header' in contact:require(stamp(contact)==t,'inner stamp mismatch')
+                if 'time' in contact:require(time_ns(single(contact,'time'))==t,'inner time mismatch')
+            ps,ns_,ws,ds=(contact.get(k,[]) for k in ('position','normal','wrench','depth'))
+            require(len(ps)==len(ns_)==len(ws)==len(ds)>0,'point array mismatch')
+            sign=1 if x==owner else -1
+            for p,n,w,d in zip(ps,ns_,ws,ds):
+                normal=vec(n);force1=vec(single(single(w,'body_1_wrench'),'force'));force2=vec(single(single(w,'body_2_wrench'),'force'))
+                require(all(a==-b for a,b in zip(force1,force2)),'nonopposite force')
+                depth=float(d)
+                require(math.isfinite(depth) and abs(math.hypot(*normal)-1)<=.02,'invalid depth or normal')
+                rows.append((y if sign==1 else x,*vec(p),*(sign*k for k in normal),*(force1 if sign==1 else force2),depth))
+        require(len({r[:4] for r in rows})==len(rows),'duplicate point')
+        return sorted(rows)
+    sensor_ids={identity.get('tt02_bumperless::'+e['link']+'::'+e['collision']) for e in manifest}
+    ecm_nonempty={}
+    try:
+        require(not direct_errors,'producer invalid')
+        current_t=None;owners=set();body=None;owner=None;declared=0
+        with Path('results/ecs_contacts.log').open() as f:
+            for line in f:
+                if line.startswith('STEP '):
+                    require(body is None,'truncated ECM snapshot')
+                    m=re.fullmatch(r'STEP (\d+) (\d+) (\d+) (\d+) "(.*)" (MISSING_COMPONENT|ECS_SNAPSHOT (\d+))\n',line)
+                    require(m is not None,'invalid ECM header')
+                    i,t,owner,parent=map(int,m.group(1,2,3,4))
+                    require(t in producer_points and t==i*1000000,'ECM time outside producer')
+                    require(owner in inverse and inverse[owner].split('::')[-1]==m[5],'ECM owner mismatch')
+                    if t!=current_t:
+                        if current_t is not None:require(owners==set(inverse),'incomplete ECM inventory')
+                        require(current_t is None or t==current_t+1000000,'ECM step gap')
+                        if current_t is None:require(t==next(iter(producer_points)),'ECM start mismatch')
+                        current_t=t;owners=set()
+                    require(owner not in owners,'duplicate ECM snapshot');owners.add(owner)
+                    if m[6]=='MISSING_COMPONENT':
+                        require(owner not in sensor_ids,'missing sensor component')
+                    else:
+                        require(owner in sensor_ids,'unexpected sensor component')
+                        declared=int(m[7]);body=[]
+                elif line=='END_SNAPSHOT\n':
+                    require(body is not None,'orphan snapshot end')
+                    msg=ns['parse'](''.join(body)) if body else {}
+                    require(len(msg.get('contact',[]))==declared,'ECM contact count mismatch')
+                    actual=point_rows(msg,owner)
+                    expected=sorted(producer_points[current_t].get(owner,[]))
+                    cross['ecm_snapshots']+=1;cross['ecm_points']+=len(actual)
+                    if actual:ecm_nonempty[(current_t,owner)]=actual
+                    if actual==expected:cross['ecm_exact']+=1
+                    else:
+                        mismatch('ecm',current_t,owner,'producer vs ECM values or count differ')
+                        if len(actual)==len(expected):
+                            for u,v in zip(actual,expected):
+                                if u[0]==v[0]:
+                                    cross['max_abs_delta']=[max(a,abs(b-c)) for a,b,c in zip(cross['max_abs_delta'],u[1:],v[1:])]
+                    body=None
+                else:
+                    require(body is not None,'unexpected ECM line');body.append(line)
+        require(body is None and owners==set(inverse) and current_t==next(reversed(producer_points)),'ECM end mismatch')
+        observed=set()
+        for entry in manifest:
+            owner=identity['tt02_bumperless::'+entry['link']+'::'+entry['collision']]
+            topic=entry['topic'];path=Path('results/topics')/(topic.replace('/','_')+'.log')
+            require(path.is_file(),'missing transport file')
+            previous=-1
+            for msg in ns['messages'](topic):
+                t=stamp(msg);require(t>=previous and t in producer_points,'transport time mismatch');previous=t
+                actual=point_rows(msg,owner,t)
+                expected=ecm_nonempty.get((t,owner),[])
+                cross['transport_messages']+=1;cross['transport_points']+=len(actual)
+                if actual!=expected:mismatch('transport',t,owner,'transport differs from ECM')
+                if actual:observed.add((t,owner))
+        cross['missing_transport_events']=len(set(ecm_nonempty)-observed)
+        cross['expected_nonempty_ecm']=len(ecm_nonempty)
+        require(cross['transport_messages']>0,'no transport evidence')
+        require(cross['ecm_mismatch']==0 and cross['transport_mismatch']==0,'quantitative cross-check mismatch')
+        require(cross['missing_transport_events']==0,'transport events missing')
+    except (OSError,ValueError,TypeError,KeyError,AttributeError) as e:direct_errors.append('cross-check: '+str(e))
+    cross['status']='PASS' if not direct_errors else 'FAIL'
+    Path('results/contact_crosscheck.json').write_text(json.dumps(cross,indent=2))
+    print(json.dumps(cross,indent=2))
+    report_direct={'crosscheck':cross,'scope':'producer contact evidence; not independent acceptance','errors':direct_errors,'samples':len(direct_rows),'run_id':run,'wheels':wheels}
     Path('results/wheel_force_direct.json').write_text(json.dumps(report_direct,indent=2))
     errors.extend(direct_errors)
 print(json.dumps(report,indent=2))
