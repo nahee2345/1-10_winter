@@ -27,6 +27,6 @@ int main(){
       joints<<t.sec()<<','<<t.nsec()<<','<<v.name()<<','<<v.axis1().position()<<'\n';joints.flush();
     }
   };
-  if(!node.Subscribe("/world/bench/pose/info",p) || !node.Subscribe("/evaluation/joints",j)) return 2;
+  if(!node.Subscribe<gz::msgs::Pose_V>("/world/bench/pose/info",p) || !node.Subscribe<gz::msgs::Model>("/evaluation/joints",j)) return 2;
   std::this_thread::sleep_for(std::chrono::seconds(90));
 }
