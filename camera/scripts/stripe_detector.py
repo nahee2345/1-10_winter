@@ -17,8 +17,10 @@ def components(mask,resolution,width):
         # A stripe whose footprint is nearly entirely at a lateral crop edge
         # is incomplete/ambiguous, not an anchored lane. Preserve raw mask.
         edge_px=max(2,int(np.ceil(.02/resolution)))
-        xx=np.nonzero(region)[1]+x
-        if np.mean((xx<edge_px)|(xx>=mask.shape[1]-edge_px))>=.90:continue
+        # Interior components have zero lateral-edge overlap by construction.
+        if x<edge_px or x+w>mask.shape[1]-edge_px:
+            xx=np.nonzero(region)[1]+x
+            if np.mean((xx<edge_px)|(xx>=mask.shape[1]-edge_px))>=.90:continue
         pts=cv2.findNonZero(region)
         if pts is None: continue
         (_, _),(a,b),_=cv2.minAreaRect(pts)
@@ -27,9 +29,10 @@ def components(mask,resolution,width):
         # Local contrast may turn a solid object into a hollow rim. For compact
         # components measure the filled exterior footprint, not just rim width.
         # Filling is diagnostic only: emitted pixels remain original observations.
-        contours,_=cv2.findContours(region,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
-        footprint=region.copy()
+        footprint=region
         if min(a,b)>0 and max(a,b)/min(a,b)<2.5:
+            contours,_=cv2.findContours(region,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+            footprint=region.copy()
             cv2.drawContours(footprint,contours,-1,1,cv2.FILLED)
         d=cv2.distanceTransform(cv2.copyMakeBorder(footprint,1,1,1,1,cv2.BORDER_CONSTANT,value=0),cv2.DIST_L2,5)
         thickness=2*np.percentile(d[d>0],90)*resolution
@@ -42,9 +45,12 @@ def detect(image,valid,resolution,polarity="bright"):
         raise ValueError("invalid BEV input")
     if polarity not in ("bright","dark"): raise ValueError("explicit floor polarity required")
     good=(valid==255)
-    gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gray8=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
+    gray=gray8.astype(np.float32)
     hsv=cv2.cvtColor(image,cv2.COLOR_BGR2HSV)
-    lab=cv2.cvtColor(image,cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab=cv2.cvtColor(image,cv2.COLOR_BGR2LAB)
+    chroma_a=lab[:,:,1].astype(np.float32)
+    chroma=lab[:,:,2].astype(np.float32)
     # Normalized local background: invalid pixels never bias statistics.
     k=odd(.15/resolution)
     weight=cv2.boxFilter(good.astype(np.float32),-1,(k,k),normalize=True)
@@ -52,18 +58,25 @@ def detect(image,valid,resolution,polarity="bright"):
     signed=gray-bg if polarity=="bright" else bg-gray
     threshold=np.maximum(8.,.10*bg)
     support=good&(weight>=.65)
-    neutral=(hsv[:,:,1]<=85)|((lab[:,:,1]-128)**2+(lab[:,:,2]-128)**2<18**2)
+    neutral=(hsv[:,:,1]<=85)|((chroma_a-128)**2+(chroma-128)**2<18**2)
     yellow=(hsv[:,:,0]>=15)&(hsv[:,:,0]<=42)&(hsv[:,:,1]>=65)&(lab[:,:,2]>=142)&(gray>=12)
     center=support&neutral&(~yellow)&(signed>=threshold)
     # Yellow edge uses chroma contrast, not brightness polarity.
-    chroma=lab[:,:,2]
     local_b=cv2.boxFilter(chroma*good,-1,(k,k),normalize=True)/np.maximum(weight,1e-6)
     edge=support&yellow&((chroma-local_b)>=7)
     raw_center=center.astype(np.uint8)*255;raw_edge=edge.astype(np.uint8)*255
     center=components(raw_center,resolution,.03);edge=components(raw_edge,resolution,.05)
-    vals=gray[good]
-    quality={"valid_fraction":float(good.mean()),"median_luma":float(np.median(vals)) if vals.size else None,
-             "dark_fraction":float(np.mean(vals<=8)) if vals.size else None,
-             "saturated_fraction":float(np.mean(vals>=250)) if vals.size else None,
+    # Exact 8-bit luminance histogram; no sort or partition of all valid pixels.
+    count=int(np.count_nonzero(good))
+    hist=cv2.calcHist([gray8],[0],good.astype(np.uint8),[256],[0,256]).ravel().astype(np.int64)
+    if int(hist.sum())!=count:
+        raise RuntimeError("luminance histogram count mismatch")
+    if count:
+        cdf=np.cumsum(hist)
+        median=float((np.searchsorted(cdf,(count-1)//2+1)+np.searchsorted(cdf,count//2+1))/2)
+    else:median=None
+    quality={"valid_fraction":float(good.mean()),"median_luma":median,
+             "dark_fraction":float(hist[:9].sum()/count) if count else None,
+             "saturated_fraction":float(hist[250:].sum()/count) if count else None,
              "state":"CANDIDATES" if center.any() or edge.any() else "NO_CANDIDATES"}
     return {"center_raw":raw_center,"yellow_raw":raw_edge,"center":center,"yellow":edge,"quality":quality}

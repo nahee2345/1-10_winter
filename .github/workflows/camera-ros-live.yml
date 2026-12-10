@@ -37,13 +37,33 @@ jobs:
           ros2 pkg prefix ros_gz_bridge
           python3 -c 'import rclpy,cv2,cv_bridge,scipy; print(cv2.__version__,scipy.__version__)'
           timeout 120s bash camera/tests/run_ros_live.sh
-      - name: Measure isolated native Gazebo image delivery
-        if: always()
-        run: |
-          source /opt/ros/jazzy/setup.bash
-          timeout 90s bash camera/tests/run_native_image_rate.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: camera-ros-live-evidence-${{ matrix.bridge }}
+          path: evidence/
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Harmonic and native development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl gnupg lsb-release
+          sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
+          sudo apt-get update
+          sudo apt-get install -y gz-harmonic libgz-transport13-dev libgz-msgs10-dev xvfb xauth libgl1-mesa-dri g++ pkg-config
+      - name: Measure isolated native Gazebo image delivery
+        run: |
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/sha.txt
+          test "$(cat evidence/sha.txt)" = "$GITHUB_SHA"
+          pkg-config --modversion gz-transport13 gz-msgs10
+          timeout 90s bash camera/tests/run_native_image_rate.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: camera-native-rate-evidence
           path: evidence/
