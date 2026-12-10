@@ -13,6 +13,7 @@
 #include <set>
 #include <vector>
 #include <cstdio>
+#include <cstdint>
 #include <stdexcept>
 #include <gz/sim/components/World.hh>
 #include <gz/sim/components/Model.hh>
@@ -21,8 +22,24 @@ namespace winter {
 class ContactAudit : public gz::sim::System, public gz::sim::ISystemPostUpdate {
   std::ofstream out;
   std::map<gz::sim::Entity,std::string> prior;
-  bool written=false;
-  void Inventory(const gz::sim::EntityComponentManager &ecm){
+  bool written=false, failed=false, initialized=false;
+  uint64_t failures=0;
+  int64_t first_error_ns=0;
+  uint64_t first_error_step=0;
+  void Fail(const std::string &reason, uint64_t step, int64_t ns){
+    if(!failed){first_error_ns=ns;first_error_step=step;std::remove("results/collision_identity.json");}
+    failed=true;++failures;
+    std::ofstream file("results/collision_identity_error.txt",std::ios::trunc);
+    file<<reason<<"\ncount="<<failures<<"\nfirst_step="<<first_error_step<<"\nfirst_ns="<<first_error_ns<<"\nlast_step="<<step<<"\nlast_ns="<<ns<<"\n";
+  }
+  void Inventory(const gz::sim::EntityComponentManager &ecm,uint64_t step,int64_t ns){
+    if(!initialized){
+      initialized=true;
+      if(std::ifstream("results/collision_identity.json").good()||std::ifstream("results/collision_identity_error.txt").good()){
+        std::rename("results/collision_identity.json","results/collision_identity_stale.json");
+        Fail("Preexisting inventory evidence; require fresh directory",step,ns);return;
+      }
+    }
     std::map<gz::sim::Entity,std::string> current;
     bool valid=true;
     ecm.Each<gz::sim::components::Collision,gz::sim::components::Name,gz::sim::components::ParentEntity>(
@@ -43,16 +60,15 @@ class ContactAudit : public gz::sim::System, public gz::sim::ISystemPostUpdate {
       });
     std::set<std::string> names;
     for(const auto& [id,path]:current)if(!names.insert(path).second||id==0||path.find_first_of("\\\"\n\r\t")!=std::string::npos)valid=false;
-    if(!valid||current.empty()){
-      std::ofstream("results/collision_identity_error.txt",std::ios::app)<<"Invalid hierarchy or empty inventory\n";
-      std::remove("results/collision_identity.json");written=false;return;
+    if(!valid||current.empty()|| (written&&current!=prior)){
+      if(!failed){
+        std::ofstream diag("results/collision_identity_changed.tsv");
+        for(const auto& [id,path]:prior)diag<<"prior\t"<<id<<"\t"<<path<<"\n";
+        for(const auto& [id,path]:current)diag<<"current\t"<<id<<"\t"<<path<<"\n";
+      }
+      Fail("Invalid or changed collision inventory",step,ns);return;
     }
-    if(written&&current==prior)return;
-    // A changed inventory must not silently replace IDs used by earlier samples.
-    if(written){
-      std::ofstream("results/collision_identity_error.txt",std::ios::app)<<"Collision inventory changed during run\n";
-      std::remove("results/collision_identity.json");return;
-    }
+    if(failed||written)return;
     std::ofstream file("results/collision_identity.tmp");
     file<<"[\n";bool first=true;
     for(const auto& [id,path]:current){
@@ -61,7 +77,7 @@ class ContactAudit : public gz::sim::System, public gz::sim::ISystemPostUpdate {
     }
     file<<"\n]\n";file.close();
     if(!file||std::rename("results/collision_identity.tmp","results/collision_identity.json")!=0){
-      std::ofstream("results/collision_identity_error.txt")<<"Inventory write failed\n";return;
+      Fail("Inventory write failed",step,ns);return;
     }
     prior=std::move(current);written=true;
   }
@@ -69,10 +85,10 @@ class ContactAudit : public gz::sim::System, public gz::sim::ISystemPostUpdate {
   void PostUpdate(const gz::sim::UpdateInfo &info,
                   const gz::sim::EntityComponentManager &ecm) override {
     if (info.paused || info.dt <= std::chrono::steady_clock::duration::zero()) return;
-    Inventory(ecm);
     if (!out.is_open()) out.open("results/ecs_contacts.log", std::ios::out | std::ios::trunc);
     if (!out) return;
     auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(info.simTime).count();
+    Inventory(ecm,info.iterations,ns);
     ecm.Each<gz::sim::components::Collision, gz::sim::components::Name,
              gz::sim::components::ParentEntity>(
       [&](const gz::sim::Entity &id, const auto *, const auto *name, const auto *parent) {
