@@ -76,7 +76,7 @@ def num(obj,key,default=None):
 def vector(obj,key):
     # Proto3 text may omit components whose value is exactly zero.
     vs=obj.get(key,[])
-    if not vs or not isinstance(vs[0],dict):return False
+    if len(vs)!=1 or not isinstance(vs[0],dict):return False
     try:return all(math.isfinite(num(vs[0],k,0.)) for k in ('x','y','z'))
     except Exception:return False
 def quaternion(obj,key):
@@ -114,8 +114,10 @@ imu=read('/evaluation/imu');finite(imu,'imu');coverage(headers(imu),'imu')
 for k in ('linear_acceleration','angular_velocity'):
     if len(imu.get(k,[]))<100:errors.append('missing IMU '+k)
 joint=read('/evaluation/joints');finite(joint,'/evaluation/joints');coverage(headers(joint),'joints')
-names=[a+'_'+s+'_spin' for a in ('front','rear') for s in ('left','right')]+['front_'+s+'_steer' for s in ('left','right')]
-for name in names:
+joint_types={j.get('name'):j.get('type') for j in model.findall('joint')}
+names=list(joint_types)
+rotating=[n for n in names if joint_types[n]=='revolute']
+for name in rotating:
     samples=[j for j in joint.get('joint',[]) if name in j.get('name',[])]
     # Gazebo joint state places measured position / velocity under axis1.
     valid=0
@@ -136,11 +138,14 @@ for name in names:
 manifest=json.loads(Path('results/contact_manifest.json').read_text())
 expected={(l.get('name'),c.get('name')) for l in model.findall('link') for c in l.findall('collision')}
 if {(x['link'],x['collision']) for x in manifest}!=expected or len(manifest)!=len(expected):errors.append('contact manifest does not match SDF')
-if sum(x['wheel'] for x in manifest)!=4:errors.append('not four wheel contact sensors')
+if len({x['link'] for x in manifest if x['wheel']})!=4:errors.append('not four wheel contact groups')
 if len({x['topic'] for x in manifest})!=len(manifest):errors.append('duplicate contact topics')
 for entry in manifest:
-    t=entry['topic'];data=read(t);finite(data,t)
-    times=headers(data);coverage(times,t)
+    t=entry['topic']
+    if entry['wheel'] and entry['collision'].startswith('tire_segment_'):continue
+    data=read(t);finite(data,t)
+    times=headers(data)
+    if not entry['wheel'] or not entry['collision'].startswith('tire_segment_'):coverage(times,t)
     contacts=data.get('contact',[])
     if entry['wheel']:
         valid=0
@@ -178,7 +183,7 @@ for topic,kind in [('/world/bench/pose/info','pose'),('/evaluation/odometry','od
         else:
             js=msg.get('joint',[]);ok=all(sum(n in j.get('name',[]) for j in js)==1 for n in names)
             for j in js:
-                if any(n in j.get('name',[]) for n in names):
+                if any(n in j.get('name',[]) for n in rotating):
                     ax=j.get('axis1',[])
                     if len(ax)!=1 or not isinstance(ax[0],dict):ok=False
         if not ok:errors.append(topic+': invalid payload at '+str(stamp[0]));break
@@ -187,12 +192,14 @@ if len(ranges)!=5 or min(b for a,b in ranges)-max(a for a,b in ranges)<10:errors
 # Exact tire-ground pair and actual nonzero vertical force. Retain independent
 # load summation requirement; no fabricated contact or heartbeat data.
 wheel_forces={}
+compound=any(x['collision'].startswith('tire_segment_') for x in manifest)
 for entry in manifest:
     t=entry['topic']
     expected_name='tt02_bumperless::'+entry['link']+'::'+entry['collision']
     if t!='/world/bench/model/tt02_bumperless/link/'+entry['link']+'/sensor/'+entry['collision']+'_contact/contact':
         errors.append('wrong manifest topic '+t)
     if not entry['wheel']:continue
+    if compound:continue
     good=0
     samples={}
     contact_times=[]
@@ -223,6 +230,12 @@ for entry in manifest:
             if not len(positions)==len(normals)==len(wrenches) or not wrenches:
                 errors.append('contact array mismatch '+t);continue
             for idx,w in enumerate(wrenches):
+                if not vector({'p':[positions[idx]]},'p') or not vector({'n':[normals[idx]]},'n'):
+                    errors.append('invalid contact position or normal '+t);continue
+                length=math.sqrt(sum(num(normals[idx],k,0.)**2 for k in ('x','y','z')))
+                if abs(length-1)>.02:errors.append('invalid contact normal length '+t);continue
+                if not isinstance(w,dict) or len(w.get(key,[]))!=1 or any(len(w.get(k,[]))>1 for k in ('body_1_wrench','body_2_wrench')):
+                    errors.append('invalid or duplicate body wrench '+t);continue
                 if idx<len(positions):
                     point=positions[idx]
                     normal=normals[idx] if idx<len(normals) else {}
@@ -246,6 +259,8 @@ for entry in manifest:
     coverage(contact_times,t+' message times')
     if samples:ranges.append((min(samples),max(samples)))
     if good<100:errors.append('missing exact tire-ground nonzero force '+t)
+if compound:
+    errors.append('compound tread aggregation requires validated per-wheel event collector; no physical acceptance')
 if len(wheel_forces)==4:
     common=set.intersection(*(set(v) for v in wheel_forces.values()))
     if len(common)<100 or max(common,default=0)-min(common,default=0)<10:
@@ -255,9 +270,12 @@ if len(wheel_forces)==4:
         gravity=ET.parse('worlds/bench.sdf').getroot().findtext('world/gravity')
         if gravity is None:
             errors.append('explicit world gravity missing');gravity='0 0 0'
-        gx,gy,gz=map(float,gravity.split())
-        if gx!=0 or gy!=0 or not math.isfinite(gz) or gz>=0:errors.append('invalid gravity for flat static support test')
-        weight=mass*abs(gz)
+        try:
+            gx,gy,gz=map(float,gravity.split())
+            if not all(map(math.isfinite,(gx,gy,gz))) or gx!=0 or gy!=0 or gz>=0:raise ValueError('invalid gravity vector')
+            weight=mass*abs(gz)
+        except (ValueError,TypeError) as e:
+            errors.append('invalid gravity: '+str(e));weight=0.
         totals=[sum(v[t] for v in wheel_forces.values()) for t in common]
         # Production diagnostic tolerance, not a change to independent acceptance.
         if any(abs(v-weight)>weight*.05 for v in totals):errors.append('settled wheel forces inconsistent with weight')
