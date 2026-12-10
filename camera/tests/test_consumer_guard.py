@@ -34,5 +34,16 @@ def run():
         g=ConsumerGuard();p=packets(T);p[kind][field]=value
         for k in ('status','graph','geometry'):g.ingest(k,p[k],T,0)
         assert not g.report(T,0)['valid'],(kind,field)
+    # Real use_sim_time startup begins at zero. A positive clock must recover.
+    g=ConsumerGuard();assert g.report(0,0)['state']=='CLOCK_UNAVAILABLE'
+    deliver(g,T,T,MS);assert g.report(T,MS)['valid']
+    # A stalled clock must not revive old messages; fresh timestamps recover.
+    g=ConsumerGuard();deliver(g,T,T,0)
+    assert g.report(T,151*MS)['state']=='CLOCK_STALLED'
+    deliver(g,T,T+MS,152*MS);assert not g.report(T+MS,152*MS)['valid']
+    deliver(g,T+2*MS,T+2*MS,153*MS);assert g.report(T+2*MS,153*MS)['valid']
+    g=ConsumerGuard();deliver(g,T,T,0)
+    assert g.report(T-200*MS,MS)['state']=='CLOCK_RESET'
+    deliver(g,T-199*MS,T-199*MS,2*MS);assert g.report(T-199*MS,2*MS)['valid']
     print('consumer guard checks passed')
 if __name__=='__main__':run()

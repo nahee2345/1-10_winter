@@ -14,10 +14,15 @@ class ConsumerGuard:
             self.high=None;self.invalidate('CLOCK_RESET');self.blocked=False
             self.last_clock=now;self.clock_advance=wall
             return self.state
-        if self.last_clock is None or now>self.last_clock:self.clock_advance=wall
+        advanced=self.last_clock is None or now>self.last_clock
+        if advanced:self.clock_advance=wall
         self.last_clock=now
         if now<=0:self.invalidate('CLOCK_UNAVAILABLE')
         elif wall-self.clock_advance>self.wall:self.invalidate('CLOCK_STALLED')
+        elif advanced and self.state in ('CLOCK_RESET','CLOCK_STALLED','CLOCK_UNAVAILABLE'):
+            # Wait for a NEW complete measurement after clock recovery.
+            # Keep the old high-water mark blocked unless a reset cleared it.
+            self.state='WAITING_MATCH'
         elif self.high is not None and not self.blocked:
             if now>self.high+self.age or (self.deadline is not None and now>self.deadline):
                 self.invalidate('MEASUREMENT_EXPIRED')
