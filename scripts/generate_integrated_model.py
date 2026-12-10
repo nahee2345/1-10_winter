@@ -39,7 +39,10 @@ for src,dst in [('models/tt02_bumperless/model.sdf','models/tt02_bumperless/inte
     if dst.startswith('worlds'):
         for plane in tree.findall('.//geometry/plane/size'):
             plane.text='40 40'
-        for box in tree.findall(".//world/model[@name='ground_plane']//geometry/box/size"):
+        boxes=tree.findall(".//world/model[@name='ground']//geometry/box/size")
+        assert boxes, 'integration ground geometry missing'
+        for box in boxes:
             dims=box.text.split(); box.text='40 40 '+dims[2]
+        assert all(b.text.split()[:2]==['40','40'] for b in boxes)
     E.indent(tree);tree.write(ROOT/dst,encoding='utf-8',xml_declaration=True)
 print('Integration candidate generated; runtime validation required.')
