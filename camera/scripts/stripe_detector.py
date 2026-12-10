@@ -14,6 +14,11 @@ def components(mask,resolution,width):
         x,y,w,h,area=stats[i]
         if area*resolution**2 < width*.035: continue
         region=(labels[y:y+h,x:x+w]==i).astype(np.uint8)
+        # A stripe whose footprint is nearly entirely at a lateral crop edge
+        # is incomplete/ambiguous, not an anchored lane. Preserve raw mask.
+        edge_px=max(2,int(np.ceil(.02/resolution)))
+        xx=np.nonzero(region)[1]+x
+        if np.mean((xx<edge_px)|(xx>=mask.shape[1]-edge_px))>=.90:continue
         pts=cv2.findNonZero(region)
         if pts is None: continue
         (_, _),(a,b),_=cv2.minAreaRect(pts)

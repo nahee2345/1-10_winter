@@ -53,7 +53,7 @@ def child(parent,tag,value=None,**attr):
     if value is not None:x.text=str(value)
     return x
 
-def mesh(path,lines,widths):
+def mesh(path,lines,widths,color):
     # Joined strip triangles, one mesh per marking class. No segment-box gaps.
     vertices=[];faces=[]
     for q,width in zip(lines,widths):
@@ -64,7 +64,11 @@ def mesh(path,lines,widths):
             vertices.extend([(x[0],x[1],.003),(y[0],y[1],.003)])
         for i in range(len(q)-1):
             j=base+2*i+1;faces.extend([(j,j+1,j+2),(j+1,j+3,j+2)])
-    path.write_text("".join("v %.7f %.7f %.7f\n"%v for v in vertices)+"".join("f %d %d %d\n"%f for f in faces))
+    # Embed explicit material in OBJ; SDF visual material alone was ignored
+    # for the original generated meshes in the recorded Gazebo run.
+    rgb=" ".join(color.split()[:3])
+    path.with_suffix(".mtl").write_text("newmtl stripe\nKa "+rgb+"\nKd "+rgb+"\nKs 0 0 0\nillum 1\nd 1\n")
+    path.write_text("mtllib "+path.with_suffix(".mtl").name+"\n"+"".join("v %.7f %.7f %.7f\n"%v for v in vertices)+"vn 0 0 1\nusemtl stripe\n"+"".join("f %d//1 %d//1 %d//1\n"%f for f in faces))
 
 def generate(seed,out,lighting="normal",obstacles=0,reverse=False,station=0.,polarity="bright"):
     out=Path(out).resolve();out.mkdir(parents=True,exist_ok=True)
@@ -83,7 +87,7 @@ def generate(seed,out,lighting="normal",obstacles=0,reverse=False,station=0.,pol
     world.find("light/diffuse").text=f"{level} {level} {level} 1"
     model=child(world,"model",name="random_markings");child(model,"static","true");link=child(model,"link",name="markings")
     def visual(name,lines,width,color):
-        path=out/(name+".obj");mesh(path,lines,[width]*len(lines))
+        path=out/(name+".obj");mesh(path,lines,[width]*len(lines),color)
         v=child(link,"visual",name=name);geo=child(v,"geometry");m=child(geo,"mesh");child(m,"uri",path.as_uri())
         mat=child(v,"material");child(mat,"ambient",color);child(mat,"diffuse",color)
     white=[q[m] for q,m in zip(g["tracks"],g["active"])]

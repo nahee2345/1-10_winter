@@ -58,7 +58,7 @@ def run(directory,straight):
                     center=any(abs(float(np.median(q[:,1])))<.05 for q in p)
                     entry["median_nearest_marking_error_m"]=float(np.median(errors)) if errors else None
                     entry["center_candidate_found"]=center
-                    if entry["scale"]=="near" and (not center or not errors or max(errors)>.05):failure=True
+                    if (not center or not errors or max(errors)>.05 or len(p)!=3):failure=True
             reports.append(dict(mode=mode,stamp_ns=stamp,frame=f.name,processing_ms=elapsed,lens_ms=lens_ms,graph_ms=(time.perf_counter()-graph_start)*1000,scales=scales,graph_nodes=len(g["nodes"]),maneuver_state=diag["state"]))
             for scale,a,m,d,paths in images:
                 prefix=f"{f.stem}_{mode}_{scale}"
@@ -68,6 +68,6 @@ def run(directory,straight):
                 cv2.imwrite(str(root/(prefix+"_overlay.png")),overlay(a,paths,bevs[scale].resolution))
             (root/"perception.json").write_text(json.dumps(reports,indent=2,allow_nan=False))
     print(json.dumps([{**{k:v for k,v in a.items() if k!="scales"},"scales":[{k:v for k,v in b.items() if k!="paths"} for b in a["scales"]]} for a in reports],indent=2))
-    if failure:raise RuntimeError("straight near center detection or 50 mm diagnostic bound failed")
+    if failure:raise RuntimeError("straight near/wide center, candidate count or 50 mm diagnostic bound failed")
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("directory");p.add_argument("--straight",action="store_true");a=p.parse_args();run(a.directory,a.straight)

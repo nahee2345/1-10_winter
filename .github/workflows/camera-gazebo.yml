@@ -37,8 +37,13 @@ jobs:
             bash camera/tests/run_gazebo_case.sh evidence/random evidence/generated/world.sdf
             c=$?
           fi
-          echo "straight=$a generation=$b random=$c" | tee evidence/results.txt
-          test "$a" = 0 && test "$b" = 0 && test "$c" = 0
+          d=1
+          if [ "$c" = 0 ]; then
+            python3 camera/tests/check_render_color.py evidence/random evidence/generated/evaluation_truth.json | tee evidence/color.log
+            d=${PIPESTATUS[0]}
+          fi
+          echo "straight=$a generation=$b random=$c color=$d" | tee evidence/results.txt
+          test "$a" = 0 && test "$b" = 0 && test "$c" = 0 && test "$d" = 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
