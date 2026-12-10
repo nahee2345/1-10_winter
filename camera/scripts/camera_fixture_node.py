@@ -13,6 +13,7 @@ from stripe_detector import detect
 from directional_tracker import trace,overlay
 from curve_geometry import analyse_paths
 from lane_recovery import recover
+from lane_topology import inspect_both
 import json
 from std_msgs.msg import String
 
@@ -38,6 +39,7 @@ class CameraFixture(Node):
         names=['image_raw','image_rect','rect_valid_mask','debug/near_bev','debug/near_valid','debug/wide_bev','debug/wide_valid']
         names += ['debug/'+scale+'_'+kind for scale in ('near','wide') for kind in ('center_raw','yellow_raw','center','yellow')]
         names += ['debug/'+scale+'_paths' for scale in ('near','wide')]
+        self.topology=self.create_publisher(String,'camera/debug/topology_candidates',qos_profile_sensor_data)
         self.recovery=self.create_publisher(String,'camera/debug/recovery_hypotheses',qos_profile_sensor_data)
         self.geometry=self.create_publisher(String,'camera/debug/curve_geometry',qos_profile_sensor_data)
         self.paths=self.create_publisher(String,'camera/debug/path_candidates',qos_profile_sensor_data)
@@ -61,7 +63,10 @@ class CameraFixture(Node):
         white=analyse_paths(paths['paths'],result['center'],valid,resolution)
         yellow_paths=trace(result['yellow'],valid,resolution,expected_width=.05)
         yellow=analyse_paths(yellow_paths['paths'],result['yellow'],valid,resolution)
-        rec=recover(white,yellow,valid,resolution)
+        top=inspect_both(result['center'],result['yellow'],valid,resolution)
+        t=String();t.data=json.dumps(dict(top,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
+        self.topology.publish(t)
+        rec=recover(white,yellow,valid,resolution,topology='TRANSITION' if top['state']=='TRANSITION_SUSPECTED' else 'UNKNOWN')
         m=String();m.data=json.dumps(dict(rec,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
         self.recovery.publish(m)
         g=String();g.data=json.dumps(dict(paths=white,boundaries=yellow,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
