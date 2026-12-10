@@ -54,6 +54,7 @@ jobs:
           sleep 2
           if [ '${{ matrix.turn }}' = dynamics ] || [ '${{ matrix.turn }}' = compliant ]; then
             python3 scripts/test_drive_dynamics.py
+            if [ '${{ matrix.turn }}' = compliant ]; then python3 scripts/test_compliance.py; fi
             exit 0
           fi
           for i in $(seq 1 24); do
