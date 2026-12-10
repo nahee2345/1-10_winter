@@ -22,7 +22,7 @@ int main(){
   };
   auto j=[&](const gz::msgs::Model &msg){
     std::lock_guard<std::mutex> g(lock);
-    for(const auto &v:msg.joint()) if(v.name().find("_steer")!=std::string::npos && v.has_axis1()){
+    for(const auto &v:msg.joint()) if(v.has_axis1()){
       auto t=msg.header().stamp();
       joints<<t.sec()<<','<<t.nsec()<<','<<v.name()<<','<<v.axis1().position()<<'\n';joints.flush();
     }
