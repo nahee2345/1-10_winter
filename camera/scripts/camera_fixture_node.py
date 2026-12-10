@@ -21,7 +21,10 @@ from lane_identity import classify
 from tf2_ros import Buffer,TransformListener
 from rclpy.time import Time
 from rclpy.duration import Duration
-import json
+import json,time
+from rclpy.clock import Clock,ClockType
+from rclpy.qos import QoSProfile,ReliabilityPolicy,DurabilityPolicy
+from frame_watchdog import FrameWatchdog
 from std_msgs.msg import String
 
 class CameraFixture(Node):
@@ -65,7 +68,25 @@ class CameraFixture(Node):
         self.pub={n:self.create_publisher(Image,'camera/'+n,qos_profile_sensor_data) for n in names}
         self.info=self.create_publisher(CameraInfo,'camera/camera_info',qos_profile_sensor_data)
         self.rectinfo=self.create_publisher(CameraInfo,'camera/camera_info_rect',qos_profile_sensor_data)
-        self.sub=self.create_subscription(Image,'camera/sim_ideal',self.frame,qos_profile_sensor_data)
+        self.watch=FrameWatchdog(self.declare_parameter('max_image_age_ms',150.).value,
+                                 self.declare_parameter('image_timeout_ms',150.).value,
+                                 self.declare_parameter('future_tolerance_ms',5.).value)
+        self.status_pub=self.create_publisher(String,'camera/status',qos_profile_sensor_data)
+        input_qos=QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT,durability=DurabilityPolicy.VOLATILE)
+        self.sub=self.create_subscription(Image,'camera/sim_ideal',self.frame,input_qos)
+        self.steady_clock=Clock(clock_type=ClockType.STEADY_TIME)
+        self.watch_timer=self.create_timer(.05,self.watch_tick,clock=self.steady_clock)
+    def now_pair(self):
+        return self.get_clock().now().nanoseconds,time.monotonic_ns()
+    def publish_status(self):
+        now,wall=self.now_pair()
+        m=String();m.data=json.dumps(self.watch.report(now,wall),allow_nan=False);self.status_pub.publish(m)
+    def watch_tick(self):
+        now,wall=self.now_pair();prior=self.watch.state
+        state=self.watch.poll(now,wall)
+        if state!=prior and state!='FRAME_PROCESSED':
+            self.invalidate(now,state)
+        self.publish_status()
     def send(self,name,im,enc,header):
         msg=self.bridge.cv2_to_imgmsg(im,encoding=enc);msg.header=header;self.pub[name].publish(msg)
     def stripes(self,scale,im,valid,resolution,header):
@@ -110,6 +131,7 @@ class CameraFixture(Node):
             self.near,self.wide=near,wide;self.last_projection=key.copy()
         return pose,'odom'
     def invalidate(self,stamp,reason):
+        self.watch.fail(reason)
         self.graph.reset();self.wide_stamp=None;self.last_projection=None
         report=self.graph.empty(stamp,'POSE_OR_FRAME_INVALID')
         report.update(reason=reason,diagnostic_only=True)
@@ -117,16 +139,24 @@ class CameraFixture(Node):
         d=describe(report,None,[],stamp)
         m=String();m.data=json.dumps(d);self.maneuver_pub.publish(m)
         m=String();m.data=json.dumps(dict(stamp_ns=stamp,state='INVALID',reason=reason));self.pose_status.publish(m)
+        self.publish_status()
     def publish_graph(self,stamp,header,near,wide,top,pose,frame):
         obs,links=combine(near,wide)
         report=self.graph.update(stamp,obs,pose,frame)
         report.update(near_wide_links=links,topology_state=top['state'],junction_candidates=top['center']['junctions'],junction_coordinate_origin='camera_ground_projection',sequence=stamp,path_version=self.graph.epoch,diagnostic_only=True)
         identity=classify(report,pose,top['center']['junctions'],stamp)
         report['lane_identity']=identity
-        m=String();m.data=json.dumps(report,allow_nan=False);self.graph_pub.publish(m)
         d=describe(report,pose,top['center']['junctions'],stamp)
         d['lane_identity']=identity
-        m=String();m.data=json.dumps(d,allow_nan=False);self.maneuver_pub.publish(m)
+        # Freshness is checked after computation and serialization, not only on receipt.
+        report['valid_until_ns']=stamp+self.watch.age;d['valid_until_ns']=stamp+self.watch.age
+        graph_msg=String();graph_msg.data=json.dumps(report,allow_nan=False)
+        maneuver_msg=String();maneuver_msg.data=json.dumps(d,allow_nan=False)
+        now,wall=self.now_pair();reason=self.watch.finish(stamp,now,wall)
+        if reason:
+            self.invalidate(stamp,reason);return
+        self.graph_pub.publish(graph_msg);self.maneuver_pub.publish(maneuver_msg)
+        self.publish_status()
     def camera_info(self,header,D):
         c=CameraInfo();c.header=header;c.width,c.height=self.size;c.distortion_model='plumb_bob'
         c.d=np.asarray(D).ravel().tolist();c.k=self.K.ravel().tolist()
@@ -134,10 +164,9 @@ class CameraFixture(Node):
         return c
     def frame(self,msg):
         stamp=msg.header.stamp.sec*1000000000+msg.header.stamp.nanosec
-        if self.last_stamp is not None and stamp<=self.last_stamp:
-            if stamp<self.last_stamp:
-                self.last_stamp=None;self.invalidate(stamp,'TIME_RESET')
-            return
+        now,wall=self.now_pair();reason=self.watch.begin(stamp,now,wall)
+        if reason:
+            self.invalidate(stamp,reason);return
         self.last_stamp=stamp
         try:
             im=self.bridge.imgmsg_to_cv2(msg,desired_encoding='bgr8')
@@ -145,7 +174,8 @@ class CameraFixture(Node):
             raw=im if self.lens is None else self.lens.inject(im)
             self.send('image_raw',raw,'bgr8',msg.header)
             self.info.publish(self.camera_info(msg.header,np.zeros(5) if self.lens is None else self.lens.D))
-            if self.mode=='DISTORTED': return # unrectified diagnostic only; no metric projection
+            if self.mode=='DISTORTED':
+                self.invalidate(stamp,'DISTORTED_DIAGNOSTIC_ONLY');return
             rect=raw if self.lens is None else self.lens.rectify(raw)
             valid=self.valid if self.lens is None else self.lens.rect_valid
             self.send('image_rect',rect,'bgr8',msg.header);self.send('rect_valid_mask',valid,'mono8',msg.header)
