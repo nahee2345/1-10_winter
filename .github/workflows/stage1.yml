@@ -1,6 +1,9 @@
 name: Stage 1 prototype smoke check
 on:
   push:
+    paths-ignore:
+      - 'scripts/contact_transition_trial.py'
+      - '.github/workflows/stage1-contact-trial.yml'
   workflow_dispatch:
 jobs:
   smoke:
