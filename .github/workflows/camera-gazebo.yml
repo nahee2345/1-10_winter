@@ -1,0 +1,46 @@
+name: Camera Gazebo image evidence
+on:
+  push:
+    branches: ['production/camera-v9.1']
+    paths: ['camera/**', '.github/workflows/camera-gazebo.yml']
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Harmonic and software rendering
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl gnupg lsb-release
+          sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
+          sudo apt-get update
+          sudo apt-get install -y gz-harmonic libgz-transport13-dev libgz-msgs10-dev xvfb xauth libgl1-mesa-dri g++ pkg-config python3-opencv python3-numpy python3-scipy python3-shapely
+      - name: Build capture
+        run: |
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/sha.txt
+          g++ -std=c++17 -O2 camera/tests/capture_camera.cc -o capture_camera $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+      - name: Render straight and random station
+        shell: bash
+        run: |
+          set +e
+          bash camera/tests/run_gazebo_case.sh evidence/straight camera/worlds/camera_fixture.sdf --straight
+          a=$?
+          python3 camera/scripts/random_track_fixture.py --seed 0 --out evidence/generated --lighting shadow --obstacles 14 --station .4
+          b=$?
+          c=1
+          if [ "$b" = 0 ]; then
+            bash camera/tests/run_gazebo_case.sh evidence/random evidence/generated/world.sdf
+            c=$?
+          fi
+          echo "straight=$a generation=$b random=$c" | tee evidence/results.txt
+          test "$a" = 0 && test "$b" = 0 && test "$c" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: camera-gazebo-evidence
+          path: evidence/
