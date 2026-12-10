@@ -9,6 +9,9 @@ from sensor_msgs.msg import Image,CameraInfo
 from cv_bridge import CvBridge
 from lens_pipeline import Lens,calibration
 from ground_bev import GroundBEV
+from stripe_detector import detect
+import json
+from std_msgs.msg import String
 
 class CameraFixture(Node):
     def __init__(self):
@@ -19,6 +22,7 @@ class CameraFixture(Node):
         if mode not in ('IDEAL','DISTORTED','CALIBRATED'): raise ValueError('unsupported fixture mode')
         if mode=='CALIBRATED' and not estimate: raise ValueError('estimated calibration required')
         if mode=='CALIBRATED' and profile!='nominal': raise ValueError('only nominal estimate currently supported')
+        self.polarity=self.declare_parameter('floor_polarity','bright').value
         self.mode=mode;self.size,self.K,self.D=calibration(profile)
         self.lens=None if mode=='IDEAL' else Lens(profile,estimate or None)
         if self.lens is not None and mode=='CALIBRATED': self.K=self.lens.K
@@ -29,12 +33,20 @@ class CameraFixture(Node):
         self.near=GroundBEV(self.K,self.size,height,pitch,1.,.8,.0025)
         self.wide=GroundBEV(self.K,self.size,height,pitch,3.,1.5,.005)
         names=['image_raw','image_rect','rect_valid_mask','debug/near_bev','debug/near_valid','debug/wide_bev','debug/wide_valid']
+        names += ['debug/'+scale+'_'+kind for scale in ('near','wide') for kind in ('center_raw','yellow_raw','center','yellow')]
+        self.quality=self.create_publisher(String,'camera/debug/stripe_quality',qos_profile_sensor_data)
         self.pub={n:self.create_publisher(Image,'camera/'+n,qos_profile_sensor_data) for n in names}
         self.info=self.create_publisher(CameraInfo,'camera/camera_info',qos_profile_sensor_data)
         self.rectinfo=self.create_publisher(CameraInfo,'camera/camera_info_rect',qos_profile_sensor_data)
         self.sub=self.create_subscription(Image,'camera/sim_ideal',self.frame,qos_profile_sensor_data)
     def send(self,name,im,enc,header):
         msg=self.bridge.cv2_to_imgmsg(im,encoding=enc);msg.header=header;self.pub[name].publish(msg)
+    def stripes(self,scale,im,valid,resolution,header):
+        result=detect(im,valid,resolution,self.polarity)
+        for key in ('center_raw','yellow_raw','center','yellow'):
+            self.send('debug/'+scale+'_'+key,result[key],'mono8',header)
+        q=String();q.data=json.dumps(dict(result['quality'],scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec))
+        self.quality.publish(q)
     def camera_info(self,header,D):
         c=CameraInfo();c.header=header;c.width,c.height=self.size;c.distortion_model='plumb_bob'
         c.d=np.asarray(D).ravel().tolist();c.k=self.K.ravel().tolist()
@@ -59,9 +71,11 @@ class CameraFixture(Node):
             self.rectinfo.publish(self.camera_info(msg.header,np.zeros(5)))
             a,b=self.near.project(rect,valid)
             self.send('debug/near_bev',a,'bgr8',msg.header);self.send('debug/near_valid',b,'mono8',msg.header)
+            self.stripes('near',a,b,self.near.resolution,msg.header)
             if self.wide_stamp is None or stamp-self.wide_stamp>=33000000:
                 a,b=self.wide.project(rect,valid)
                 self.send('debug/wide_bev',a,'bgr8',msg.header);self.send('debug/wide_valid',b,'mono8',msg.header)
+                self.stripes('wide',a,b,self.wide.resolution,msg.header)
                 self.wide_stamp=stamp
         except Exception as e: self.get_logger().error(str(e))
 

@@ -1,0 +1,57 @@
+"""Metric BEV stripe proposals; never asserts lane identity or free space."""
+import cv2
+import numpy as np
+
+def odd(n):
+    return max(3,int(round(n))|1)
+
+def components(mask,resolution,width):
+    # Conservative geometric proposals. Curves and junctions may be fragmented;
+    # rejected pixels remain available in the unfiltered candidate image.
+    n,labels,stats,_=cv2.connectedComponentsWithStats(mask,8)
+    out=np.zeros_like(mask)
+    for i in range(1,n):
+        x,y,w,h,area=stats[i]
+        if area*resolution**2 < width*.035: continue
+        region=(labels[y:y+h,x:x+w]==i).astype(np.uint8)
+        pts=cv2.findNonZero(region)
+        if pts is None: continue
+        (_, _),(a,b),_=cv2.minAreaRect(pts)
+        if max(a,b)*resolution<.065: continue
+        # Distance-transform thickness rejects large solid objects, not all reflections.
+        d=cv2.distanceTransform(cv2.copyMakeBorder(region,1,1,1,1,cv2.BORDER_CONSTANT,value=0),cv2.DIST_L2,5)
+        thickness=2*np.percentile(d[d>0],90)*resolution
+        if thickness>width*2.1: continue
+        out[y:y+h,x:x+w][region.astype(bool)]=255
+    return out
+
+def detect(image,valid,resolution,polarity="bright"):
+    if image.ndim!=3 or image.shape[2]!=3 or valid.shape!=image.shape[:2] or resolution<=0:
+        raise ValueError("invalid BEV input")
+    if polarity not in ("bright","dark"): raise ValueError("explicit floor polarity required")
+    good=(valid==255)
+    gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY).astype(np.float32)
+    hsv=cv2.cvtColor(image,cv2.COLOR_BGR2HSV)
+    lab=cv2.cvtColor(image,cv2.COLOR_BGR2LAB).astype(np.float32)
+    # Normalized local background: invalid pixels never bias statistics.
+    k=odd(.15/resolution)
+    weight=cv2.boxFilter(good.astype(np.float32),-1,(k,k),normalize=True)
+    bg=cv2.boxFilter(gray*good,-1,(k,k),normalize=True)/np.maximum(weight,1e-6)
+    signed=gray-bg if polarity=="bright" else bg-gray
+    threshold=np.maximum(8.,.10*bg)
+    support=good&(weight>=.65)
+    neutral=(hsv[:,:,1]<=85)|((lab[:,:,1]-128)**2+(lab[:,:,2]-128)**2<18**2)
+    yellow=(hsv[:,:,0]>=15)&(hsv[:,:,0]<=42)&(hsv[:,:,1]>=65)&(lab[:,:,2]>=142)&(gray>=12)
+    center=support&neutral&(~yellow)&(signed>=threshold)
+    # Yellow edge uses chroma contrast, not brightness polarity.
+    chroma=lab[:,:,2]
+    local_b=cv2.boxFilter(chroma*good,-1,(k,k),normalize=True)/np.maximum(weight,1e-6)
+    edge=support&yellow&((chroma-local_b)>=7)
+    raw_center=center.astype(np.uint8)*255;raw_edge=edge.astype(np.uint8)*255
+    center=components(raw_center,resolution,.03);edge=components(raw_edge,resolution,.05)
+    vals=gray[good]
+    quality={"valid_fraction":float(good.mean()),"median_luma":float(np.median(vals)) if vals.size else None,
+             "dark_fraction":float(np.mean(vals<=8)) if vals.size else None,
+             "saturated_fraction":float(np.mean(vals>=250)) if vals.size else None,
+             "state":"CANDIDATES" if center.any() or edge.any() else "NO_CANDIDATES"}
+    return {"center_raw":raw_center,"yellow_raw":raw_edge,"center":center,"yellow":edge,"quality":quality}
