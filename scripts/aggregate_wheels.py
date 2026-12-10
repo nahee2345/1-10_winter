@@ -13,8 +13,9 @@ errors=ns['errors']
 manifest=json.loads(Path('results/contact_manifest.json').read_text())
 wheel_entries=[x for x in manifest if x['wheel']]
 forces=defaultdict(lambda:defaultdict(float))
-seen={}
+seen={} # one latest signature per topic; older timestamps are rejected
 invalid=set()
+invalid_reasons=defaultdict(list)
 last={}
 other_contacts=0
 sensor_status={}
@@ -28,8 +29,7 @@ def single(obj,k):
     v=obj.get(k,[])
     if len(v)!=1:raise ValueError('expected one '+k)
     return v[0]
-def stamp(msg):
-    t=single(single(msg,'header'),'stamp')
+def time_ns(t):
     def integer(k):
         v=t.get(k,['0'])
         if len(v)!=1 or not re.fullmatch(r'\d+',v[0]):raise ValueError('invalid timestamp')
@@ -37,9 +37,27 @@ def stamp(msg):
     sec,nsec=integer('sec'),integer('nsec')
     if nsec>=1000000000:raise ValueError('invalid nsec')
     return sec*1000000000+nsec
+def stamp(msg):
+    return time_ns(single(single(msg,'header'),'stamp'))
+identity={}
+try:
+    rows=json.loads(Path('results/collision_identity.json').read_text())
+    used=set()
+    for row in rows:
+        k=row['name'].removeprefix('bench::');v=row['id']
+        if type(v)!=int or v<=0 or k in identity or v in used:raise ValueError('duplicate or invalid collision identity mapping')
+        identity[k]=v;used.add(v)
+    required={'tt02_bumperless::'+l+'::'+c for l,c in expected_pairs}|{ground}
+    if not required.issubset(identity):raise ValueError('incomplete collision identity mapping')
+except (OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
+    errors.append('collision identity mapping: '+str(exc))
+    identity={}
 def name(obj):
-    if isinstance(obj,dict):obj=single(obj,'name')
-    return obj.removeprefix('bench::')
+    if not isinstance(obj,dict):raise ValueError('missing collision entity ID')
+    n=single(obj,'name').removeprefix('bench::')
+    raw=single(obj,'id')
+    if not re.fullmatch(r'[0-9]+',raw) or identity.get(n)!=int(raw):raise ValueError('collision entity ID mismatch '+n)
+    return n
 def vec(obj):
     return tuple(ns['num'](obj,k,0.) for k in ('x','y','z'))
 for entry in wheel_entries:
@@ -55,18 +73,19 @@ for entry in wheel_entries:
             if t<last.get(topic,0):raise ValueError('timestamp reversal')
             last[topic]=t
             signature=hashlib.sha256(json.dumps(msg,sort_keys=True).encode()).digest()
-            key=(topic,t)
-            if key in seen:
-                if seen[key]!=signature:raise ValueError('conflicting repeated message')
+            key=topic
+            if key in seen and seen[key][0]==t:
+                if seen[key][1]!=signature:raise ValueError('conflicting repeated message')
                 counts['duplicate_messages']+=1;continue
-            seen[key]=signature
+            seen[key]=(t,signature)
             counts['messages']+=1
             local=set()
             pending=0.
             for c in msg.get('contact',[]):
                 a,b=name(single(c,'collision1')),name(single(c,'collision2'))
                 if expected not in (a,b):raise ValueError('unrelated collision pair')
-                if 'header' in c and stamp(c)!=t:raise ValueError('inner contact time mismatch')
+                if 'header' in c and stamp(c)!=t:raise ValueError('inner contact header mismatch')
+                if 'time' in c and time_ns(single(c,'time'))!=t:raise ValueError('inner contact time mismatch')
                 if {a,b}!={expected,ground}:
                     other_contacts+=1;continue
                 ps,ns_,ws=(c.get(k,[]) for k in ('position','normal','wrench'))
@@ -84,13 +103,15 @@ for entry in wheel_entries:
                     counts['points']+=1
             if pending or local:forces[t][link]+=pending
         except (ValueError,TypeError,KeyError,AttributeError) as e:
-            if t is not None:invalid.add(t)
+            if t is not None:
+                invalid.add(t);invalid_reasons[t].append(topic+': '+str(e))
             errors.append(topic+': '+str(e))
 wheels=sorted({e['link'] for e in wheel_entries})
 with open('results/wheel_force_observed.csv','w',newline='') as f:
-    writer=csv.writer(f);writer.writerow(['sim_time_ns',*wheels,'observed_total_N','observed_wheels','validity'])
-    for t,values in sorted(forces.items()):
-        writer.writerow([t,*[values.get(w,'') for w in wheels],sum(values.values()),len(values),'INVALID' if t in invalid else 'OBSERVED_ONLY'])
+    writer=csv.writer(f);writer.writerow(['sim_time_ns',*wheels,'observed_total_N','observed_wheels','validity','invalid_reason'])
+    for t in sorted(set(forces)|invalid):
+        values=forces.get(t,{})
+        writer.writerow([t,*[values.get(w,'') for w in wheels],sum(values.values()) if values else '',len(values),'INVALID' if t in invalid else 'OBSERVED_ONLY','; '.join(invalid_reasons[t]) if t in invalid else ''])
 complete=[(t,v) for t,v in sorted(forces.items()) if t>=1000000000 and len(v)==4 and t not in invalid]
 report={'scope':'observed event forces only; missing events are not zero; not acceptance','counts':dict(counts),'wheels':wheels,'four_wheel_observed_samples':len(complete),'errors':errors,'invalid_timestamps':sorted(invalid),'sensor_status':sensor_status,'other_contacts':other_contacts,'status':'BLOCKED: no per-step sensor liveness / no-contact heartbeat'}
 if complete:
