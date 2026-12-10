@@ -9,6 +9,7 @@ jobs:
       fail-fast: false
       matrix:
         mass: [bare, 3kg]
+        collision: [compound16, compound24, compound32, solid, quad, triangle]
     steps:
       - uses: actions/checkout@v4
       - name: Install Gazebo Harmonic
@@ -24,7 +25,7 @@ jobs:
           echo "GZ_SIM_RESOURCE_PATH=$GITHUB_WORKSPACE/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}" >> "$GITHUB_ENV"
       - name: Generate and check SDF
         run: |
-          python3 scripts/generate_model.py --mass ${{ matrix.mass }}
+          python3 scripts/generate_model.py --mass ${{ matrix.mass }} --collision ${{ matrix.collision }}
           test -s models/tt02_bumperless/meshes/tire.obj
           test -s models/tt02_bumperless/meshes/tire.mtl
           printf '%s\n' "$GZ_SIM_RESOURCE_PATH" > results/resource_path.txt
@@ -60,6 +61,7 @@ jobs:
           done
           sleep 2
           gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: false' > results/control.log
+          grep -Eq 'data: true' results/control.log
           for i in $(seq 1 22); do
             if ! kill -0 "$sim" 2>/dev/null; then cat results/smoke.log; exit 1; fi
             sleep 1
@@ -78,14 +80,20 @@ jobs:
           timeout 90s xvfb-run -a gz sim -v 4 -s -r worlds/render_bench.sdf > results/render.log 2>&1 &
           render_pid=$!
           trap 'kill "$render_pid" 2>/dev/null || true' EXIT
-          /tmp/capture_render > results/render_capture.log 2>&1
+          /tmp/capture_render > results/render_capture.log 2>&1 &
+          capture_pid=$!
+          while kill -0 "$capture_pid" 2>/dev/null; do
+            if ! kill -0 "$render_pid" 2>/dev/null; then kill "$capture_pid" 2>/dev/null || true; cat results/render.log; exit 1; fi
+            sleep 1
+          done
+          wait "$capture_pid"
           for view in front rear left right top bottom oblique; do
             test -n "$(find "results/render/$view" -type f -name 'actual.png' -print -quit)"
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stage1-smoke-${{ matrix.mass }}
+          name: stage1-smoke-${{ matrix.mass }}-${{ matrix.collision }}
           path: |
             results/
             models/
