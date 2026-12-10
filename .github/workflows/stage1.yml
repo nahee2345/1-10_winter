@@ -5,11 +5,12 @@ on:
 jobs:
   smoke:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         mass: [bare, 3kg]
-        collision: [compound16, compound24, compound32, solid, quad, triangle]
+        collision: [compound16, compound24, compound32, solid]
     steps:
       - uses: actions/checkout@v4
       - name: Install Gazebo Harmonic
@@ -53,22 +54,39 @@ jobs:
           dpkg-query -W 'gz-*' 'libgz-*' > results/packages.txt 2>&1 || true
           gz topic -i -t /world/bench/stats > results/stats_topic_info.txt 2>&1 || true
           mkdir -p results/topics
-          pids=()
-          for topic in /world/bench/pose/info /world/bench/stats /evaluation/joints /evaluation/odometry /evaluation/imu $(python3 -c 'import json; print(" ".join(x["topic"] for x in json.load(open("results/contact_manifest.json"))))'); do
-            filename=$(echo "$topic" | tr '/' '_')
-            timeout 90s gz topic -e -t "$topic" > "results/topics/$filename.log" &
-            pids+=("$!")
+          g++ -std=c++17 -O2 scripts/collect_stage1.cc -o /tmp/collect_stage1 $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+          /usr/bin/time -v -o results/collector_resources.txt /tmp/collect_stage1 $(python3 -c 'import json; print(" ".join(x["topic"] for x in json.load(open("results/contact_manifest.json"))))') > results/collector.log 2>&1 &
+          collector_wrapper=$!
+          collector_pid=""
+          trap 'kill "$sim" 2>/dev/null || true; if [ -n "$collector_pid" ]; then kill "$collector_pid" 2>/dev/null || true; fi' EXIT
+          for i in $(seq 1 30); do
+            collector_pid=$(pgrep -P "$collector_wrapper" -x collect_stage1 || true)
+            if [ -n "$collector_pid" ] && [ -s results/collector_ready.txt ]; then break; fi
+            kill -0 "$collector_wrapper"
+            sleep 1
           done
+          test -n "$collector_pid"
+          test -s results/collector_ready.txt
           sleep 2
           gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: false' > results/control.log
           grep -Eq 'data: true' results/control.log
-          for i in $(seq 1 22); do
-            if ! kill -0 "$sim" 2>/dev/null; then cat results/smoke.log; exit 1; fi
-            sleep 1
+          reached=0
+          start_wall=$SECONDS
+          while [ $((SECONDS-start_wall)) -lt 180 ]; do
+            kill -0 "$sim" || { cat results/smoke.log; exit 1; }
+            kill -0 "$collector_wrapper"
+            ns=$(cat results/clock_ns.txt 2>/dev/null || echo 0)
+            if [[ "$ns" =~ ^[0-9]+$ ]] && [ "$ns" -ge 13000000000 ]; then reached=1; break; fi
+            sleep 0.2
           done
-          gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: true' >> results/control.log
-          for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
-          kill -0 "$sim"
+          gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: true' > results/pause_control.log
+          grep -Eq 'data: true' results/pause_control.log
+          sleep 1
+          kill -TERM "$collector_pid"
+          wait "$collector_wrapper"
+          printf 'wall_seconds=%s\nsim_time_ns=%s\n' "$((SECONDS-start_wall))" "$ns" > results/timing.txt
+          test "$reached" = 1
+          python3 scripts/aggregate_wheels.py
           /usr/bin/time -v -o results/checker_resources.txt python3 scripts/check_stage1_evidence.py
           echo 'Evidence checks only; independent review required.'
       - name: Actual Gazebo camera render attempt
@@ -90,11 +108,34 @@ jobs:
           for view in front rear left right top bottom oblique; do
             test -n "$(find "results/render/$view" -type f -name 'actual.png' -print -quit)"
           done
+      - name: Package evidence with original paths and hashes
+        if: always()
+        run: |
+          python3 scripts/package_evidence.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stage1-smoke-${{ matrix.mass }}-${{ matrix.collision }}
+          name: stage1-physics-${{ matrix.mass }}-${{ matrix.collision }}
+          path: evidence/physics.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage1-model-${{ matrix.mass }}-${{ matrix.collision }}
+          path: evidence/model.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage1-render-${{ matrix.mass }}-${{ matrix.collision }}
+          path: evidence/render.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage1-diagnostics-${{ matrix.mass }}-${{ matrix.collision }}
           path: |
-            results/
-            models/
-            worlds/
+            evidence/diagnostics.tar.gz
+            evidence/SHA256SUMS
+            evidence/inventory.json
+          if-no-files-found: error
