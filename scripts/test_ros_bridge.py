@@ -36,6 +36,12 @@ try:
     assert (im.width,im.height)==(640,360)
     assert len(im.data)==im.step*im.height
     assert len(scan.ranges)==720
+    assert math.isfinite(scan.angle_increment) and scan.angle_increment>0
+    assert abs(scan.range_min-.05)<.001 and abs(scan.range_max-12)<.001
+    assert all(not math.isnan(v) and (math.isinf(v) or scan.range_min<=v<=scan.range_max) for v in scan.ranges)
+    assert im.encoding in ('rgb8','bgr8'), im.encoding
+    report['sensor_frame_ids']={'camera':im.header.frame_id,'lidar':scan.header.frame_id}
+    assert all(report['sensor_frame_ids'].values())
     enc=data['encoders']
     assert len(enc.name)==4 and len(enc.position)==4, list(enc.name)
     assert len(data['tf'].transforms)>0
