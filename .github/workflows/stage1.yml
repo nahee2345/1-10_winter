@@ -7,6 +7,11 @@ on:
       - 'scripts/contact_transition_trial.py'
       - '.github/workflows/stage1-contact-trial.yml'
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run final ten-case matrix
+        type: boolean
+        default: false
 jobs:
   smoke:
     runs-on: ubuntu-24.04
@@ -14,12 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mass: [bare, 3kg]
-        collision: [compound16, compound24, compound32, solid]
-        repeat: [1]
-        include:
-          - {mass: bare, collision: compound24, repeat: 2}
-          - {mass: bare, collision: compound24, repeat: 3}
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.full && '[{"mass":"bare","collision":"compound16","repeat":1},{"mass":"bare","collision":"compound24","repeat":1},{"mass":"bare","collision":"compound32","repeat":1},{"mass":"bare","collision":"solid","repeat":1},{"mass":"3kg","collision":"compound16","repeat":1},{"mass":"3kg","collision":"compound24","repeat":1},{"mass":"3kg","collision":"compound32","repeat":1},{"mass":"3kg","collision":"solid","repeat":1},{"mass":"bare","collision":"compound24","repeat":2},{"mass":"bare","collision":"compound24","repeat":3}]' || '[{"mass":"bare","collision":"compound24","repeat":1}]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Gazebo Harmonic
@@ -29,7 +29,7 @@ jobs:
           sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
           sudo apt-get update
-          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri libgz-sim8-dev libgz-plugin2-dev libgz-transport13-dev libgz-msgs10-dev libpng-dev pkg-config g++ time
+          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri libgz-sim8-dev libgz-plugin2-dev libgz-transport13-dev libgz-msgs10-dev libpng-dev pkg-config g++ time cmake git
       - name: Configure model resource path
         run: |
           echo "GZ_SIM_RESOURCE_PATH=$GITHUB_WORKSPACE/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}" >> "$GITHUB_ENV"
@@ -48,6 +48,11 @@ jobs:
           set -o pipefail
           g++ -std=c++17 -O2 -shared -fPIC scripts/contact_audit.cc -o /tmp/libcontact_audit.so $(pkg-config --cflags --libs gz-sim8 gz-plugin2-register)
           python3 -c 'import xml.etree.ElementTree as E; p="worlds/bench.sdf"; t=E.parse(p); E.SubElement(t.getroot().find("world"), "plugin", filename="/tmp/libcontact_audit.so", name="winter::ContactAudit"); t.write(p,encoding="utf-8",xml_declaration=True)'
+          python3 scripts/build_contact_physics.py
+          export WINTER_REQUIRE_DIRECT=1
+          export WINTER_RUN_ID="$GITHUB_RUN_ID-${{ matrix.mass }}-${{ matrix.collision }}-${{ matrix.repeat }}"
+          export WINTER_PHYSICS_AUDIT="$PWD/results/physics_steps.log"
+          python3 -c 'import xml.etree.ElementTree as E; from pathlib import Path; p="worlds/bench.sdf"; t=E.parse(p); plugins=[x for x in t.getroot().findall("world/plugin") if x.get("name")=="gz::sim::systems::Physics"]; assert len(plugins)==1; plugins[0].set("filename",str(Path("results/contact_build/build/libwinter-contact-physics.so").resolve())); t.write(p,encoding="utf-8",xml_declaration=True)'
           # Start paused so pose recording can subscribe before physics starts.
           gz sim -v 4 -s --physics-engine gz-physics-dartsim-plugin worlds/bench.sdf > results/smoke.log 2>&1 &
           sim=$!
@@ -60,6 +65,10 @@ jobs:
           done
           if [ "$ready" != 1 ]; then echo "World control unavailable"; cat results/smoke.log; exit 1; fi
           kill -0 "$sim"
+          ps -eo pid,ppid,args > results/processes.txt
+          for pid in "$sim" $(pgrep -P "$sim" || true); do cat "/proc/$pid/maps" 2>/dev/null || true; done > results/physics_loaded_maps.txt
+          grep -F 'libwinter-contact-physics.so' results/physics_loaded_maps.txt
+          if grep -F 'gz-sim8-physics-system.so' results/physics_loaded_maps.txt; then exit 1; fi
           gz topic -l > results/topics.txt
           gz sim --versions > results/gazebo_versions.txt 2>&1 || true
           dpkg-query -W 'gz-*' 'libgz-*' > results/packages.txt 2>&1 || true
@@ -115,13 +124,13 @@ jobs:
           test "$aggregate_rc" = 0 && test "$checker_rc" = 0 || exit 1
           echo 'Evidence checks only; independent review required.'
       - name: Independent tire cavity trials
-        if: ${{ always() && matrix.mass == 'bare' && matrix.repeat == 1 && matrix.collision != 'solid' }}
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.full && matrix.mass == 'bare' && matrix.repeat == 1 && matrix.collision != 'solid' }}
         run: |
           test -s /tmp/libcontact_audit.so
           python3 scripts/generate_cavity_trials.py
           python3 scripts/run_cavity_trials.py
       - name: Actual Gazebo camera render attempt
-        if: always()
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.full }}
         run: |
           mkdir -p results/render
           export LIBGL_ALWAYS_SOFTWARE=1
@@ -142,6 +151,11 @@ jobs:
       - name: Package evidence with original paths and hashes
         if: always()
         run: |
+          if [ -d results/contact_build ]; then
+            mkdir -p results/physics_build_provenance
+            cp results/contact_build/*.txt results/contact_build/physics.patch results/physics_build_provenance/ || true
+            rm -rf results/contact_build
+          fi
           python3 scripts/package_evidence.py
       - uses: actions/upload-artifact@v4
         if: always()

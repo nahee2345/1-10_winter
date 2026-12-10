@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Conservative evidence gate, not independent physical acceptance."""
-import json,re,math
+import json,re,math,os,csv,statistics
 from pathlib import Path
 import xml.etree.ElementTree as ET
 root=Path("results/topics")
@@ -141,10 +141,14 @@ expected={(l.get('name'),c.get('name')) for l in model.findall('link') for c in 
 if {(x['link'],x['collision']) for x in manifest}!=expected or len(manifest)!=len(expected):errors.append('contact manifest does not match SDF')
 if len({x['link'] for x in manifest if x['wheel']})!=4:errors.append('not four wheel contact groups')
 if len({x['topic'] for x in manifest})!=len(manifest):errors.append('duplicate contact topics')
+direct_required=os.environ.get('WINTER_REQUIRE_DIRECT')=='1'
 clock_check=stamps(stats.get('sim_time',[]))
 for entry in manifest:
     t=entry['topic']
     if entry['wheel'] and entry['collision'].startswith('tire_segment_'):continue
+    if direct_required:
+        if not (root/(t.replace('/','_')+'.log')).is_file():errors.append('missing transport log '+t)
+        continue
     data=read(t);finite(data,t)
     times=headers(data)
     if times and clock_check and (min(times)<min(clock_check)-.25 or max(times)>max(clock_check)+.25 or min(max(times),max(clock_check))-max(min(times),min(clock_check))<10):errors.append('contact clock mismatch '+t)
@@ -217,7 +221,7 @@ for entry in manifest:
     if t!='/world/bench/model/tt02_bumperless/link/'+entry['link']+'/sensor/'+entry['collision']+'_contact/contact':
         errors.append('wrong manifest topic '+t)
     if not entry['wheel']:continue
-    if compound:continue
+    if compound or direct_required:continue
     good=0
     samples={}
     contact_times=[]
@@ -278,7 +282,7 @@ for entry in manifest:
     coverage(contact_times,t+' message times')
     if samples:ranges.append((min(samples),max(samples)))
     if good<100:errors.append('missing exact tire-ground nonzero force '+t)
-if compound:
+if compound and not direct_required:
     errors.append('compound tread aggregation requires validated per-wheel event collector; no physical acceptance')
 if len(wheel_forces)==4:
     common=set.intersection(*(set(v) for v in wheel_forces.values()))
@@ -299,7 +303,32 @@ if len(wheel_forces)==4:
         # Production diagnostic tolerance, not a change to independent acceptance.
         if any(abs(v-weight)>weight*.05 for v in totals):errors.append('settled wheel forces inconsistent with weight')
         summary['weight_check']={'expected_N':weight,'mean_N':sum(totals)/len(totals),'max_abs_error_N':max(abs(v-weight) for v in totals),'samples':len(common)}
-if len(ranges)!=9 or min(b for a,b in ranges)-max(a for a,b in ranges)<10:
+if direct_required:
+    try:
+        d=json.loads(Path('results/wheel_force_direct.json').read_text())
+        if d['errors'] or d['run_id']!=os.environ.get('WINTER_RUN_ID'):raise ValueError('invalid producer report')
+        wheels=d['wheels']
+        if len(wheels)!=4 or len(ranges)!=5:raise ValueError('missing wheel or state coverage')
+        lo=max(1.,*(a for a,b in ranges));hi=min(b for a,b in ranges)
+        rows=list(csv.DictReader(Path('results/wheel_force_direct.csv').open()))
+        times=[int(r['sim_time_ns']) for r in rows]
+        if len(rows)!=d['samples'] or any(b-a!=1000000 for a,b in zip(times,times[1:])):raise ValueError('producer timestamp discontinuity')
+        selected=[r for r in rows if lo<=int(r['sim_time_ns'])/1e9<=hi]
+        duration=(int(selected[-1]['sim_time_ns'])-int(selected[0]['sim_time_ns']))/1e9 if selected else 0
+        if duration<10:raise ValueError('insufficient common settled producer window')
+        mass=sum(float(l.findtext('inertial/mass')) for l in model.findall('link'))
+        gx,gy,gz=map(float,ET.parse('worlds/bench.sdf').getroot().findtext('world/gravity').split())
+        if not all(map(math.isfinite,(gx,gy,gz,mass))) or gx!=0 or gy!=0 or gz>=0 or mass<=0:raise ValueError('invalid mass or gravity')
+        weight=mass*abs(gz)
+        values={k:[float(r[k]) for r in selected] for k in wheels}
+        totals=[sum(v[i] for v in values.values()) for i in range(len(selected))]
+        if any(not math.isfinite(x) or x<=1e-6 for v in values.values() for x in v) or any(int(r['contacted_wheels'])!=4 for r in selected):errors.append('settled wheel lost support')
+        if any(not math.isfinite(x) or abs(x-weight)>weight*.05 for x in totals):errors.append('settled wheel forces inconsistent with weight')
+        summary['direct_weight_check']={'expected_N':weight,'duration_s':duration,'samples':len(selected),'mean_N':statistics.mean(totals),'min_N':min(totals),'max_N':max(totals),'wheel_N':{k:{'mean':statistics.mean(v),'min':min(v),'max':max(v),'std':statistics.pstdev(v)} for k,v in values.items()}}
+        # Pending quantitative ECM/Transport cross-check must not be bypassed.
+        errors.append('direct producer integration diagnostic: quantitative ECM/Transport cross-check pending')
+    except (OSError,ValueError,KeyError,TypeError) as e:errors.append('direct evidence: '+str(e))
+elif len(ranges)!=9 or min(b for a,b in ranges)-max(a for a,b in ranges)<10:
     errors.append('clock, state and four wheel streams have insufficient common time')
 report={'summary':summary,'errors':errors,'scope':'conservative evidence gate, not independent PASS'}
 Path('results/evidence_summary.json').write_text(json.dumps(report,indent=2))

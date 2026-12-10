@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Diagnostic only: asynchronous event streams cannot prove absence of contact."""
-import ast, csv, json, math, re, hashlib
+import ast, csv, json, math, re, hashlib, os, statistics
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
@@ -123,6 +123,61 @@ if complete:
     report['observed_common_duration_s']=(complete[-1][0]-complete[0][0])/1e9
     report['mean_observed_force_N']={w:sum(v[w] for t,v in complete)/len(complete) for w in wheels}
 Path('results/wheel_force_observed.json').write_text(json.dumps(report,indent=2))
+# Preserve the legacy diagnostic and synthetic regression path. Actual producer
+# evidence is mandatory when requested by the physical workflow.
+if os.environ.get('WINTER_REQUIRE_DIRECT')=='1':
+    direct_errors=[]
+    direct_rows={}
+    run=os.environ.get('WINTER_RUN_ID')
+    inverse={v:k for k,v in identity.items()}
+    wheel_ids={identity.get('tt02_bumperless::'+e['link']+'::'+e['collision']):e['link'] for e in wheel_entries}
+    gid=identity.get(ground)
+    active=None
+    prev=None
+    def require(ok,reason):
+        if not ok:raise ValueError(reason)
+    try:
+        require(run and gid and None not in wheel_ids and not errors,'invalid identity or event evidence')
+        with Path('results/physics_steps.log').open() as stream:
+            for line in stream:
+                p=line.split()
+                if not p:raise ValueError('blank producer row')
+                if p[0]=='STEP':
+                    require(active is None and len(p)==14 and p[1]==run,'invalid producer frame')
+                    i,t,world,nworld,stepped,supported,acquired,completed,raw,mapped,processed=map(int,p[2:13])
+                    require(i>0 and t>0 and world>0 and nworld==1 and world==stepped and (supported,acquired,completed)==(1,1,1) and raw==mapped and processed>=len(manifest) and p[13]=='COMPLETE','incomplete producer step')
+                    require(prev is None or (i==prev[0]+1 and t==prev[1]+1000000),'producer gap or duplicate')
+                    require(t not in direct_rows,'duplicate producer time')
+                    active=[i,t,raw,0,set(),dict.fromkeys(wheels,0.),set()]
+                elif p[0]=='POINT':
+                    require(active is not None and len(p)==13,'invalid producer point')
+                    x,y=map(int,p[1:3]);v=list(map(float,p[3:]))
+                    require(x!=y and x in inverse and y in inverse and all(map(math.isfinite,v)) and abs(math.hypot(*v[3:6])-1)<=.02,'invalid point values or IDs')
+                    sig=(min(x,y),max(x,y),*v[:3])
+                    require(sig not in active[4],'duplicate physical point')
+                    active[4].add(sig);active[3]+=1
+                    if gid in (x,y):
+                        other=y if x==gid else x
+                        require(other in wheel_ids,'non-tread ground contact: '+inverse[other])
+                        z=v[8]*(1 if x==other else -1)
+                        require(active[1]<1000000000 or z>=0,'negative settled support')
+                        active[5][wheel_ids[other]]+=z
+                        active[6].add(wheel_ids[other])
+                elif p==['END_STEP']:
+                    require(active is not None and active[2]==active[3],'incomplete point count')
+                    i,t,_,_,_,values,contacted=active
+                    direct_rows[t]=(values,contacted)
+                    prev=(i,t);active=None
+                else:raise ValueError('unknown producer record')
+        require(active is None and bool(direct_rows),'missing or incomplete producer evidence')
+    except (OSError,ValueError,TypeError,KeyError) as e:direct_errors.append(str(e))
+    # A zero is a measured absence only in a complete producer frame.
+    with open('results/wheel_force_direct.csv','w',newline='') as f:
+        out=csv.writer(f);out.writerow(['sim_time_ns',*wheels,'total_N','contacted_wheels'])
+        for t,(v,contacted) in direct_rows.items():out.writerow([t,*[v[k] for k in wheels],sum(v.values()),len(contacted)])
+    report_direct={'scope':'producer contact evidence; not independent acceptance','errors':direct_errors,'samples':len(direct_rows),'run_id':run,'wheels':wheels}
+    Path('results/wheel_force_direct.json').write_text(json.dumps(report_direct,indent=2))
+    errors.extend(direct_errors)
 print(json.dumps(report,indent=2))
 # Diagnostics are retained even when validation fails.
 raise SystemExit(bool(errors))
