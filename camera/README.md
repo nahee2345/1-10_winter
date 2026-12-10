@@ -9,3 +9,12 @@ Inspect: gz topic -l; gz topic -i -t /camera/image_raw
 The fixture is static and tests rendering only. ROS bridge, actual camera processing, motion and vehicle tests are subsequent work.
 V9.1 scope: bottom-first directional tracking, color polarity (black/white floor), adaptive illumination, geometric stripe validation, near/wide BEV, 2D spline, lane graph with merge/split anywhere including S-curves, multi-hypothesis restoration from adjacent stripes and yellow edges, uncertainty and stale handling, no ground-truth input. Planner owns maneuvers and drive.
 Official 2026 track dimensions: lane width 0.450 m, center stripe 0.030 m, yellow boundary 0.050 m. Inner radius 0.500 m is user-provided historical test condition, not an official limit. Protected verification documents remain unchanged; discrepancies require verification-team review.
+
+## Distorted camera fixture
+Default world now emits /camera/sim_ideal, never the perception raw topic.
+Run Gazebo, then in sourced ROS Jazzy terminals:
+    ros2 run ros_gz_bridge parameter_bridge '/camera/sim_ideal@sensor_msgs/msg/Image[gz.msgs.Image'
+    python3 camera/scripts/lens_ros_node.py --ros-args -p profile:=nominal
+Outputs: /camera/image_raw (distorted), /camera/image_rect, /camera/rect_valid_mask, /camera/camera_info (raw calibration). Do not rectify twice. Mask pixels below 255 are not fully supported. The ideal topic is simulation plumbing only; never subscribe to it for lane perception.
+Profiles are synthetic Brown-Conrady coefficients, not measured e-CAM25 values. Native SDF distortion experiment: gz sim -r camera/worlds/camera_native_distortion.sdf ; topic /camera/native_distorted. Do not combine native distortion with software injection. Renderer mapping and FOV need independent validation before using native frames for perception.
+Offline test: python3 camera/tests/test_lens.py (requires OpenCV and NumPy). This tests numerical round-trip, not Gazebo or actual lens calibration. ROS runtime dependencies: rclpy, sensor_msgs, cv_bridge, ros_gz_bridge. No vehicle model changed.
