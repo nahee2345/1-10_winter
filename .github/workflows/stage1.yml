@@ -109,6 +109,12 @@ jobs:
           printf 'aggregate=%s\nchecker=%s\n' "$aggregate_rc" "$checker_rc" > results/check_exit_codes.txt
           test "$aggregate_rc" = 0 && test "$checker_rc" = 0 || exit 1
           echo 'Evidence checks only; independent review required.'
+      - name: Independent tire cavity trials
+        if: ${{ always() && matrix.mass == 'bare' && matrix.repeat == 1 && matrix.collision != 'solid' }}
+        run: |
+          test -s /tmp/libcontact_audit.so
+          python3 scripts/generate_cavity_trials.py
+          python3 scripts/run_cavity_trials.py
       - name: Actual Gazebo camera render attempt
         if: always()
         run: |
