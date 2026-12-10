@@ -19,3 +19,18 @@ for j in m.findall('joint'):
 save(t,'compliant_bench.sdf')
 
 print('Generated single vehicle compliance candidate; runtime tests required')
+
+# Independent torque-actuated candidate; native Ackermann remains in baseline.
+t=E.parse(src);m=t.find("world/model[@name='tt02_bumperless']")
+for p in m.findall('plugin'):
+    if p.get('name','').endswith('AckermannSteering'): m.remove(p)
+for axle in ('front','rear'):
+    for side in ('left','right'):
+        n=f'{axle}_{side}_spin'
+        p=E.SubElement(m,'plugin',filename='gz-sim-apply-joint-force-system',name='gz::sim::systems::ApplyJointForce')
+        add(p,'joint_name',n)
+for side in ('left','right'):
+    p=E.SubElement(m,'plugin',filename='gz-sim-joint-position-controller-system',name='gz::sim::systems::JointPositionController')
+    add(p,'joint_name',f'front_{side}_steer')
+    add(p,'p_gain',5);add(p,'d_gain',.1)
+save(t,'torque_bench.sdf')
