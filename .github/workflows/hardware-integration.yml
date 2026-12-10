@@ -40,7 +40,10 @@ jobs:
           for topic in camera/image scan wheel_odometry; do
             timeout 45s gz topic -e -n 1 -t "/hardware/$topic" > "results/integration/${topic//\//_}.txt"
           done
-          timeout 12s gz topic -t /hardware/cmd_vel -m gz.msgs.Twist -p 'linear: {x: 0.3} angular: {z: 0.15}' -r 10 || test "$?" = 124
+          for i in $(seq 1 12); do
+            gz topic -t /hardware/cmd_vel -m gz.msgs.Twist -p 'linear: {x: 0.3} angular: {z: 0.15}'
+            sleep 0.5
+          done
           timeout 30s gz topic -e -n 1 -t /hardware/wheel_odometry > results/integration/odom_after.txt
           gz topic -t /hardware/cmd_vel -m gz.msgs.Twist -p 'linear: {x: 0} angular: {z: 0}'
           python3 - <<'PY'
