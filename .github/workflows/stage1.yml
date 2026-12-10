@@ -11,6 +11,10 @@ jobs:
       matrix:
         mass: [bare, 3kg]
         collision: [compound16, compound24, compound32, solid]
+        repeat: [1]
+        include:
+          - {mass: bare, collision: compound24, repeat: 2}
+          - {mass: bare, collision: compound24, repeat: 3}
     steps:
       - uses: actions/checkout@v4
       - name: Install Gazebo Harmonic
@@ -20,7 +24,7 @@ jobs:
           sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
           sudo apt-get update
-          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri libgz-transport13-dev libgz-msgs10-dev libpng-dev pkg-config g++ time
+          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri libgz-sim8-dev libgz-plugin2-dev libgz-transport13-dev libgz-msgs10-dev libpng-dev pkg-config g++ time
       - name: Configure model resource path
         run: |
           echo "GZ_SIM_RESOURCE_PATH=$GITHUB_WORKSPACE/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}" >> "$GITHUB_ENV"
@@ -37,6 +41,8 @@ jobs:
         run: |
           mkdir -p results
           set -o pipefail
+          g++ -std=c++17 -O2 -shared -fPIC scripts/contact_audit.cc -o /tmp/libcontact_audit.so $(pkg-config --cflags --libs gz-sim8 gz-plugin2-register)
+          python3 -c 'import xml.etree.ElementTree as E; p="worlds/bench.sdf"; t=E.parse(p); E.SubElement(t.getroot().find("world"), "plugin", filename="/tmp/libcontact_audit.so", name="winter::ContactAudit"); t.write(p,encoding="utf-8",xml_declaration=True)'
           # Start paused so pose recording can subscribe before physics starts.
           gz sim -v 4 -s --physics-engine gz-physics-dartsim-plugin worlds/bench.sdf > results/smoke.log 2>&1 &
           sim=$!
@@ -58,7 +64,8 @@ jobs:
           /usr/bin/time -v -o results/collector_resources.txt /tmp/collect_stage1 $(python3 -c 'import json; print(" ".join(x["topic"] for x in json.load(open("results/contact_manifest.json"))))') > results/collector.log 2>&1 &
           collector_wrapper=$!
           collector_pid=""
-          trap 'kill "$sim" 2>/dev/null || true; if [ -n "$collector_pid" ]; then kill "$collector_pid" 2>/dev/null || true; fi' EXIT
+          probe_pid=""
+          trap 'kill "$sim" 2>/dev/null || true; if [ -n "$collector_pid" ]; then kill "$collector_pid" 2>/dev/null || true; fi; if [ -n "$probe_pid" ]; then kill "$probe_pid" 2>/dev/null || true; fi' EXIT
           for i in $(seq 1 30); do
             collector_pid=$(pgrep -P "$collector_wrapper" -x collect_stage1 || true)
             if [ -n "$collector_pid" ] && [ -s results/collector_ready.txt ]; then break; fi
@@ -67,6 +74,10 @@ jobs:
           done
           test -n "$collector_pid"
           test -s results/collector_ready.txt
+          if [ '${{ matrix.mass }}-${{ matrix.collision }}' = bare-compound24 ]; then
+            gz topic -e -t /world/bench/model/tt02_bumperless/link/rear_right_wheel/sensor/tire_segment_19_collision_contact/contact > results/segment19_independent.log 2>&1 &
+            probe_pid=$!
+          fi
           sleep 2
           gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: false' > results/control.log
           grep -Eq 'data: true' results/control.log
@@ -86,8 +97,17 @@ jobs:
           wait "$collector_wrapper"
           printf 'wall_seconds=%s\nsim_time_ns=%s\n' "$((SECONDS-start_wall))" "$ns" > results/timing.txt
           test "$reached" = 1
-          python3 scripts/aggregate_wheels.py
+          if [ -n "$probe_pid" ]; then kill -INT "$probe_pid" 2>/dev/null || true; wait "$probe_pid" || true; fi
+          kill -TERM "$sim" 2>/dev/null || true
+          wait "$sim" || true
+          set +e
+          /usr/bin/time -v -o results/aggregator_resources.txt python3 scripts/aggregate_wheels.py
+          aggregate_rc=$?
           /usr/bin/time -v -o results/checker_resources.txt python3 scripts/check_stage1_evidence.py
+          checker_rc=$?
+          set -e
+          printf 'aggregate=%s\nchecker=%s\n' "$aggregate_rc" "$checker_rc" > results/check_exit_codes.txt
+          test "$aggregate_rc" = 0 && test "$checker_rc" = 0 || exit 1
           echo 'Evidence checks only; independent review required.'
       - name: Actual Gazebo camera render attempt
         if: always()
@@ -115,25 +135,25 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stage1-physics-${{ matrix.mass }}-${{ matrix.collision }}
+          name: stage1-physics-${{ matrix.mass }}-${{ matrix.collision }}-${{ matrix.repeat }}
           path: evidence/physics.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stage1-model-${{ matrix.mass }}-${{ matrix.collision }}
+          name: stage1-model-${{ matrix.mass }}-${{ matrix.collision }}-${{ matrix.repeat }}
           path: evidence/model.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stage1-render-${{ matrix.mass }}-${{ matrix.collision }}
+          name: stage1-render-${{ matrix.mass }}-${{ matrix.collision }}-${{ matrix.repeat }}
           path: evidence/render.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stage1-diagnostics-${{ matrix.mass }}-${{ matrix.collision }}
+          name: stage1-diagnostics-${{ matrix.mass }}-${{ matrix.collision }}-${{ matrix.repeat }}
           path: |
             evidence/diagnostics.tar.gz
             evidence/SHA256SUMS
