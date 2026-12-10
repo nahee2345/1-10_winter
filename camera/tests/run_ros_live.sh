@@ -31,8 +31,19 @@ probe=$!;pids+=("$probe")
 setsid python3 camera/scripts/camera_fixture_node.py --ros-args -p use_sim_time:=true -p debug_images:=false -p debug_details:=false > "$out/node.log" 2>&1 &
 node=$!;pids+=("$node")
 # Separate image and clock bridges so image loss is tested with a running clock.
-setsid "$bridge_bin" '/camera/sim_ideal@sensor_msgs/msg/Image[gz.msgs.Image' > "$out/bridge.log" 2>&1 &
+case "${CAMERA_BRIDGE_MODE:-generic}" in
+  generic)
+    setsid "$bridge_bin" '/camera/sim_ideal@sensor_msgs/msg/Image[gz.msgs.Image' > "$out/bridge.log" 2>&1 &
+    ;;
+  sensor_data)
+    image_bin="$(ros2 pkg prefix ros_gz_image)/lib/ros_gz_image/image_bridge"
+    test -x "$image_bin"
+    setsid "$image_bin" /camera/sim_ideal --ros-args -p qos:=sensor_data > "$out/bridge.log" 2>&1 &
+    ;;
+  *) echo "unknown bridge mode" >&2; exit 2;;
+esac
 bridge=$!;pids+=("$bridge")
+printf '%s\n' "${CAMERA_BRIDGE_MODE:-generic}" > "$out/bridge_mode.txt"
 setsid "$bridge_bin" '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' > "$out/clock_bridge.log" 2>&1 &
 clock_bridge=$!;pids+=("$clock_bridge")
 setsid xvfb-run -a -s '-screen 0 1280x1024x24' gz sim -s -r camera/worlds/camera_fixture.sdf > "$out/gazebo.log" 2>&1 &

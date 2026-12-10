@@ -117,9 +117,12 @@ class CameraFixture(Node):
         if self.debug_details:
             p=String();p.data=json.dumps(dict(paths,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'))
             self.paths.publish(p)
-        white=analyse_paths(paths['paths'],result['center'],valid,resolution)
         yellow_paths=trace(result['yellow'],valid,resolution,expected_width=.05)
+        self.timing[scale+'_trace_ms']=(time.perf_counter()-t0)*1000
+        spline_start=time.perf_counter()
+        white=analyse_paths(paths['paths'],result['center'],valid,resolution)
         yellow=analyse_paths(yellow_paths['paths'],result['yellow'],valid,resolution)
+        self.timing[scale+'_spline_ms']=(time.perf_counter()-spline_start)*1000
         self.timing[scale+'_tracking_spline_ms']=(time.perf_counter()-t0)*1000
         t0=time.perf_counter()
         top=inspect_both(result['center'],result['yellow'],valid,resolution)

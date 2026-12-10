@@ -7,6 +7,10 @@ permissions:
   contents: read
 jobs:
   live:
+    strategy:
+      fail-fast: false
+      matrix:
+        bridge: [generic, sensor_data]
     runs-on: ubuntu-24.04
     container:
       image: ros:jazzy-ros-base
@@ -20,8 +24,10 @@ jobs:
       - name: Install ROS Gazebo bridge and rendering
         run: |
           apt-get update
-          apt-get install -y ros-jazzy-ros-gz ros-jazzy-cv-bridge ros-jazzy-tf2-ros python3-opencv python3-numpy python3-scipy xvfb xauth libgl1-mesa-dri procps
+          apt-get install -y ros-jazzy-ros-gz ros-jazzy-ros-gz-image ros-jazzy-cv-bridge ros-jazzy-tf2-ros python3-opencv python3-numpy python3-scipy xvfb xauth libgl1-mesa-dri procps
       - name: Run live transport with default expiry
+        env:
+          CAMERA_BRIDGE_MODE: ${{ matrix.bridge }}
         run: |
           source /opt/ros/jazzy/setup.bash
           mkdir -p evidence
@@ -34,5 +40,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: camera-ros-live-evidence
+          name: camera-ros-live-evidence-${{ matrix.bridge }}
           path: evidence/

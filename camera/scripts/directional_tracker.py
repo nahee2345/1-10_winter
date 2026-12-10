@@ -32,7 +32,8 @@ def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
         # window with the local tangent; no assumption y=f(x).
         start=xy[:,0].min()
         p=np.median(xy[xy[:,0]<=start+.012],axis=0)
-        points=[p.copy()];direction=np.array([1.,0.]);visited=np.zeros(len(xy),bool)
+        points=np.empty((251,2),dtype=float);points[0]=p;count=1
+        direction=np.array([1.,0.]);visited=np.zeros(len(xy),bool)
         reason="END_OF_SUPPORT"
         tree=cKDTree(xy)
         # Circumscribed radius covers every original rotated window.
@@ -46,7 +47,11 @@ def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
             for step in (.04,.025,.015):
                 idx=local[(~visited[local])&(along>=step*.55)&(along<=step*1.45)&(abs(lateral)<=expected_width*.8+step*.55)]
                 if len(idx)<2:continue
-                candidate=np.median(xy[idx],axis=0);v=candidate-p;length=np.linalg.norm(v)
+                # Exact median, using the two middle order statistics directly.
+                hi=len(idx)//2;lo=(len(idx)-1)//2
+                ordered=np.partition(xy[idx],(lo,hi),axis=0)
+                candidate=(ordered[lo]+ordered[hi])*.5 if lo!=hi else ordered[hi]
+                v=candidate-p;length=np.linalg.norm(v)
                 if length<.008:continue
                 unit=v/length
                 if unit@direction<.65:continue
@@ -58,7 +63,7 @@ def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
                 cc=np.rint(w/2-.5-samples[:,1]/resolution).astype(int)
                 if np.any((rr<0)|(rr>=h)|(cc<0)|(cc>=w)):continue
                 if np.mean(labels[rr,cc]==i)<.9:continue
-                if len(points)>5 and np.min(np.linalg.norm(np.asarray(points[:-4])-candidate,axis=1))<.018:
+                if count>5 and np.min(np.linalg.norm(points[:count-4]-candidate,axis=1))<.018:
                     continue
                 chosen=(candidate,unit,idx);break
             if chosen is None:break
@@ -66,10 +71,10 @@ def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
             visited[idx]=True
             # The queried window radius already contains the 12 mm exclusion disk.
             visited[local[np.linalg.norm(delta,axis=1)<.012]]=True
-            p=candidate;points.append(p.copy())
+            p=candidate;points[count]=p;count+=1
             direction=.35*direction+.65*unit;direction/=np.linalg.norm(direction)
-        if len(points)<4:continue
-        p=np.asarray(points)
+        if count<4:continue
+        p=points[:count]
         length=float(np.linalg.norm(np.diff(p,axis=0),axis=1).sum())
         if length<.10:continue
         # Component may branch; this prototype follows only one supported arm.
