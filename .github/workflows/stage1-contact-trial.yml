@@ -3,13 +3,15 @@ on:
   push:
     branches: [production/stage1-revision11]
     paths:
+      - 'scripts/build_contact_physics.py'
+      - 'scripts/contact_audit.cc'
       - 'scripts/contact_transition_trial.py'
       - '.github/workflows/stage1-contact-trial.yml'
   workflow_dispatch:
 jobs:
   contact:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install Harmonic
@@ -19,16 +21,23 @@ jobs:
           sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
           sudo apt-get update
-          sudo apt-get install -y gz-harmonic libgz-sim8-dev libgz-plugin2-dev pkg-config g++
+          sudo apt-get install -y gz-harmonic libgz-sim8-dev libgz-plugin2-dev pkg-config g++ cmake git time
       - name: Compile and run real transition trial
         run: |
           mkdir -p results/contact_transition
           dpkg-query -W 'gz-*' 'libgz-*' > results/contact_transition/packages.txt
           g++ -std=c++17 -O2 -shared -fPIC scripts/contact_audit.cc -o /tmp/libcontact_audit.so $(pkg-config --cflags --libs gz-sim8 gz-plugin2-register)
-          python3 scripts/contact_transition_trial.py
+          python3 scripts/build_contact_physics.py
+          export WINTER_PHYSICS_LIBRARY="$PWD/results/contact_build/build/libwinter-contact-physics.so"
+          /usr/bin/time -v -o results/contact_transition/resources.txt python3 scripts/contact_transition_trial.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: contact-transition-${{ github.sha }}
-          path: results/contact_transition/
+          path: |
+            results/contact_transition/
+            results/contact_build/physics.patch
+            results/contact_build/*sha256.txt
+            results/contact_build/source_hashes.txt
+            results/contact_build/upstream_commit.txt
           if-no-files-found: error

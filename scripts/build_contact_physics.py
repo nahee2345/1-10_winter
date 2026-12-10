@@ -13,6 +13,11 @@ if not src.exists():
 commit=subprocess.check_output(["git","-C",str(src),"rev-parse","HEAD"],text=True).strip()
 (root/"upstream_commit.txt").write_text(commit+"\n")
 p=src/"src/systems/physics/Physics.cc"
+if subprocess.check_output(["git","-C",str(src),"status","--porcelain"],text=True).strip():raise RuntimeError("dirty official source")
+if commit!=subprocess.check_output(["git","-C",str(src),"rev-parse",tag+"^{commit}"],text=True).strip():raise RuntimeError("official tag mismatch")
+for pkg,version in [("libgz-sim8","8.16.0"),("libgz-physics7","7.9.0")]:
+    installed=subprocess.check_output(["dpkg-query","-W","-f=${Version}",pkg],text=True)
+    if not installed.startswith(version+"-"):raise RuntimeError(pkg+" version mismatch: "+installed)
 original=p.read_text()
 s=original
 def replace(a,b):
@@ -26,7 +31,7 @@ replace(anchor,'''namespace {
 struct WinterContactStep {
   uint64_t iteration=0;
   int64_t ns=0;
-  uint64_t world=0, steppedWorld=0, worlds=0, raw=0, mapped=0, processed=0;
+  uint64_t world=0, steppedWorld=0, worlds=0, raw=0, mapped=0, processed=0, missingExtra=0;
   bool active=false, supported=false, acquired=false, completed=false;
   std::string status="NOT_RUN";
   std::ostringstream points;
@@ -37,14 +42,14 @@ void WinterWrite(){
   const char* run=std::getenv("WINTER_RUN_ID");
   if(!file||!run)return;
   static thread_local std::ofstream out(file,std::ios::out|std::ios::app);
-  if(!out)throw std::runtime_error("Physics audit write failed");
+  if(!out){gzerr << "Physics audit write failed\\n";return;}
   out<<"STEP "<<run<<" "<<winter.iteration<<" "<<winter.ns<<" "
      <<winter.world<<" "<<winter.worlds<<" "<<winter.steppedWorld<<" "
      <<winter.supported<<" "<<winter.acquired<<" "<<winter.completed<<" "
      <<winter.raw<<" "<<winter.mapped<<" "<<winter.processed<<" "<<winter.status<<"\\n"
      <<winter.points.str()<<"END_STEP\\n";
   if(winter.iteration%100==0)out.flush();
-  if(!out)throw std::runtime_error("Physics audit write failed");
+  if(!out)gzerr << "Physics audit write failed\\n";
 }
 }
 '''+anchor)
@@ -80,7 +85,7 @@ replace('    if (coll1Entity != kNullEntity && coll2Entity != kNullEntity)',''' 
       if(extraContactData){
         winter.points<<extraContactData->normal.x()<<" "<<extraContactData->normal.y()<<" "<<extraContactData->normal.z()<<" "
           <<extraContactData->force.x()<<" "<<extraContactData->force.y()<<" "<<extraContactData->force.z()<<" "<<extraContactData->depth;
-      }else winter.points<<"MISSING_EXTRA";
+      }else {++winter.missingExtra;winter.points<<"MISSING_EXTRA";}
       winter.points<<"\\n";
     }
     if (coll1Entity != kNullEntity && coll2Entity != kNullEntity)''')
@@ -89,7 +94,7 @@ replace('        const auto contactMapIt = entityContactMap.find(_collEntity1);'
 replace('      });\n}\n\n//////////////////////////////////////////////////\n','''      });
   if(winter.active){
     winter.completed=true;
-    winter.status=(winter.worlds==1&&winter.world==winter.steppedWorld&&winter.raw==winter.mapped&&winter.processed>0)?"COMPLETE":"INVALID";
+    winter.status=(winter.worlds==1&&winter.world==winter.steppedWorld&&winter.raw==winter.mapped&&winter.processed>0)?(winter.missingExtra?"MISSING_EXTRA":"COMPLETE"):"INVALID";
   }
 }
 
@@ -97,6 +102,7 @@ replace('      });\n}\n\n//////////////////////////////////////////////////\n','
 ''')
 s=prefix+s+suffix
 # Namespace declaration must precede PhysicsPrivate::Step definition and Update.
+if s.index('thread_local WinterContactStep winter;')>s.index('PhysicsPrivate::Step(\n'):raise RuntimeError('instrumentation declaration order')
 out=root/"Physics.cc"
 out.write_text(s)
 (root/"physics.patch").write_text("".join(difflib.unified_diff(original.splitlines(True),s.splitlines(True),fromfile="official/Physics.cc",tofile="instrumented/Physics.cc")))

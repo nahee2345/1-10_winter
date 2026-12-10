@@ -2,6 +2,8 @@ name: Stage 1 prototype smoke check
 on:
   push:
     paths-ignore:
+      - 'scripts/build_contact_physics.py'
+      - 'scripts/contact_audit.cc'
       - 'scripts/contact_transition_trial.py'
       - '.github/workflows/stage1-contact-trial.yml'
   workflow_dispatch:
