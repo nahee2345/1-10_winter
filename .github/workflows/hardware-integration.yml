@@ -31,6 +31,8 @@ jobs:
           gz sdf -k worlds/integrated_bench.sdf
           python3 scripts/generate_hardware_variants.py
           gz sdf -k worlds/compliant_bench.sdf
+          gz sdf -k worlds/torque_bench.sdf
+          python3 -m py_compile scripts/torque_drive.py
       - name: Observe actual sensor and drive messages
         run: |
           mkdir -p results/integration
