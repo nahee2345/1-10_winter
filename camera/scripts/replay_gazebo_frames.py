@@ -29,18 +29,24 @@ def run(directory,straight):
             start=time.perf_counter()
             rect=im if mode=="IDEAL" else lens.rectify(lens.inject(im))
             valid=np.full(size[::-1],255,np.uint8) if mode=="IDEAL" else lens.rect_valid
+            lens_ms=(time.perf_counter()-start)*1000
             obs=[];scales=[];images=[];tops=[]
             for scale,b in bevs.items():
-                a,m=b.project(rect,valid);res=b.resolution
-                d=detect(a,m,res,"bright")
+                t0=time.perf_counter();a,m=b.project(rect,valid);res=b.resolution
+                t1=time.perf_counter()
+                d=detect(a,m,res,"bright");t2=time.perf_counter()
                 white=analyse_paths(trace(d["center"],m,res)["paths"],d["center"],m,res)
                 yellow=analyse_paths(trace(d["yellow"],m,res,expected_width=.05)["paths"],d["yellow"],m,res)
+                t3=time.perf_counter()
                 top=inspect_both(d["center"],d["yellow"],m,res);tops.append(top)
+                t4=time.perf_counter()
                 recover(white,yellow,m,res,topology="TRANSITION" if top["state"]=="TRANSITION_SUSPECTED" else "UNKNOWN")
+                t5=time.perf_counter()
                 o=observations(white,scale,"WHITE")+observations(yellow,scale,"YELLOW");obs.append(o)
                 paths=[x["geometry"] for x in white if x["geometry"]]
-                scales.append(dict(scale=scale,white_candidates=len(paths),yellow_candidates=sum(x["geometry"] is not None for x in yellow),valid_fraction=float(np.mean(m==255)),paths=paths))
+                scales.append(dict(scale=scale,stage_ms=dict(bev=(t1-t0)*1000,segmentation=(t2-t1)*1000,tracking_and_spline=(t3-t2)*1000,topology=(t4-t3)*1000,recovery=(t5-t4)*1000),white_candidates=len(paths),yellow_candidates=sum(x["geometry"] is not None for x in yellow),valid_fraction=float(np.mean(m==255)),paths=paths))
                 images.append((scale,a,m,d,paths))
+            graph_start=time.perf_counter()
             merged,_=combine(*obs);g=graph.update(stamp,merged,(0,0,0),"fixture_static")
             diag=describe(g,(0,0,0),tops[0]["center"]["junctions"],stamp)
             elapsed=(time.perf_counter()-start)*1000
@@ -53,7 +59,7 @@ def run(directory,straight):
                     entry["median_nearest_marking_error_m"]=float(np.median(errors)) if errors else None
                     entry["center_candidate_found"]=center
                     if entry["scale"]=="near" and (not center or not errors or max(errors)>.05):failure=True
-            reports.append(dict(mode=mode,stamp_ns=stamp,frame=f.name,processing_ms=elapsed,scales=scales,graph_nodes=len(g["nodes"]),maneuver_state=diag["state"]))
+            reports.append(dict(mode=mode,stamp_ns=stamp,frame=f.name,processing_ms=elapsed,lens_ms=lens_ms,graph_ms=(time.perf_counter()-graph_start)*1000,scales=scales,graph_nodes=len(g["nodes"]),maneuver_state=diag["state"]))
             for scale,a,m,d,paths in images:
                 prefix=f"{f.stem}_{mode}_{scale}"
                 cv2.imwrite(str(root/(prefix+"_bev.png")),a)

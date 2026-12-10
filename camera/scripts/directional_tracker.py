@@ -4,6 +4,7 @@ No extrapolated point is emitted. Unanchored components stay unconfirmed.
 """
 import cv2
 import numpy as np
+from scipy.spatial import cKDTree
 
 def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
     if mask.shape!=valid.shape or mask.ndim!=2 or resolution<=0:
@@ -29,12 +30,17 @@ def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
         p=np.median(xy[xy[:,0]<=start+.012],axis=0)
         points=[p.copy()];direction=np.array([1.,0.]);visited=np.zeros(len(xy),bool)
         reason="END_OF_SUPPORT"
+        tree=cKDTree(xy)
+        # Circumscribed radius covers every original rotated window.
+        radius=float(np.hypot(.04*1.45,expected_width*.8+.04*.55))+1e-9
+        radius=max(radius,.012+1e-9)
         for _ in range(250):
-            delta=xy-p;along=delta@direction
+            local=np.asarray(sorted(tree.query_ball_point(p,radius)),dtype=np.intp)
+            delta=xy[local]-p;along=delta@direction
             lateral=delta@np.array([-direction[1],direction[0]])
             chosen=None
             for step in (.04,.025,.015):
-                idx=np.where((~visited)&(along>=step*.55)&(along<=step*1.45)&(abs(lateral)<=expected_width*.8+step*.55))[0]
+                idx=local[(~visited[local])&(along>=step*.55)&(along<=step*1.45)&(abs(lateral)<=expected_width*.8+step*.55)]
                 if len(idx)<2:continue
                 candidate=np.median(xy[idx],axis=0);v=candidate-p;length=np.linalg.norm(v)
                 if length<.008:continue
@@ -52,7 +58,8 @@ def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
             if chosen is None:break
             candidate,unit,idx=chosen
             visited[idx]=True
-            visited|=np.linalg.norm(xy-p,axis=1)<.012
+            close=np.asarray(tree.query_ball_point(p,.012+1e-9),dtype=np.intp)
+            visited[close[np.linalg.norm(xy[close]-p,axis=1)<.012]]=True
             p=candidate;points.append(p.copy())
             direction=.35*direction+.65*unit;direction/=np.linalg.norm(direction)
         if len(points)<4:continue
