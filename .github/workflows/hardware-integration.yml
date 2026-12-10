@@ -27,6 +27,9 @@ jobs:
           python3 scripts/generate_integrated_model.py
           export GZ_SIM_RESOURCE_PATH="$PWD/models"
           gz sdf -k worlds/integrated_bench.sdf
+          python3 scripts/generate_hardware_variants.py
+          gz sdf -k worlds/compliant_bench.sdf
+          gz sdf -k worlds/fleet_bench.sdf
       - name: Observe actual sensor and drive messages
         run: |
           mkdir -p results/integration
