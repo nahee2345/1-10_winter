@@ -45,11 +45,11 @@ jobs:
           timeout 30s ros2 topic echo /hardware/wheel_odometry nav_msgs/msg/Odometry --once --qos-reliability best_effort > results/ros_bridge/after.txt
           timeout 15s ros2 topic pub --once /hardware/cmd_vel geometry_msgs/msg/Twist '{}' 
           python3 - <<'PY'
-          import yaml, math
+          import yaml, math, re
           from pathlib import Path
           p=Path('results/ros_bridge')
           def read(name):
-              return next(x for x in yaml.safe_load_all((p/name).read_text()) if x is not None)
+              return next(x for x in yaml.safe_load_all(re.sub(r'(?m)^\s*\x1b\[[0-9;]*m', '', (p/name).read_text()).replace('\x1b[0m','')) if x is not None)
           im=read('_hardware_camera_image.txt')
           assert (im['width'],im['height'])==(640,360), 'Unexpected image dimensions'
           assert len(im['data'])==im['step']*im['height'], 'Incomplete image payload'
