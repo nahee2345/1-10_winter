@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Independent camera fixture input and metric BEV; not vehicle-integrated."""
+import cv2
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Image,CameraInfo
+from cv_bridge import CvBridge
+from lens_pipeline import Lens,calibration
+from ground_bev import GroundBEV
+
+class CameraFixture(Node):
+    def __init__(self):
+        super().__init__('camera_fixture_processing')
+        mode=self.declare_parameter('mode','IDEAL').value
+        profile=self.declare_parameter('profile','nominal').value
+        estimate=self.declare_parameter('estimated_calibration','').value
+        if mode not in ('IDEAL','DISTORTED','CALIBRATED'): raise ValueError('unsupported fixture mode')
+        if mode=='CALIBRATED' and not estimate: raise ValueError('estimated calibration required')
+        if mode=='CALIBRATED' and profile!='nominal': raise ValueError('only nominal estimate currently supported')
+        self.mode=mode;self.size,self.K,self.D=calibration(profile)
+        self.lens=None if mode=='IDEAL' else Lens(profile,estimate or None)
+        if self.lens is not None and mode=='CALIBRATED': self.K=self.lens.K
+        self.bridge=CvBridge();self.last_stamp=None;self.wide_stamp=None
+        self.valid=np.full(self.size[::-1],255,np.uint8)
+        height=self.declare_parameter('height_m',.28).value
+        pitch=self.declare_parameter('pitch_deg',35.).value
+        self.near=GroundBEV(self.K,self.size,height,pitch,1.,.8,.0025)
+        self.wide=GroundBEV(self.K,self.size,height,pitch,3.,1.5,.005)
+        names=['image_raw','image_rect','rect_valid_mask','debug/near_bev','debug/near_valid','debug/wide_bev','debug/wide_valid']
+        self.pub={n:self.create_publisher(Image,'camera/'+n,qos_profile_sensor_data) for n in names}
+        self.info=self.create_publisher(CameraInfo,'camera/camera_info',qos_profile_sensor_data)
+        self.rectinfo=self.create_publisher(CameraInfo,'camera/camera_info_rect',qos_profile_sensor_data)
+        self.sub=self.create_subscription(Image,'camera/sim_ideal',self.frame,qos_profile_sensor_data)
+    def send(self,name,im,enc,header):
+        msg=self.bridge.cv2_to_imgmsg(im,encoding=enc);msg.header=header;self.pub[name].publish(msg)
+    def camera_info(self,header,D):
+        c=CameraInfo();c.header=header;c.width,c.height=self.size;c.distortion_model='plumb_bob'
+        c.d=np.asarray(D).ravel().tolist();c.k=self.K.ravel().tolist()
+        c.r=np.eye(3).ravel().tolist();c.p=np.column_stack((self.K,np.zeros(3))).ravel().tolist()
+        return c
+    def frame(self,msg):
+        stamp=msg.header.stamp.sec*1000000000+msg.header.stamp.nanosec
+        if self.last_stamp is not None and stamp<=self.last_stamp:
+            if stamp<self.last_stamp: self.last_stamp=None;self.wide_stamp=None
+            return
+        self.last_stamp=stamp
+        try:
+            im=self.bridge.imgmsg_to_cv2(msg,desired_encoding='bgr8')
+            if im.shape[:2]!=self.size[::-1]: raise ValueError('resolution mismatch')
+            raw=im if self.lens is None else self.lens.inject(im)
+            self.send('image_raw',raw,'bgr8',msg.header)
+            self.info.publish(self.camera_info(msg.header,np.zeros(5) if self.lens is None else self.lens.D))
+            if self.mode=='DISTORTED': return # unrectified diagnostic only; no metric projection
+            rect=raw if self.lens is None else self.lens.rectify(raw)
+            valid=self.valid if self.lens is None else self.lens.rect_valid
+            self.send('image_rect',rect,'bgr8',msg.header);self.send('rect_valid_mask',valid,'mono8',msg.header)
+            self.rectinfo.publish(self.camera_info(msg.header,np.zeros(5)))
+            a,b=self.near.project(rect,valid)
+            self.send('debug/near_bev',a,'bgr8',msg.header);self.send('debug/near_valid',b,'mono8',msg.header)
+            if self.wide_stamp is None or stamp-self.wide_stamp>=33000000:
+                a,b=self.wide.project(rect,valid)
+                self.send('debug/wide_bev',a,'bgr8',msg.header);self.send('debug/wide_valid',b,'mono8',msg.header)
+                self.wide_stamp=stamp
+        except Exception as e: self.get_logger().error(str(e))
+
+def main():
+    rclpy.init();n=CameraFixture()
+    try:rclpy.spin(n)
+    finally:n.destroy_node();rclpy.shutdown()
+if __name__=='__main__':main()

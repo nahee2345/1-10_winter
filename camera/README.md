@@ -24,3 +24,10 @@ Run python3 camera/tests/test_synthetic_calibration.py. Local OpenCV 4.13.0 exec
 To use the estimated calibration rather than injection parameters for rectification (nominal profile only):
     python3 camera/scripts/lens_ros_node.py --ros-args -p profile:=nominal -p estimated_calibration:=camera/config/calibration_nominal_synthetic.json
 The default without this argument is an oracle-coefficient control experiment, not independent calibration. Do not feed ideal images into perception. Do not use the nominal estimate for other profiles or hardware.
+
+## IDEAL-first development (supersedes earlier launch instructions)
+Use only one image publisher node at a time. Start the existing camera_fixture.sdf and bridge /camera/sim_ideal as above. Then run:
+    python3 camera/scripts/camera_fixture_node.py --ros-args -p mode:=IDEAL
+For nominal calibrated comparison:
+    python3 camera/scripts/camera_fixture_node.py --ros-args -p mode:=CALIBRATED -p estimated_calibration:=camera/config/calibration_nominal_synthetic.json
+DISTORTED mode publishes raw diagnostics only; no metric BEV from unrectified images. REAL is reserved, not implemented. Existing lens files are preserved. BEV uses fixed planar fixture geometry, camera ground projection origin (not rear axle), x forward/y left; near 1m x +/-0.8m at 2.5mm/pixel, wide 3m x +/-1.5m at 5mm/pixel. Unknown pixels have separate validity masks and must not be classified as free. Fixed pose only; no IMU/TF integration or actual vehicle yet. Wide frame target ~30Hz, near every received frame; actual rate not verified. Test: python3 camera/tests/test_ground_bev.py. No runtime results asserted. Prior calibration report requires reproducibility verification before acceptance.
