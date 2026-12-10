@@ -16,7 +16,7 @@ class Probe(Node):
         self.create_subscription(String,"/camera/status",lambda m:self.record(self.status,m),qos_profile_sensor_data)
         self.create_subscription(String,"/camera/debug/local_lane_graph",lambda m:self.record(self.graph,m),qos_profile_sensor_data)
         self.create_subscription(String,"/camera/debug/maneuver_geometry",lambda m:self.record(self.maneuver,m),qos_profile_sensor_data)
-        self.create_subscription(Clock,"/clock",lambda m:self.clocks.append(self.ns(m.clock)),qos_profile_sensor_data)
+        self.create_subscription(Clock,"/clock",lambda m:self.clocks.append(dict(wall=self.wall(),stamp_ns=self.ns(m.clock))),qos_profile_sensor_data)
     def ns(self,t):return t.sec*1_000_000_000+t.nanosec
     def wall(self):return time.monotonic()-self.start
     def image(self,m):
@@ -41,8 +41,9 @@ class Probe(Node):
                any(n["kind"]=="WHITE" and n["state"]=="OBSERVED_CANDIDATE" for n in graph[s["stamp_ns"]]["nodes"])]
         timeouts=[s for s in self.status if s["wall"]>=stop_rel and s["state"]=="IMAGE_TIMEOUT" and s["stamp_ns"] is None]
         invalid=[g for g in self.graph if g["wall"]>=stop_rel and g.get("state")=="POSE_OR_FRAME_INVALID" and not g.get("nodes")]
-        checks=dict(actual_rgb=len(self.images)>=5 and all(i["width"]==1920 and i["height"]==1200 and i["bytes"]>=1920*1200*3 for i in self.images),
-            advancing_clock=len(set(self.clocks))>=3,valid_matched_output=bool(valid),timeout_status=bool(timeouts),empty_graph_after_stop=bool(invalid))
+        checks=dict(actual_rgb=len(self.images)>=5 and all(i["width"]==1920 and i["height"]==1200 and i["bytes"]>=1920*1200*3 and i["encoding"].lower() in ("rgb8","bgr8") for i in self.images),
+            advancing_clock=len({c['stamp_ns'] for c in self.clocks})>=3,
+            clock_advances_after_image_stop=len({c['stamp_ns'] for c in self.clocks if c['wall']>=stop_rel})>=3,valid_matched_output=bool(valid),timeout_status=bool(timeouts),empty_graph_after_stop=bool(invalid))
         summary=dict(checks=checks,received_images=len(self.images),unique_valid_matched_stamps=len({s["stamp_ns"] for s in valid}),
             status_counts={state:sum(s["state"]==state for s in self.status) for state in sorted({s["state"] for s in self.status})},
             active_receive_window_s=stop_rel,first_timeout_after_stop_s=min((s["wall"]-stop_rel for s in timeouts),default=None))

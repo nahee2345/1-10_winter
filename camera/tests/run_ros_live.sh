@@ -6,27 +6,49 @@ export ROS_DOMAIN_ID=72
 export GZ_PARTITION="camera-ros-ci-$$"
 export LIBGL_ALWAYS_SOFTWARE=1
 pids=()
-cleanup(){ for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait || true; }
+cleanup(){
+  rc=$?
+  trap - EXIT
+  for p in "${pids[@]}"; do kill -- "-$p" 2>/dev/null || true; done
+  wait || true
+  for name in node bridge clock_bridge gazebo probe; do
+    if test -f "$out/$name.log"; then
+      echo "=== $name.log (last 60 lines) ==="
+      tail -n 60 "$out/$name.log"
+    fi
+  done
+  exit "$rc"
+}
 trap cleanup EXIT
-python3 camera/tests/ros_live_probe.py "$out" > "$out/probe.log" 2>&1 &
+bridge_bin="$(ros2 pkg prefix ros_gz_bridge)/lib/ros_gz_bridge/parameter_bridge"
+test -x "$bridge_bin"
+setsid python3 camera/tests/ros_live_probe.py "$out" > "$out/probe.log" 2>&1 &
 probe=$!;pids+=("$probe")
-python3 camera/scripts/camera_fixture_node.py --ros-args -p use_sim_time:=true -p debug_images:=false -p debug_details:=false > "$out/node.log" 2>&1 &
-pids+=("$!")
-ros2 run ros_gz_bridge parameter_bridge '/camera/sim_ideal@sensor_msgs/msg/Image[gz.msgs.Image' '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' > "$out/bridge.log" 2>&1 &
+setsid python3 camera/scripts/camera_fixture_node.py --ros-args -p use_sim_time:=true -p debug_images:=false -p debug_details:=false > "$out/node.log" 2>&1 &
+node=$!;pids+=("$node")
+# Separate image and clock bridges so image loss is tested with a running clock.
+setsid "$bridge_bin" '/camera/sim_ideal@sensor_msgs/msg/Image[gz.msgs.Image' > "$out/bridge.log" 2>&1 &
 bridge=$!;pids+=("$bridge")
-xvfb-run -a -s '-screen 0 1280x1024x24' gz sim -s -r camera/worlds/camera_fixture.sdf > "$out/gazebo.log" 2>&1 &
-pids+=("$!")
+setsid "$bridge_bin" '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' > "$out/clock_bridge.log" 2>&1 &
+clock_bridge=$!;pids+=("$clock_bridge")
+setsid xvfb-run -a -s '-screen 0 1280x1024x24' gz sim -s -r camera/worlds/camera_fixture.sdf > "$out/gazebo.log" 2>&1 &
+sim=$!;pids+=("$sim")
 for i in $(seq 1 45); do
+  for p in "$probe" "$node" "$bridge" "$clock_bridge" "$sim"; do
+    if ! kill -0 "$p" 2>/dev/null; then echo "Process $p terminated before capture" >&2; exit 1; fi
+  done
   test ! -f "$out/ready" || break
   sleep 1
 done
-# Do not extend the validity deadline or change camera update rate to pass.
 if test -f "$out/ready"; then sleep 15; fi
-# Stop bridge process group by killing its actual parameter_bridge child first.
-pkill -TERM -P "$bridge" || true
-kill "$bridge" 2>/dev/null || true
+for p in "$node" "$bridge" "$clock_bridge" "$sim"; do
+  kill -0 "$p" 2>/dev/null || { echo "Process $p terminated before injection" >&2; exit 1; }
+done
 python3 -c 'import json,time,sys;open(sys.argv[1],"w").write(json.dumps({"monotonic":time.monotonic()}))' "$out/stop.json"
+kill -- "-$bridge"
+wait "$bridge" || true
 rc=0
 wait "$probe" || rc=$?
-cat "$out/probe.log"
+kill -0 "$clock_bridge" 2>/dev/null || rc=1
+kill -0 "$sim" 2>/dev/null || rc=1
 exit "$rc"
