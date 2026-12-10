@@ -16,7 +16,7 @@ jobs:
           sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
           sudo apt-get update
-          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri
+          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri libgz-transport13-dev libgz-msgs10-dev g++ pkg-config
       - name: Generate and validate
         run: |
           python3 -m py_compile scripts/generate_integrated_model.py
@@ -40,12 +40,19 @@ jobs:
           for topic in camera/image scan wheel_odometry; do
             timeout 45s gz topic -e -n 1 -t "/hardware/$topic" > "results/integration/${topic//\//_}.txt"
           done
-          for i in $(seq 1 12); do
-            gz topic -t /hardware/cmd_vel -m gz.msgs.Twist -p 'linear: {x: 0.3} angular: {z: 0.15}'
+          g++ -std=c++17 -O2 scripts/measure_steering.cc -o /tmp/measure_steering $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+          /tmp/measure_steering &
+          collector=$!
+          sleep 2
+          for i in $(seq 1 24); do
+            gz topic -t /hardware/cmd_vel -m gz.msgs.Twist -p 'linear: {x: 0.3} angular: {z: 0.6207}'
             sleep 0.5
           done
           timeout 30s gz topic -e -n 1 -t /hardware/wheel_odometry > results/integration/odom_after.txt
           gz topic -t /hardware/cmd_vel -m gz.msgs.Twist -p 'linear: {x: 0} angular: {z: 0}'
+          sleep 2
+          kill -TERM "$collector" 2>/dev/null || true
+          wait "$collector" || true
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -60,6 +67,7 @@ jobs:
           import math
           assert math.dist(xy('wheel_odometry'),xy('odom_after'))>.05,'no observed odometry movement'
           PY
+          python3 scripts/analyze_steering.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
