@@ -1,0 +1,51 @@
+"""Pure frame-local scale processing; no ROS, shared graph or temporal state."""
+from concurrent.futures import ThreadPoolExecutor,wait
+import time
+from stripe_detector import detect
+from directional_tracker import trace
+from curve_geometry import analyse_paths
+from lane_topology import inspect_both
+from lane_recovery import recover
+from local_lane_graph import observations
+
+def analyse_scale(scale,bev,rect,valid,polarity):
+    start=time.perf_counter()
+    im,mask=bev.project(rect,valid);res=bev.resolution
+    t0=time.perf_counter()
+    timing=dict(bev_ms=(t0-start)*1000)
+    result=detect(im,mask,res,polarity)
+    t1=time.perf_counter()
+    paths=trace(result['center'],mask,res)
+    yellow_paths=trace(result['yellow'],mask,res,expected_width=.05)
+    t2=time.perf_counter()
+    white=analyse_paths(paths['paths'],result['center'],mask,res)
+    yellow=analyse_paths(yellow_paths['paths'],result['yellow'],mask,res)
+    t3=time.perf_counter()
+    top=inspect_both(result['center'],result['yellow'],mask,res)
+    t4=time.perf_counter()
+    rec=recover(white,yellow,mask,res,topology='TRANSITION' if top['state']=='TRANSITION_SUSPECTED' else 'UNKNOWN')
+    obs=observations(white,scale,'WHITE')+observations(yellow,scale,'YELLOW')
+    end=time.perf_counter()
+    timing.update(segmentation_ms=(t1-t0)*1000,trace_ms=(t2-t1)*1000,
+                  spline_ms=(t3-t2)*1000,tracking_spline_ms=(t3-t1)*1000,
+                  topology_ms=(t4-t3)*1000,recovery_ms=(end-t4)*1000)
+    return dict(scale=scale,im=im,valid=mask,result=result,paths=paths,white=white,
+                yellow=yellow,top=top,recovery=rec,observations=obs,
+                timing={**{scale+'_'+k:v for k,v in timing.items()},scale+'_ms':(end-start)*1000})
+
+class ScaleProcessor:
+    """Two bounded workers, synchronous join per image, no cross-frame backlog."""
+    def __init__(self,parallel=False):
+        self.pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='camera-scale') if parallel else None
+    def run(self,near,wide,rect,valid,polarity,worker=analyse_scale):
+        jobs=[('near',near)]
+        if wide is not None:jobs.append(('wide',wide))
+        if self.pool is None or len(jobs)==1:
+            return [worker(name,bev,rect,valid,polarity) for name,bev in jobs]
+        futures=[self.pool.submit(worker,name,bev,rect,valid,polarity) for name,bev in jobs]
+        # Always join BOTH workers, including when one raises. Never leak results
+        # into the next frame or mutate graph/ROS messages from workers.
+        wait(futures)
+        return [f.result() for f in futures]
+    def close(self):
+        if self.pool is not None:self.pool.shutdown(wait=True,cancel_futures=True)

@@ -10,7 +10,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        bridge: [generic, sensor_data]
+        include:
+          - bridge: generic
+            parallel: 'false'
+          - bridge: sensor_data
+            parallel: 'false'
+          - bridge: sensor_data
+            parallel: 'true'
     runs-on: ubuntu-24.04
     container:
       image: ros:jazzy-ros-base
@@ -28,6 +34,7 @@ jobs:
       - name: Run live transport with default expiry
         env:
           CAMERA_BRIDGE_MODE: ${{ matrix.bridge }}
+          CAMERA_PARALLEL_SCALES: ${{ matrix.parallel }}
         run: |
           source /opt/ros/jazzy/setup.bash
           mkdir -p evidence
@@ -40,7 +47,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: camera-ros-live-evidence-${{ matrix.bridge }}
+          name: camera-ros-live-evidence-${{ matrix.bridge }}-parallel-${{ matrix.parallel }}
           path: evidence/
   native:
     runs-on: ubuntu-24.04

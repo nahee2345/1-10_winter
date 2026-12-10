@@ -10,12 +10,9 @@ from cv_bridge import CvBridge
 from lens_pipeline import Lens,calibration
 from ground_bev import GroundBEV
 from attitude_geometry import rigid,planar_pose
-from stripe_detector import detect
-from directional_tracker import trace,overlay
-from curve_geometry import analyse_paths
-from lane_recovery import recover
-from lane_topology import inspect_both
-from local_lane_graph import LocalGraph,observations,combine
+from directional_tracker import overlay
+from scale_pipeline import ScaleProcessor
+from local_lane_graph import LocalGraph,combine
 from maneuver_support import describe
 from lane_identity import classify
 from tf2_ros import Buffer,TransformListener
@@ -43,6 +40,8 @@ class CameraFixture(Node):
         cv2.setNumThreads(threads)
         # Initialize OpenCV's lazy color-conversion tables before accepting images.
         cv2.cvtColor(np.zeros((8,8,3),np.uint8),cv2.COLOR_BGR2LAB)
+        self.parallel_scales=self.declare_parameter('parallel_scales',False).value
+        self.processor=ScaleProcessor(self.parallel_scales)
         self.debug_images=self.declare_parameter('debug_images',True).value
         self.debug_details=self.declare_parameter('debug_details',True).value
         self.mode=mode;self.size,self.K,self.D=calibration(profile)
@@ -102,43 +101,21 @@ class CameraFixture(Node):
     def send(self,name,im,enc,header):
         if not self.debug_images:return
         msg=self.bridge.cv2_to_imgmsg(im,encoding=enc);msg.header=header;self.pub[name].publish(msg)
-    def stripes(self,scale,im,valid,resolution,header):
-        t0=time.perf_counter()
-        result=detect(im,valid,resolution,self.polarity)
-        self.timing[scale+'_segmentation_ms']=(time.perf_counter()-t0)*1000
-        t0=time.perf_counter()
+    def publish_scale(self,data,header):
+        scale=data['scale'];im=data['im'];result=data['result'];paths=data['paths']
+        self.send('debug/'+scale+'_bev',im,'bgr8',header)
+        self.send('debug/'+scale+'_valid',data['valid'],'mono8',header)
         for key in ('center_raw','yellow_raw','center','yellow'):
             self.send('debug/'+scale+'_'+key,result[key],'mono8',header)
+        if self.debug_images:
+            res=self.near.resolution if scale=='near' else self.wide.resolution
+            self.send('debug/'+scale+'_paths',overlay(im,paths['paths'],res),'bgr8',header)
         if self.debug_details:
-            q=String();q.data=json.dumps(dict(result['quality'],scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec))
-            self.quality.publish(q)
-        paths=trace(result['center'],valid,resolution)
-        if self.debug_images:self.send('debug/'+scale+'_paths',overlay(im,paths['paths'],resolution),'bgr8',header)
-        if self.debug_details:
-            p=String();p.data=json.dumps(dict(paths,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'))
-            self.paths.publish(p)
-        yellow_paths=trace(result['yellow'],valid,resolution,expected_width=.05)
-        self.timing[scale+'_trace_ms']=(time.perf_counter()-t0)*1000
-        spline_start=time.perf_counter()
-        white=analyse_paths(paths['paths'],result['center'],valid,resolution)
-        yellow=analyse_paths(yellow_paths['paths'],result['yellow'],valid,resolution)
-        self.timing[scale+'_spline_ms']=(time.perf_counter()-spline_start)*1000
-        self.timing[scale+'_tracking_spline_ms']=(time.perf_counter()-t0)*1000
-        t0=time.perf_counter()
-        top=inspect_both(result['center'],result['yellow'],valid,resolution)
-        self.timing[scale+'_topology_ms']=(time.perf_counter()-t0)*1000
-        t0=time.perf_counter()
-        if self.debug_details:
-            t=String();t.data=json.dumps(dict(top,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
-            self.topology.publish(t)
-        rec=recover(white,yellow,valid,resolution,topology='TRANSITION' if top['state']=='TRANSITION_SUSPECTED' else 'UNKNOWN')
-        if self.debug_details:
-            m=String();m.data=json.dumps(dict(rec,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
-            self.recovery.publish(m)
-            g=String();g.data=json.dumps(dict(paths=white,boundaries=yellow,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
-            self.geometry.publish(g)
-        self.timing[scale+'_recovery_ms']=(time.perf_counter()-t0)*1000
-        return observations(white,scale,'WHITE')+observations(yellow,scale,'YELLOW'),top
+            base=dict(scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec)
+            q=String();q.data=json.dumps(dict(result['quality'],**base));self.quality.publish(q)
+            for pub,value in ((self.paths,paths),(self.topology,data['top']),
+                              (self.recovery,data['recovery']),(self.geometry,dict(paths=data['white'],boundaries=data['yellow']))):
+                m=String();m.data=json.dumps(dict(value,**base,coordinate_origin='camera_ground_projection'),allow_nan=False);pub.publish(m)
     def snapshot(self,header,stamp):
         if self.pose_mode=='fixture_static':return (0.,0.,0.),'fixture_static'
         if stamp<=0 or header.frame_id!=self.image_frame:
@@ -214,21 +191,21 @@ class CameraFixture(Node):
             self.rectinfo.publish(self.camera_info(msg.header,np.zeros(5)))
             pose,frame=self.snapshot(msg.header,stamp)
             self.timing['prepare_ms']=(time.perf_counter()-started)*1000
-            t0=time.perf_counter()
             status=String();status.data=json.dumps(dict(stamp_ns=stamp,state='FIXTURE_STATIC' if frame=='fixture_static' else 'MEASURED_TF',frame=frame));self.pose_status.publish(status)
-            a,b=self.near.project(rect,valid)
-            self.send('debug/near_bev',a,'bgr8',msg.header);self.send('debug/near_valid',b,'mono8',msg.header)
-            near,top=self.stripes('near',a,b,self.near.resolution,msg.header)
-            self.timing['near_ms']=(time.perf_counter()-t0)*1000
+            due=self.wide_stamp is None or stamp-self.wide_stamp>=33000000
             t0=time.perf_counter()
-            wide=[]
-            if self.wide_stamp is None or stamp-self.wide_stamp>=33000000:
-                a,b=self.wide.project(rect,valid)
-                self.send('debug/wide_bev',a,'bgr8',msg.header);self.send('debug/wide_valid',b,'mono8',msg.header)
-                wide,wide_top=self.stripes('wide',a,b,self.wide.resolution,msg.header)
+            outputs=self.processor.run(self.near,self.wide if due else None,rect,valid,self.polarity)
+            self.timing['scale_wall_ms']=(time.perf_counter()-t0)*1000
+            self.timing['parallel_scales']=self.parallel_scales
+            self.timing['wide_ms']=0.
+            for data in outputs:
+                self.timing.update(data['timing'])
+                self.publish_scale(data,msg.header)
+            near=outputs[0]['observations'];top=outputs[0]['top'];wide=[]
+            if due:
+                wide=outputs[1]['observations'];wide_top=outputs[1]['top']
                 if wide_top['state']=='TRANSITION_SUSPECTED':top=wide_top
                 self.wide_stamp=stamp
-            self.timing['wide_ms']=(time.perf_counter()-t0)*1000
             t0=time.perf_counter()
             self.publish_graph(stamp,msg.header,near,wide,top,pose,frame)
             self.timing['graph_ms']=(time.perf_counter()-t0)*1000
@@ -243,6 +220,7 @@ def main():
     try:rclpy.spin(n)
     except (KeyboardInterrupt,ExternalShutdownException):pass
     finally:
+        n.processor.close()
         n.destroy_node()
         if rclpy.ok():rclpy.shutdown()
 if __name__=='__main__':main()

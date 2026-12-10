@@ -28,7 +28,7 @@ bridge_bin="$(ros2 pkg prefix ros_gz_bridge)/lib/ros_gz_bridge/parameter_bridge"
 test -x "$bridge_bin"
 setsid python3 camera/tests/ros_live_probe.py "$out" > "$out/probe.log" 2>&1 &
 probe=$!;pids+=("$probe")
-setsid python3 camera/scripts/camera_fixture_node.py --ros-args -p use_sim_time:=true -p debug_images:=false -p debug_details:=false > "$out/node.log" 2>&1 &
+setsid python3 camera/scripts/camera_fixture_node.py --ros-args -p use_sim_time:=true -p debug_images:=false -p debug_details:=false -p parallel_scales:=${CAMERA_PARALLEL_SCALES:-false} > "$out/node.log" 2>&1 &
 node=$!;pids+=("$node")
 # Separate image and clock bridges so image loss is tested with a running clock.
 case "${CAMERA_BRIDGE_MODE:-generic}" in
