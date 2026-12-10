@@ -10,6 +10,10 @@ parser_nodes=[n for n in source.body if isinstance(n,ast.FunctionDef) and n.name
 ns={'re':re,'math':math,'root':Path('results/topics'),'errors':[],'token':re.compile(r'"(?:\\.|[^"\\])*"|[{}:]|[^\s{}:]+')}
 exec(compile(ast.Module(body=parser_nodes,type_ignores=[]),'<parser>','exec'),ns)
 errors=ns['errors']
+error_counts=defaultdict(int)
+def record_error(message):
+    error_counts[message]+=1
+    if error_counts[message]==1:errors.append(message)
 manifest=json.loads(Path('results/contact_manifest.json').read_text())
 wheel_entries=[x for x in manifest if x['wheel']]
 forces=defaultdict(lambda:defaultdict(float))
@@ -49,6 +53,7 @@ try:
         identity[k]=v;used.add(v)
     required={'tt02_bumperless::'+l+'::'+c for l,c in expected_pairs}|{ground}
     if not required.issubset(identity):raise ValueError('incomplete collision identity mapping')
+    if Path('results/collision_identity_error.txt').exists():raise ValueError('ECM inventory reported an error')
 except (OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
     errors.append('collision identity mapping: '+str(exc))
     identity={}
@@ -105,7 +110,7 @@ for entry in wheel_entries:
         except (ValueError,TypeError,KeyError,AttributeError) as e:
             if t is not None:
                 invalid.add(t);invalid_reasons[t].append(topic+': '+str(e))
-            errors.append(topic+': '+str(e))
+            record_error(topic+': '+str(e))
 wheels=sorted({e['link'] for e in wheel_entries})
 with open('results/wheel_force_observed.csv','w',newline='') as f:
     writer=csv.writer(f);writer.writerow(['sim_time_ns',*wheels,'observed_total_N','observed_wheels','validity','invalid_reason'])
@@ -113,7 +118,7 @@ with open('results/wheel_force_observed.csv','w',newline='') as f:
         values=forces.get(t,{})
         writer.writerow([t,*[values.get(w,'') for w in wheels],sum(values.values()) if values else '',len(values),'INVALID' if t in invalid else 'OBSERVED_ONLY','; '.join(invalid_reasons[t]) if t in invalid else ''])
 complete=[(t,v) for t,v in sorted(forces.items()) if t>=1000000000 and len(v)==4 and t not in invalid]
-report={'scope':'observed event forces only; missing events are not zero; not acceptance','counts':dict(counts),'wheels':wheels,'four_wheel_observed_samples':len(complete),'errors':errors,'invalid_timestamps':sorted(invalid),'sensor_status':sensor_status,'other_contacts':other_contacts,'status':'BLOCKED: no per-step sensor liveness / no-contact heartbeat'}
+report={'scope':'observed event forces only; missing events are not zero; not acceptance','counts':dict(counts),'wheels':wheels,'four_wheel_observed_samples':len(complete),'errors':errors,'error_counts':dict(error_counts),'invalid_timestamps':sorted(invalid),'sensor_status':sensor_status,'other_contacts':other_contacts,'status':'BLOCKED: no per-step sensor liveness / no-contact heartbeat'}
 if complete:
     report['observed_common_duration_s']=(complete[-1][0]-complete[0][0])/1e9
     report['mean_observed_force_N']={w:sum(v[w] for t,v in complete)/len(complete) for w in wheels}
