@@ -1,0 +1,60 @@
+name: Hardware ROS bridge
+on:
+  push:
+    branches: [production/hardware-integration]
+  workflow_dispatch:
+jobs:
+  bridge:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install simulation and bridge
+        run: |
+          apt-get update
+          apt-get install -y ros-jazzy-ros-gz xvfb xauth libgl1-mesa-dri
+      - name: Generate model and exercise bridge
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 scripts/generate_integrated_model.py
+          mkdir -p results/ros_bridge
+          export GZ_SIM_RESOURCE_PATH="$PWD/models"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export ROS_DOMAIN_ID=37
+          xvfb-run -a gz sim -s -r -v 4 worlds/integrated_bench.sdf > results/ros_bridge/sim.log 2>&1 &
+          sim=$!
+          ros2 run ros_gz_bridge parameter_bridge --ros-args -p config_file:="$PWD/config/hardware_bridge.yaml" > results/ros_bridge/bridge.log 2>&1 &
+          bridge=$!
+          trap 'kill "$bridge" "$sim" 2>/dev/null || true' EXIT
+          for topic in /hardware/camera/image /hardware/scan /hardware/wheel_odometry /clock; do
+            timeout 90s ros2 topic echo "$topic" --once --qos-reliability best_effort > "results/ros_bridge/${topic//\//_}.txt"
+          done
+          timeout 12s ros2 topic pub -r 10 /hardware/cmd_vel geometry_msgs/msg/Twist '{linear: {x: 0.2}, angular: {z: 0.1}}' > results/ros_bridge/command.log 2>&1 || test "$?" = 124
+          timeout 30s ros2 topic echo /hardware/wheel_odometry --once --qos-reliability best_effort > results/ros_bridge/after.txt
+          timeout 15s ros2 topic pub --once /hardware/cmd_vel geometry_msgs/msg/Twist '{}' 
+          python3 - <<'PY'
+          import yaml, math
+          from pathlib import Path
+          p=Path('results/ros_bridge')
+          def read(name):
+              return next(x for x in yaml.safe_load_all((p/name).read_text()) if x is not None)
+          im=read('_hardware_camera_image.txt')
+          assert (im['width'],im['height'])==(640,360)
+          scan=read('_hardware_scan.txt')
+          assert len(scan['ranges'])==720
+          assert read('_clock.txt')['clock']['sec']>=0
+          def xy(name):
+              q=read(name)['pose']['pose']['position']
+              return q['x'],q['y']
+          assert math.dist(xy('_hardware_wheel_odometry.txt'),xy('after.txt'))>.05
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hardware-ros-${{ github.sha }}
+          path: results/ros_bridge/
+          if-no-files-found: error
