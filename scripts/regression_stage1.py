@@ -54,7 +54,7 @@ def mutate(n,d,m,joints):
         a=chunks(p);a[i]=fn(a[i]);p.write_text(''.join(a))
     def force(p,z):edit(p,'z: 2.793','z: '+str(z))
     def jline(s,fn,which='steer'):
-        return re.sub(r'^joint \{[^\n]*'+which+r'[^\n]*\n',fn,s,count=1,flags=re.M)
+        return re.sub(r'^joint \{[^\n]*'+which+r'[^\n]*\n',lambda match:fn(match.group(0)),s,count=1,flags=re.M)
     if n==1:
         for p in (d/'results/topics').glob('*.log'):
             p.write_text(''.join(chunks(p)[:91]) if p!=clock else ''.join(p.read_text().splitlines(True)[:91]))
@@ -79,7 +79,9 @@ def mutate(n,d,m,joints):
             if n==33:return re.sub(r'limit_lower: [^ }]+ limit_upper: [^ }]+','limit_lower: -10 limit_upper: 10',s)
             if n==34:return s.replace('position: 0','position: 2')
             return re.sub(r' axis1 \{[^}]*\}','',s)
-        change(joint,50,lambda s:jline(s,alter))
+        if n==21:
+            joint.write_text(''.join(jline(chunk,alter) for chunk in chunks(joint)))
+        else:change(joint,50,lambda s:jline(s,alter))
     elif n==22:edit(odom,'linear { x: 0 }','linear {}')
     elif n==23:shift(odom)
     elif n==24:mp.write_text(json.dumps(m+[m[0]]))
@@ -131,7 +133,8 @@ def aggregate_fixture(d,m,n):
     elif n==58:p.write_text(msg()+contact(a,GROUND,1,ids=ids))
     elif n==59:p.write_text(msg()+contact(a,GROUND,2,ids=ids))
     elif n==60:p.write_text(msg()+contact(a,GROUND,'junk',x='.02',ids=ids))
-    elif n in (61,68):p.write_text(msg(30)+msg(20))
+    elif n==61:p.write_text(msg(30)+msg(20))
+    elif n==68:p.write_text(''.join(msg(i) for i in range(20,3020))+msg(20))
     elif n==62:p.write_text(msg(mapping=dict(ids,**{a:99999})))
     elif n==63:p.write_text(msg(extra='time { sec: 3 }\n'))
     elif n==64:p.write_text(msg()+msg(f=2))
@@ -172,19 +175,23 @@ def main():
             m,joints=setup(template,mode)
             if mode=='solid':fixture(template,m,joints)
             for n in nums:
+                if len(sys.argv)==3 and sys.argv[1]=='--case' and n!=int(sys.argv[2]):continue
                 d=base/'case';shutil.copytree(template,d)
                 try:
                     if mode=='solid' and n:mutate(n,d,m,joints)
                     elif mode!='solid':aggregate_fixture(d,m,n)
+                    inputs={str(p.relative_to(d)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(d.rglob('*')) if p.is_file()}
                     r=run(d,n,'checker' if mode=='solid' else 'aggregate')
+                    r['input_sha256']=inputs
+                    r['reproduce']='python3 scripts/regression_stage1.py --case '+str(n)
                 except Exception as exc:r=dict(number=n,passed=False,actual='HARNESS_ERROR',errors=[repr(exc)])
                 rows.append(r);print(n,r.get('actual'),r['passed'],flush=True)
                 shutil.rmtree(d)
                 if n==0 and not r['passed']:break
-            if n==0 and not r['passed']:break
+            if rows and rows[-1]['number']==0 and not rows[-1]['passed']:break
     write(OUT/'results.json',json.dumps(rows,indent=2))
     keys=sorted(set().union(*(r.keys() for r in rows)))
     with (OUT/'results.csv').open('w',newline='') as f:
         w=csv.DictWriter(f,fieldnames=keys);w.writeheader();w.writerows(rows)
-    return int(len(rows)!=73 or not all(r['passed'] for r in rows))
+    return int(len(rows)!=(1 if len(sys.argv)==3 else 73) or not all(r['passed'] for r in rows))
 if __name__=='__main__':sys.exit(main())
