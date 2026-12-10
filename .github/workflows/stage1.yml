@@ -22,6 +22,8 @@ jobs:
         include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.full && '[{"mass":"bare","collision":"compound16","repeat":1},{"mass":"bare","collision":"compound24","repeat":1},{"mass":"bare","collision":"compound32","repeat":1},{"mass":"bare","collision":"solid","repeat":1},{"mass":"3kg","collision":"compound16","repeat":1},{"mass":"3kg","collision":"compound24","repeat":1},{"mass":"3kg","collision":"compound32","repeat":1},{"mass":"3kg","collision":"solid","repeat":1},{"mass":"bare","collision":"compound24","repeat":2},{"mass":"bare","collision":"compound24","repeat":3}]' || '[{"mass":"bare","collision":"compound24","repeat":1}]') }}
     steps:
       - uses: actions/checkout@v4
+      - name: Direct point correspondence regression
+        run: WINTER_MATCH_SELFTEST=1 python3 scripts/aggregate_wheels.py
       - name: Install Gazebo Harmonic
         run: |
           sudo apt-get update

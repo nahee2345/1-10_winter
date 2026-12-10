@@ -4,6 +4,48 @@ import ast, csv, json, math, re, hashlib, os, statistics
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
+def match_points(actual, expected, limits):
+    """Unique bijection within the official componentwise comparison limits."""
+    if len(actual)!=len(expected):return None
+    if len({r[:4] for r in actual})!=len(actual) or len({r[:4] for r in expected})!=len(expected):return None
+    edges=[]
+    for u in actual:
+        candidates=[j for j,v in enumerate(expected) if u[0]==v[0] and all(abs(x-y)<=lim for x,y,lim in zip(u[1:4],v[1:4],limits[:3]))]
+        if len(candidates)!=1:return None
+        edges.append(candidates[0])
+    if len(set(edges))!=len(edges):return None
+    delta=[0.]*10
+    for u,j in zip(actual,edges):
+        v=expected[j]
+        for k,(x,y) in enumerate(zip(u[1:],v[1:])):
+            d=abs(x-y)
+            if not math.isfinite(d) or d>limits[k]:return None
+            delta[k]=max(delta[k],d)
+    return delta
+
+def contact_match_regression():
+    a=(7,0.,-.0135,0.,0.,0.,1.,0.,0.,.3,0.)
+    b=(7,0.,.0135,0.,0.,0.,1.,0.,0.,.4,0.)
+    limits=[1e-6]*9+[1e-9]
+    def change(r,i,value):
+        x=list(r);x[i]=value;return tuple(x)
+    tests=[
+        ("reordered", [a,b],[b,a],True),
+        ("retained within official limits",[a,b],[change(a,9,.3000005),b],True),
+        ("duplicate",[a,a],[a,b],False),
+        ("missing",[a],[a,b],False),
+        ("force corruption",[a,b],[change(a,9,.301),b],False),
+        ("wrong id",[a,b],[change(a,0,8),b],False),
+        ("depth corruption",[a,b],[change(a,10,1e-8),b],False),
+        ("ambiguous",[a,b],[a,change(a,1,1e-8)],False),
+        ("nan",[a,b],[change(a,9,float('nan')),b],False)]
+    results={n:(match_points(x,y,limits) is not None)==ok for n,x,y,ok in tests}
+    print("contact match regression",json.dumps(results))
+    return all(results.values())
+
+if os.environ.get('WINTER_MATCH_SELFTEST')=='1':
+    raise SystemExit(not contact_match_regression())
+
 # Reuse the existing parser definitions without executing the evidence checker.
 source=ast.parse(Path('scripts/check_stage1_evidence.py').read_text())
 parser_nodes=[n for n in source.body if isinstance(n,ast.FunctionDef) and n.name in ('parse','messages','num','vector')]
@@ -185,7 +227,7 @@ if os.environ.get('WINTER_REQUIRE_DIRECT')=='1':
         for t,(v,contacted) in direct_rows.items():out.writerow([t,*[v[k] for k in wheels],sum(v.values()),len(contacted)])
     # Compare every ECM snapshot, then each asynchronous Transport event to
     # the ECM snapshot at its exact timestamp. Absence of an event is not zero.
-    cross={'ecm_snapshots':0,'ecm_points':0,'transport_messages':0,'transport_points':0,'ecm_exact':0,'ecm_mismatch':0,'transport_mismatch':0,'max_abs_delta':[0.]*10,'examples':[]}
+    cross={'ecm_snapshots':0,'ecm_points':0,'transport_messages':0,'transport_points':0,'ecm_exact':0,'ecm_retained':0,'ecm_mismatch':0,'transport_mismatch':0,'max_abs_delta':[0.]*10,'examples':[]}
     def mismatch(kind,t,e,reason):
         cross[kind+'_mismatch']+=1
         if len(cross['examples'])<20:cross['examples'].append([kind,t,e,reason])
@@ -210,6 +252,8 @@ if os.environ.get('WINTER_REQUIRE_DIRECT')=='1':
         return sorted(rows)
     sensor_ids={identity.get('tt02_bumperless::'+e['link']+'::'+e['collision']) for e in manifest}
     ecm_nonempty={}
+    previous_ecm={}
+    limits=[1e-6]*9+[1e-9] # gz-sim8_8.16.0 PhysicsPrivate::contactsEql
     try:
         require(not direct_errors,'producer invalid')
         current_t=None;owners=set();body=None;owner=None;declared=0
@@ -243,11 +287,14 @@ if os.environ.get('WINTER_REQUIRE_DIRECT')=='1':
                     if actual:ecm_nonempty[(current_t,owner)]=actual
                     if actual==expected:cross['ecm_exact']+=1
                     else:
-                        mismatch('ecm',current_t,owner,'producer vs ECM values or count differ')
-                        if len(actual)==len(expected):
-                            for u,v in zip(actual,expected):
-                                if u[0]==v[0]:
-                                    cross['max_abs_delta']=[max(a,abs(b-c)) for a,b,c in zip(cross['max_abs_delta'],u[1:],v[1:])]
+                        delta=match_points(actual,expected,limits)
+                        # Nonexact snapshots must demonstrably retain the prior ECM payload.
+                        if delta is not None and owner in previous_ecm and actual==previous_ecm[owner]:
+                            cross['ecm_retained']+=1
+                            cross['max_abs_delta']=[max(a,b) for a,b in zip(cross['max_abs_delta'],delta)]
+                        else:
+                            mismatch('ecm',current_t,owner,'not an exact update or permitted retained snapshot')
+                    previous_ecm[owner]=actual
                     body=None
                 else:
                     require(body is not None,'unexpected ECM line');body.append(line)
