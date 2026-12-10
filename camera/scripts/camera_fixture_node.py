@@ -9,6 +9,7 @@ from sensor_msgs.msg import Image,CameraInfo
 from cv_bridge import CvBridge
 from lens_pipeline import Lens,calibration
 from ground_bev import GroundBEV
+from attitude_geometry import rigid,planar_pose
 from stripe_detector import detect
 from directional_tracker import trace,overlay
 from curve_geometry import analyse_paths
@@ -39,6 +40,10 @@ class CameraFixture(Node):
         self.graph=LocalGraph();self.pose_mode=self.declare_parameter('pose_mode','fixture_static').value
         if self.pose_mode not in ('fixture_static','odom_tf'):raise ValueError('invalid pose mode')
         self.ground_frame=self.declare_parameter('ground_frame','camera_ground_projection').value
+        self.optical_frame=self.declare_parameter('optical_frame','camera_optical_frame').value
+        self.image_frame=self.declare_parameter('image_frame',self.optical_frame).value
+        self.pose_status=self.create_publisher(String,'camera/debug/pose_status',qos_profile_sensor_data)
+        self.last_projection=None
         self.tf_buffer=Buffer();self.tf_listener=TransformListener(self.tf_buffer,self)
         self.maneuver_pub=self.create_publisher(String,'camera/debug/maneuver_geometry',qos_profile_sensor_data)
         self.graph_pub=self.create_publisher(String,'camera/debug/local_lane_graph',qos_profile_sensor_data)
@@ -46,6 +51,7 @@ class CameraFixture(Node):
         self.valid=np.full(self.size[::-1],255,np.uint8)
         height=self.declare_parameter('height_m',.28).value
         pitch=self.declare_parameter('pitch_deg',35.).value
+        self.height=height;self.pitch=pitch
         self.near=GroundBEV(self.K,self.size,height,pitch,1.,.8,.0025)
         self.wide=GroundBEV(self.K,self.size,height,pitch,3.,1.5,.005)
         names=['image_raw','image_rect','rect_valid_mask','debug/near_bev','debug/near_valid','debug/wide_bev','debug/wide_valid']
@@ -84,17 +90,34 @@ class CameraFixture(Node):
         g=String();g.data=json.dumps(dict(paths=white,boundaries=yellow,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
         self.geometry.publish(g)
         return observations(white,scale,'WHITE')+observations(yellow,scale,'YELLOW'),top
-    def publish_graph(self,stamp,header,near,wide,top):
-        pose=None;frame='odom'
-        if self.pose_mode=='fixture_static':pose=(0.,0.,0.);frame='fixture_static'
-        else:
-            try:
-                tr=self.tf_buffer.lookup_transform('odom',self.ground_frame,Time.from_msg(header.stamp),timeout=Duration(seconds=0.))
-                q=tr.transform.rotation;t=tr.transform.translation
-                yaw=np.arctan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z))
-                roll_pitch=np.array([q.x,q.y])
-                if np.linalg.norm(roll_pitch)<.03:pose=(t.x,t.y,yaw)
-            except Exception:pass
+    def snapshot(self,header,stamp):
+        if self.pose_mode=='fixture_static':return (0.,0.,0.),'fixture_static'
+        if stamp<=0 or header.frame_id!=self.image_frame:
+            raise ValueError('missing measurement stamp or unexpected image frame')
+        tm=Time.from_msg(header.stamp)
+        def lookup(target,source):
+            tr=self.tf_buffer.lookup_transform(target,source,tm,timeout=Duration(seconds=0.)).transform
+            q=tr.rotation;t=tr.translation
+            return rigid([q.x,q.y,q.z,q.w],[t.x,t.y,t.z])
+        # Both lookups use the same nonzero image measurement time.
+        R,t=lookup('odom',self.ground_frame)
+        pose=planar_pose(R,t)
+        optical=lookup(self.optical_frame,self.ground_frame)
+        key=np.r_[optical[0].ravel(),optical[1]]
+        if self.last_projection is None or not np.array_equal(key,self.last_projection):
+            near=GroundBEV(self.K,self.size,self.height,self.pitch,1.,.8,.0025,optical_from_ground=optical)
+            wide=GroundBEV(self.K,self.size,self.height,self.pitch,3.,1.5,.005,optical_from_ground=optical)
+            self.near,self.wide=near,wide;self.last_projection=key.copy()
+        return pose,'odom'
+    def invalidate(self,stamp,reason):
+        self.graph.reset();self.wide_stamp=None;self.last_projection=None
+        report=self.graph.empty(stamp,'POSE_OR_FRAME_INVALID')
+        report.update(reason=reason,diagnostic_only=True)
+        m=String();m.data=json.dumps(report);self.graph_pub.publish(m)
+        d=describe(report,None,[],stamp)
+        m=String();m.data=json.dumps(d);self.maneuver_pub.publish(m)
+        m=String();m.data=json.dumps(dict(stamp_ns=stamp,state='INVALID',reason=reason));self.pose_status.publish(m)
+    def publish_graph(self,stamp,header,near,wide,top,pose,frame):
         obs,links=combine(near,wide)
         report=self.graph.update(stamp,obs,pose,frame)
         report.update(near_wide_links=links,topology_state=top['state'],junction_candidates=top['center']['junctions'],junction_coordinate_origin='camera_ground_projection',sequence=stamp,path_version=self.graph.epoch,diagnostic_only=True)
@@ -112,7 +135,8 @@ class CameraFixture(Node):
     def frame(self,msg):
         stamp=msg.header.stamp.sec*1000000000+msg.header.stamp.nanosec
         if self.last_stamp is not None and stamp<=self.last_stamp:
-            if stamp<self.last_stamp: self.last_stamp=None;self.wide_stamp=None;self.graph.reset()
+            if stamp<self.last_stamp:
+                self.last_stamp=None;self.invalidate(stamp,'TIME_RESET')
             return
         self.last_stamp=stamp
         try:
@@ -126,6 +150,8 @@ class CameraFixture(Node):
             valid=self.valid if self.lens is None else self.lens.rect_valid
             self.send('image_rect',rect,'bgr8',msg.header);self.send('rect_valid_mask',valid,'mono8',msg.header)
             self.rectinfo.publish(self.camera_info(msg.header,np.zeros(5)))
+            pose,frame=self.snapshot(msg.header,stamp)
+            status=String();status.data=json.dumps(dict(stamp_ns=stamp,state='FIXTURE_STATIC' if frame=='fixture_static' else 'MEASURED_TF',frame=frame));self.pose_status.publish(status)
             a,b=self.near.project(rect,valid)
             self.send('debug/near_bev',a,'bgr8',msg.header);self.send('debug/near_valid',b,'mono8',msg.header)
             near,top=self.stripes('near',a,b,self.near.resolution,msg.header)
@@ -136,8 +162,9 @@ class CameraFixture(Node):
                 wide,wide_top=self.stripes('wide',a,b,self.wide.resolution,msg.header)
                 if wide_top['state']=='TRANSITION_SUSPECTED':top=wide_top
                 self.wide_stamp=stamp
-            self.publish_graph(stamp,msg.header,near,wide,top)
-        except Exception as e: self.get_logger().error(str(e))
+            self.publish_graph(stamp,msg.header,near,wide,top,pose,frame)
+        except Exception as e:
+            self.invalidate(stamp,str(e));self.get_logger().error(str(e))
 
 def main():
     rclpy.init();n=CameraFixture()
