@@ -16,7 +16,7 @@ def integrate(m):
         for axle in ('front','rear'):
             add(p,side+'_joint',axle+'_'+side+'_spin')
         add(p,side+'_steering_joint','front_'+side+'_steer')
-    for k,v in dict(wheel_base=.257,wheel_separation=.162,kingpin_width=.162,wheel_radius=.0335,steering_limit=math.radians(28),topic='/hardware/cmd_vel',odom_topic='/hardware/wheel_odometry',tf_topic='/hardware/wheel_tf').items(): add(p,k,v)
+    for k,v in dict(wheel_base=.257,wheel_separation=.162,kingpin_width=.162,wheel_radius=.0335,steering_limit=math.atan(.257/(.257/math.tan(math.radians(28))-.162/2)),topic='/hardware/cmd_vel',odom_topic='/hardware/wheel_odometry',tf_topic='/hardware/wheel_tf').items(): add(p,k,v)
     b=m.find("link[@name='base_link']")
     c=add(b,'sensor',name='front_camera',type='camera')
     add(c,'pose',f'0.1285 0 0.2665 0 {math.radians(39)} 0')
