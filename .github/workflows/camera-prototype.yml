@@ -1,0 +1,38 @@
+name: Camera prototype evidence
+on:
+  push:
+    branches: ['production/camera-v9.1']
+    paths: ['camera/**', '.github/workflows/camera-prototype.yml']
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y python3-opencv python3-numpy python3-scipy python3-shapely
+      - name: Run all standalone tests and paired benchmark
+        shell: bash
+        run: |
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/sha.txt
+          python3 -c 'import cv2,numpy,scipy,shapely; print(cv2.__version__,numpy.__version__,scipy.__version__,shapely.__version__)' > evidence/versions.txt
+          set +e
+          failed=0
+          for t in camera/tests/test_*.py; do
+            timeout 180 python3 "$t" > "evidence/$(basename "$t").log" 2>&1
+            rc=$?
+            echo "$t $rc" | tee -a evidence/results.txt
+            if [ "$rc" != 0 ]; then failed=1; fi
+          done
+          timeout 300 python3 camera/scripts/paired_benchmark.py evidence/paired > evidence/paired.log 2>&1
+          rc=$?
+          echo "paired_benchmark $rc" | tee -a evidence/results.txt
+          if [ "$rc" != 0 ]; then failed=1; fi
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: camera-offline-evidence
+          path: evidence/
