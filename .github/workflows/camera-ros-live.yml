@@ -74,3 +74,25 @@ jobs:
         with:
           name: camera-native-rate-evidence
           path: evidence/
+  guard:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test independent guard with real ROS transport
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p evidence
+          git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD > evidence/sha.txt
+          test "$(cat evidence/sha.txt)" = "$GITHUB_SHA"
+          export ROS_DOMAIN_ID=73
+          timeout 40s python3 camera/tests/ros_guard_faults.py evidence/guard
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: camera-independent-guard-evidence
+          path: evidence/
