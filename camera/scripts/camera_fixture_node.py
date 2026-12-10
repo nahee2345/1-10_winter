@@ -14,6 +14,10 @@ from directional_tracker import trace,overlay
 from curve_geometry import analyse_paths
 from lane_recovery import recover
 from lane_topology import inspect_both
+from local_lane_graph import LocalGraph,observations,combine
+from tf2_ros import Buffer,TransformListener
+from rclpy.time import Time
+from rclpy.duration import Duration
 import json
 from std_msgs.msg import String
 
@@ -30,6 +34,11 @@ class CameraFixture(Node):
         self.mode=mode;self.size,self.K,self.D=calibration(profile)
         self.lens=None if mode=='IDEAL' else Lens(profile,estimate or None)
         if self.lens is not None and mode=='CALIBRATED': self.K=self.lens.K
+        self.graph=LocalGraph();self.pose_mode=self.declare_parameter('pose_mode','fixture_static').value
+        if self.pose_mode not in ('fixture_static','odom_tf'):raise ValueError('invalid pose mode')
+        self.ground_frame=self.declare_parameter('ground_frame','camera_ground_projection').value
+        self.tf_buffer=Buffer();self.tf_listener=TransformListener(self.tf_buffer,self)
+        self.graph_pub=self.create_publisher(String,'camera/debug/local_lane_graph',qos_profile_sensor_data)
         self.bridge=CvBridge();self.last_stamp=None;self.wide_stamp=None
         self.valid=np.full(self.size[::-1],255,np.uint8)
         height=self.declare_parameter('height_m',.28).value
@@ -71,6 +80,22 @@ class CameraFixture(Node):
         self.recovery.publish(m)
         g=String();g.data=json.dumps(dict(paths=white,boundaries=yellow,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
         self.geometry.publish(g)
+        return observations(white,scale,'WHITE')+observations(yellow,scale,'YELLOW'),top
+    def publish_graph(self,stamp,header,near,wide,top):
+        pose=None;frame='odom'
+        if self.pose_mode=='fixture_static':pose=(0.,0.,0.);frame='fixture_static'
+        else:
+            try:
+                tr=self.tf_buffer.lookup_transform('odom',self.ground_frame,Time.from_msg(header.stamp),timeout=Duration(seconds=0.))
+                q=tr.transform.rotation;t=tr.transform.translation
+                yaw=np.arctan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z))
+                roll_pitch=np.array([q.x,q.y])
+                if np.linalg.norm(roll_pitch)<.03:pose=(t.x,t.y,yaw)
+            except Exception:pass
+        obs,links=combine(near,wide)
+        report=self.graph.update(stamp,obs,pose,frame)
+        report.update(near_wide_links=links,topology_state=top['state'],junction_candidates=top['center']['junctions'],junction_coordinate_origin='camera_ground_projection',sequence=stamp,path_version=self.graph.epoch,diagnostic_only=True)
+        m=String();m.data=json.dumps(report,allow_nan=False);self.graph_pub.publish(m)
     def camera_info(self,header,D):
         c=CameraInfo();c.header=header;c.width,c.height=self.size;c.distortion_model='plumb_bob'
         c.d=np.asarray(D).ravel().tolist();c.k=self.K.ravel().tolist()
@@ -79,7 +104,7 @@ class CameraFixture(Node):
     def frame(self,msg):
         stamp=msg.header.stamp.sec*1000000000+msg.header.stamp.nanosec
         if self.last_stamp is not None and stamp<=self.last_stamp:
-            if stamp<self.last_stamp: self.last_stamp=None;self.wide_stamp=None
+            if stamp<self.last_stamp: self.last_stamp=None;self.wide_stamp=None;self.graph.reset()
             return
         self.last_stamp=stamp
         try:
@@ -95,12 +120,15 @@ class CameraFixture(Node):
             self.rectinfo.publish(self.camera_info(msg.header,np.zeros(5)))
             a,b=self.near.project(rect,valid)
             self.send('debug/near_bev',a,'bgr8',msg.header);self.send('debug/near_valid',b,'mono8',msg.header)
-            self.stripes('near',a,b,self.near.resolution,msg.header)
+            near,top=self.stripes('near',a,b,self.near.resolution,msg.header)
+            wide=[]
             if self.wide_stamp is None or stamp-self.wide_stamp>=33000000:
                 a,b=self.wide.project(rect,valid)
                 self.send('debug/wide_bev',a,'bgr8',msg.header);self.send('debug/wide_valid',b,'mono8',msg.header)
-                self.stripes('wide',a,b,self.wide.resolution,msg.header)
+                wide,wide_top=self.stripes('wide',a,b,self.wide.resolution,msg.header)
+                if wide_top['state']=='TRANSITION_SUSPECTED':top=wide_top
                 self.wide_stamp=stamp
+            self.publish_graph(stamp,msg.header,near,wide,top)
         except Exception as e: self.get_logger().error(str(e))
 
 def main():
