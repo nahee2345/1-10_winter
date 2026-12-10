@@ -15,6 +15,7 @@ from curve_geometry import analyse_paths
 from lane_recovery import recover
 from lane_topology import inspect_both
 from local_lane_graph import LocalGraph,observations,combine
+from maneuver_support import describe
 from tf2_ros import Buffer,TransformListener
 from rclpy.time import Time
 from rclpy.duration import Duration
@@ -38,6 +39,7 @@ class CameraFixture(Node):
         if self.pose_mode not in ('fixture_static','odom_tf'):raise ValueError('invalid pose mode')
         self.ground_frame=self.declare_parameter('ground_frame','camera_ground_projection').value
         self.tf_buffer=Buffer();self.tf_listener=TransformListener(self.tf_buffer,self)
+        self.maneuver_pub=self.create_publisher(String,'camera/debug/maneuver_geometry',qos_profile_sensor_data)
         self.graph_pub=self.create_publisher(String,'camera/debug/local_lane_graph',qos_profile_sensor_data)
         self.bridge=CvBridge();self.last_stamp=None;self.wide_stamp=None
         self.valid=np.full(self.size[::-1],255,np.uint8)
@@ -96,6 +98,8 @@ class CameraFixture(Node):
         report=self.graph.update(stamp,obs,pose,frame)
         report.update(near_wide_links=links,topology_state=top['state'],junction_candidates=top['center']['junctions'],junction_coordinate_origin='camera_ground_projection',sequence=stamp,path_version=self.graph.epoch,diagnostic_only=True)
         m=String();m.data=json.dumps(report,allow_nan=False);self.graph_pub.publish(m)
+        d=describe(report,pose,top['center']['junctions'],stamp)
+        m=String();m.data=json.dumps(d,allow_nan=False);self.maneuver_pub.publish(m)
     def camera_info(self,header,D):
         c=CameraInfo();c.header=header;c.width,c.height=self.size;c.distortion_model='plumb_bob'
         c.d=np.asarray(D).ravel().tolist();c.k=self.K.ravel().tolist()
