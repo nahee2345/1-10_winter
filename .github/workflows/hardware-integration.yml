@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        turn: [left, right]
+        turn: [left, right, dynamics]
     steps:
       - uses: actions/checkout@v4
       - name: Install Harmonic
@@ -48,6 +48,10 @@ jobs:
           /tmp/measure_steering &
           collector=$!
           sleep 2
+          if [ '${{ matrix.turn }}' = dynamics ]; then
+            python3 scripts/test_drive_dynamics.py
+            exit 0
+          fi
           for i in $(seq 1 24); do
             gz topic -t /hardware/cmd_vel -m gz.msgs.Twist -p 'linear: {x: 0.3} angular: {z: ${{ matrix.turn == 'left' && '0.6207' || '-0.6207' }}}'
             sleep 0.5
