@@ -1,0 +1,27 @@
+name: Stage 1 synthetic regression
+on:
+  push:
+    branches: [production/stage1-revision11]
+    paths:
+      - 'scripts/regression_stage1.py'
+      - 'scripts/check_stage1_evidence.py'
+      - 'scripts/aggregate_wheels.py'
+      - 'scripts/generate_model.py'
+      - '.github/workflows/stage1-regression.yml'
+  workflow_dispatch:
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile Python
+        run: python3 -m py_compile scripts/regression_stage1.py scripts/check_stage1_evidence.py scripts/aggregate_wheels.py scripts/generate_model.py
+      - name: Execute reconstructed cases
+        run: python3 scripts/regression_stage1.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage1-regression-${{ github.sha }}
+          path: results/regression/
+          if-no-files-found: error
