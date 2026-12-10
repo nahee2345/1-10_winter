@@ -19,10 +19,14 @@ def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
     anchored=np.unique(labels[band& (binary>0)])
     anchored=anchored[anchored>0]
     result=[];unanchored=[]
+    sample_fractions={}
+    anchored=set(map(int,anchored))
     for i in range(1,n):
         if i not in anchored:
             unanchored.append(int(i));continue
-        rows,cols=np.where(labels==i)
+        x0,y0,bw,bh,_=stats[i]
+        rows,cols=np.where(labels[y0:y0+bh,x0:x0+bw]==i)
+        rows=rows+y0;cols=cols+x0
         xy=np.column_stack(((h-rows-.5)*resolution,(w/2-cols-.5)*resolution))
         # Start on the nearest observed cross-section, then rotate the search
         # window with the local tangent; no assumption y=f(x).
@@ -35,7 +39,7 @@ def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
         radius=float(np.hypot(.04*1.45,expected_width*.8+.04*.55))+1e-9
         radius=max(radius,.012+1e-9)
         for _ in range(250):
-            local=np.asarray(sorted(tree.query_ball_point(p,radius)),dtype=np.intp)
+            local=np.asarray(tree.query_ball_point(p,radius,return_sorted=True),dtype=np.intp)
             delta=xy[local]-p;along=delta@direction
             lateral=delta@np.array([-direction[1],direction[0]])
             chosen=None
@@ -47,7 +51,9 @@ def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
                 unit=v/length
                 if unit@direction<.65:continue
                 # Avoid shortcuts across empty/invalid pixels and loops.
-                samples=p[None,:]+np.linspace(0,1,max(3,int(length/resolution)+1))[:,None]*v
+                ns=max(3,int(length/resolution)+1)
+                if ns not in sample_fractions:sample_fractions[ns]=np.linspace(0,1,ns)[:,None]
+                samples=p[None,:]+sample_fractions[ns]*v
                 rr=np.rint(h-.5-samples[:,0]/resolution).astype(int)
                 cc=np.rint(w/2-.5-samples[:,1]/resolution).astype(int)
                 if np.any((rr<0)|(rr>=h)|(cc<0)|(cc>=w)):continue
@@ -58,8 +64,8 @@ def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
             if chosen is None:break
             candidate,unit,idx=chosen
             visited[idx]=True
-            close=np.asarray(tree.query_ball_point(p,.012+1e-9),dtype=np.intp)
-            visited[close[np.linalg.norm(xy[close]-p,axis=1)<.012]]=True
+            # The queried window radius already contains the 12 mm exclusion disk.
+            visited[local[np.linalg.norm(delta,axis=1)<.012]]=True
             p=candidate;points.append(p.copy())
             direction=.35*direction+.65*unit;direction/=np.linalg.norm(direction)
         if len(points)<4:continue
