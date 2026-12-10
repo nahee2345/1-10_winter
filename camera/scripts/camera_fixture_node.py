@@ -12,6 +12,7 @@ from ground_bev import GroundBEV
 from stripe_detector import detect
 from directional_tracker import trace,overlay
 from curve_geometry import analyse_paths
+from lane_recovery import recover
 import json
 from std_msgs.msg import String
 
@@ -37,6 +38,7 @@ class CameraFixture(Node):
         names=['image_raw','image_rect','rect_valid_mask','debug/near_bev','debug/near_valid','debug/wide_bev','debug/wide_valid']
         names += ['debug/'+scale+'_'+kind for scale in ('near','wide') for kind in ('center_raw','yellow_raw','center','yellow')]
         names += ['debug/'+scale+'_paths' for scale in ('near','wide')]
+        self.recovery=self.create_publisher(String,'camera/debug/recovery_hypotheses',qos_profile_sensor_data)
         self.geometry=self.create_publisher(String,'camera/debug/curve_geometry',qos_profile_sensor_data)
         self.paths=self.create_publisher(String,'camera/debug/path_candidates',qos_profile_sensor_data)
         self.quality=self.create_publisher(String,'camera/debug/stripe_quality',qos_profile_sensor_data)
@@ -56,7 +58,13 @@ class CameraFixture(Node):
         self.send('debug/'+scale+'_paths',overlay(im,paths['paths'],resolution),'bgr8',header)
         p=String();p.data=json.dumps(dict(paths,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'))
         self.paths.publish(p)
-        g=String();g.data=json.dumps(dict(paths=analyse_paths(paths['paths'],result['center'],valid,resolution),scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
+        white=analyse_paths(paths['paths'],result['center'],valid,resolution)
+        yellow_paths=trace(result['yellow'],valid,resolution,expected_width=.05)
+        yellow=analyse_paths(yellow_paths['paths'],result['yellow'],valid,resolution)
+        rec=recover(white,yellow,valid,resolution)
+        m=String();m.data=json.dumps(dict(rec,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
+        self.recovery.publish(m)
+        g=String();g.data=json.dumps(dict(paths=white,boundaries=yellow,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
         self.geometry.publish(g)
     def camera_info(self,header,D):
         c=CameraInfo();c.header=header;c.width,c.height=self.size;c.distortion_model='plumb_bob'
