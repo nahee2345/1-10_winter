@@ -17,9 +17,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y curl software-properties-common
           sudo add-apt-repository -y universe
-          curl -fsSL https://api.github.com/repos/ros-infrastructure/ros-apt-source/releases/latest > /tmp/ros-release.json
+          curl --retry 4 --retry-all-errors -fsSL https://api.github.com/repos/ros-infrastructure/ros-apt-source/releases/latest > /tmp/ros-release.json
           version=$(python3 -c 'import json; print(json.load(open("/tmp/ros-release.json"))["tag_name"])')
-          curl -fsSL "https://github.com/ros-infrastructure/ros-apt-source/releases/download/$version/ros2-apt-source_${version}.noble_all.deb" -o /tmp/ros2-apt-source.deb
+          curl --retry 4 --retry-all-errors -fsSL "https://github.com/ros-infrastructure/ros-apt-source/releases/download/$version/ros2-apt-source_${version}.noble_all.deb" -o /tmp/ros2-apt-source.deb
           sudo dpkg -i /tmp/ros2-apt-source.deb
           sudo apt-get update
           sudo apt-get install -y ros-jazzy-ros-base ros-jazzy-ros-gz xvfb xauth libgl1-mesa-dri
