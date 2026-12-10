@@ -3,10 +3,10 @@ import cv2
 import numpy as np
 from collections import deque
 
-def thin(mask):
+def _thin_component(mask,max_iterations):
     # Zhang-Suen thinning, zero padding prevents wraparound.
     a=np.pad((mask>0).astype(np.uint8),1)
-    for _ in range(max(mask.shape)):
+    for _ in range(max_iterations):
         changed=False
         for phase in (0,1):
             c=a[1:-1,1:-1]
@@ -19,6 +19,19 @@ def thin(mask):
         if not changed:break
     else: raise RuntimeError("thinning did not converge")
     return a[1:-1,1:-1]
+
+def thin(mask):
+    # Deletion-only thinning cannot make initially disconnected 8-connected
+    # components interact. Process their exact bounding boxes independently.
+    binary=np.ascontiguousarray(mask>0,dtype=np.uint8)
+    count,labels,stats,_=cv2.connectedComponentsWithStats(binary,connectivity=8)
+    out=np.zeros_like(binary)
+    for i in range(1,count):
+        x,y,w,h,_=stats[i]
+        region=labels[y:y+h,x:x+w]==i
+        sk=_thin_component(region,max(mask.shape))
+        out[y:y+h,x:x+w]|=sk
+    return out
 
 def neighbours(p,pixels):
     r,c=p
@@ -35,7 +48,7 @@ def inspect(mask,valid,resolution):
     if mask.shape!=valid.shape or mask.ndim!=2 or resolution<=0:raise ValueError("invalid geometry")
     h,w=mask.shape
     sk=thin((mask>0)&(valid==255))
-    pixels=set(map(tuple,np.argwhere(sk)))
+    pixels=set(map(tuple,np.argwhere(sk).tolist()))
     adj={p:list(neighbours(p,pixels)) for p in pixels}
     junctions={p for p,a in adj.items() if len(a)>=3}
     endpoints={p for p,a in adj.items() if len(a)==1}
