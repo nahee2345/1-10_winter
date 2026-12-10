@@ -16,6 +16,7 @@ from lane_recovery import recover
 from lane_topology import inspect_both
 from local_lane_graph import LocalGraph,observations,combine
 from maneuver_support import describe
+from lane_identity import classify
 from tf2_ros import Buffer,TransformListener
 from rclpy.time import Time
 from rclpy.duration import Duration
@@ -97,8 +98,11 @@ class CameraFixture(Node):
         obs,links=combine(near,wide)
         report=self.graph.update(stamp,obs,pose,frame)
         report.update(near_wide_links=links,topology_state=top['state'],junction_candidates=top['center']['junctions'],junction_coordinate_origin='camera_ground_projection',sequence=stamp,path_version=self.graph.epoch,diagnostic_only=True)
+        identity=classify(report,pose,top['center']['junctions'],stamp)
+        report['lane_identity']=identity
         m=String();m.data=json.dumps(report,allow_nan=False);self.graph_pub.publish(m)
         d=describe(report,pose,top['center']['junctions'],stamp)
+        d['lane_identity']=identity
         m=String();m.data=json.dumps(d,allow_nan=False);self.maneuver_pub.publish(m)
     def camera_info(self,header,D):
         c=CameraInfo();c.header=header;c.width,c.height=self.size;c.distortion_model='plumb_bob'

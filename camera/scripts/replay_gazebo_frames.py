@@ -11,6 +11,7 @@ from lane_topology import inspect_both
 from lane_recovery import recover
 from local_lane_graph import LocalGraph,observations,combine
 from maneuver_support import describe
+from lane_identity import classify
 
 def run(directory,straight):
     root=Path(directory);files=sorted(root.glob("frame_*.ppm"))
@@ -49,6 +50,7 @@ def run(directory,straight):
             graph_start=time.perf_counter()
             merged,_=combine(*obs);g=graph.update(stamp,merged,(0,0,0),"fixture_static")
             diag=describe(g,(0,0,0),tops[0]["center"]["junctions"],stamp)
+            identity=classify(g,(0,0,0),[j for t in tops for j in t['center']['junctions']],stamp)
             elapsed=(time.perf_counter()-start)*1000
             # Evaluation uses known straight fixture only, AFTER perception.
             if straight:
@@ -59,7 +61,7 @@ def run(directory,straight):
                     entry["median_nearest_marking_error_m"]=float(np.median(errors)) if errors else None
                     entry["center_candidate_found"]=center
                     if (not center or not errors or max(errors)>.05 or len(p)!=3):failure=True
-            reports.append(dict(mode=mode,stamp_ns=stamp,frame=f.name,processing_ms=elapsed,lens_ms=lens_ms,graph_ms=(time.perf_counter()-graph_start)*1000,scales=scales,graph_nodes=len(g["nodes"]),maneuver_state=diag["state"]))
+            reports.append(dict(mode=mode,stamp_ns=stamp,frame=f.name,processing_ms=elapsed,lens_ms=lens_ms,graph_ms=(time.perf_counter()-graph_start)*1000,scales=scales,graph_nodes=len(g["nodes"]),lane_identity=identity,maneuver_state=diag["state"]))
             for scale,a,m,d,paths in images:
                 prefix=f"{f.stem}_{mode}_{scale}"
                 cv2.imwrite(str(root/(prefix+"_bev.png")),a)

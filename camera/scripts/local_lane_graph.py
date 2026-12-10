@@ -56,6 +56,7 @@ class LocalGraph:
             return self.empty(stamp,"TIME_RESET")
         if pose is None or frame not in ("odom","fixture_static") or not np.isfinite(pose).all():
             self.reset();return self.empty(stamp,"POSE_UNAVAILABLE")
+        self.previous_stamp=self.last
         self.last=stamp
         self.tracks={i:a for i,a in self.tracks.items() if stamp-a["last_seen"]<=self.ttl_ns}
         cur=[]
@@ -81,14 +82,16 @@ class LocalGraph:
             k=chosen.get(i)
             if k is None:self.counter+=1;k=self.counter
             observed_ids.add(k);assigned.append(k)
-            self.tracks[k]=dict(a,last_seen=stamp,hits=self.tracks.get(k,{}).get("hits",0)+1)
+            prior=self.tracks.get(k,{})
+            streak=prior.get("consecutive_hits",0)+1 if prior.get("last_seen")==getattr(self,"previous_stamp",None) else 1
+            self.tracks[k]=dict(a,last_seen=stamp,hits=prior.get("hits",0)+1,consecutive_hits=streak)
         nodes=[]
         for k,a in self.tracks.items():
             age=stamp-a["last_seen"]
             fresh=k in observed_ids
             nodes.append({"id":k,"kind":a["kind"],"state":"OBSERVED_CANDIDATE" if fresh else "HISTORICAL_UNCONFIRMED",
                           "last_seen_ns":a["last_seen"],"valid_until_ns":a["last_seen"]+self.ttl_ns,
-                          "age_ns":age,"hits":a["hits"],"points_xy_m":a["points"].tolist(),
+                          "age_ns":age,"hits":a["hits"],"consecutive_hits":a["consecutive_hits"],"scale":a["scale"],"points_xy_m":a["points"].tolist(),
                           "heading_rad":a["heading"].tolist(),"wide_points_xy_m":a["wide_points"].tolist() if "wide_points" in a else None,
                           "position_sigma_m":position_sigma if fresh else None,"free_space":"UNKNOWN","successors":[]})
         # Adjacency proposals only for co-observed parallel center stripes.
