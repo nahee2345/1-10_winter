@@ -28,8 +28,25 @@ jobs:
           dpkg-query -W 'gz-*' 'libgz-*' > results/contact_transition/packages.txt
           g++ -std=c++17 -O2 -shared -fPIC scripts/contact_audit.cc -o /tmp/libcontact_audit.so $(pkg-config --cflags --libs gz-sim8 gz-plugin2-register)
           python3 scripts/build_contact_physics.py
+          mkdir -p results/contact_transition/official results/contact_transition/instrumented
+          WINTER_TRIAL_ROOT=results/contact_transition/official /usr/bin/time -v -o results/contact_transition/official/resources.txt python3 scripts/contact_transition_trial.py
+          export WINTER_TRIAL_ROOT=results/contact_transition/instrumented
           export WINTER_PHYSICS_LIBRARY="$PWD/results/contact_build/build/libwinter-contact-physics.so"
-          /usr/bin/time -v -o results/contact_transition/resources.txt python3 scripts/contact_transition_trial.py
+          /usr/bin/time -v -o results/contact_transition/instrumented/resources.txt python3 scripts/contact_transition_trial.py
+          python3 - <<'PY'
+          import json, pathlib
+          root=pathlib.Path("results/contact_transition")
+          def read(mode):
+              p=root/mode/"results/probe_motion.tsv"
+              return {int(r[0]):tuple(map(float,r[1:])) for r in map(str.split,p.read_text().splitlines()) if int(r[0])<=2200}
+          a,b=read("official"),read("instrumented")
+          if len(a)!=2200 or a.keys()!=b.keys():raise SystemExit("motion coverage mismatch")
+          delta=[max(abs(a[k][i]-b[k][i]) for k in a) for i in range(7)]
+          report={"samples":len(a),"max_abs_delta_time_xyz_vxyz":delta,"exact_motion_match":a==b}
+          (root/"physics_comparison.json").write_text(json.dumps(report,indent=2))
+          print(report)
+          if a!=b:raise SystemExit("motion differs; investigate without arbitrary tolerance")
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:

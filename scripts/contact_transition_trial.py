@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Actual Gazebo diagnostic. Empty snapshots remain UNKNOWN without producer attestation."""
-import json, os, re, subprocess, time
+import json, os, re, subprocess, time, math, statistics
 from pathlib import Path
 import xml.etree.ElementTree as E
 instrumented=os.environ.get("WINTER_PHYSICS_LIBRARY")
@@ -44,7 +44,17 @@ def classify(r):
     _,ns,v,points=r
     world,worlds,stepped,supported,acquired,completed,raw,mapped,processed,status=v
     if status!="COMPLETE" or worlds!="1" or world!=stepped or (supported,acquired,completed)!=("1","1","1") or raw!=mapped or int(raw)!=len(points) or int(processed)<1:return "INVALID"
-    if any(len(q)!=12 for q in points):return "INVALID"
+    try:
+        ids={x["id"] for x in json.loads((root/"results/collision_identity.json").read_text())}
+        seen=set()
+        for q in points:
+            if len(q)!=12:return "INVALID"
+            a,b=map(int,q[:2]);v=list(map(float,q[2:]))
+            if a==b or not {a,b}.issubset(ids) or not all(map(math.isfinite,v)) or abs(math.hypot(*v[3:6])-1)>.02:return "INVALID"
+            key=(min(a,b),max(a,b),*v[:3])
+            if key in seen:return "INVALID"
+            seen.add(key)
+    except (ValueError,OSError,KeyError):return "INVALID"
     return "CONTACT" if points else "NO_CONTACT"
 def cmd(args,timeout=10):
     return subprocess.run(["gz",*args],env=env,cwd=root,text=True,capture_output=True,timeout=timeout)
@@ -73,6 +83,8 @@ def phase(label,steps,expected):
     wait_for(lambda: bool(rows()) and rows()[-1][0]>=last+steps)
     after=[r for r in rows() if r[0]>last]
     if len(after)!=steps or any(b[0]-a[0]!=1 or b[1]-a[1]!=1000000 or b[2]!=a[2] for a,b in zip(after,after[1:])):raise RuntimeError("ECM sample discontinuity")
+    motion={int(x.split()[0]):list(map(float,x.split()[1:])) for x in (root/"results/probe_motion.tsv").read_text().splitlines()}
+    if any(r[0] not in motion or motion[r[0]][0]!=r[1] or not all(map(math.isfinite,motion[r[0]])) for r in after):raise RuntimeError("missing or invalid motion")
     tail=after[-50:]
     observed="UNKNOWN" if len(tail)!=50 or any(r[3] is None for r in tail) else "CONTACT" if all(r[3]>0 for r in tail) else "EMPTY_SNAPSHOT" if all(r[3]==0 for r in tail) else "MIXED"
     status="PASS" if expected=="CONTACT" and observed=="CONTACT" else "BLOCKED" if expected=="NO_CONTACT" and observed=="EMPTY_SNAPSHOT" else "FAIL"
@@ -84,6 +96,20 @@ def phase(label,steps,expected):
         else:
             observed=states[-1]
             status="PASS" if all(x==expected for x in states[-50:]) and all((x=="CONTACT")==bool(r[3]) for x,r in zip(states,after)) else "FAIL"
+        ids={x["name"].split("::")[-1]:x["id"] for x in json.loads((root/"results/collision_identity.json").read_text())}
+        forces=[]
+        for r in tail:
+            record=records[r[0]]
+            force=0.
+            for q in record[3]:
+                a,b=map(int,q[:2])
+                if {a,b}!={ids["sphere"],ids["floor_collision"]}:raise RuntimeError("unexpected collision pair")
+                force+=float(q[10])*(1 if a==ids["sphere"] else -1)
+            forces.append(force)
+        if expected=="CONTACT" and (not forces or abs(statistics.mean(forces)-.98)>.049):status="FAIL"
+        if expected=="NO_CONTACT" and any(motion[r[0]][3]<=.02 for r in tail):status="FAIL"
+        if expected=="CONTACT" and any(abs(motion[r[0]][6])>.01 for r in tail):status="FAIL"
+        result.append(dict(phase=label+"_force",mean_N=statistics.mean(forces),min_N=min(forces),max_N=max(forces),status=status))
         result.append(dict(phase=label+"_producer",states={x:states.count(x) for x in set(states)},status=status))
     result.append(dict(phase=label,expected=expected,observed=observed,status=status,first=after[0],last=after[-1],samples=len(after)))
 def lift():
@@ -112,13 +138,19 @@ with (root/"server.log").open("w") as log:
             wait_for(lambda:rows()[-1][0]>=last+100)
             observed=classify(producer().get(last+100))
             result.append(dict(phase="missing_evidence",expected="UNKNOWN",observed=observed,status="PASS" if observed=="UNKNOWN" and lost.exists() else "FAIL"))
-        else:result.append(dict(phase="missing_evidence",status="BLOCKED"))
+        else:pass # official comparison is diagnostic, not producer acceptance
     except Exception as exc:
         result.append(dict(phase="execution",status="FAIL",error=repr(exc)))
     finally:
         # Capture actual loaded libraries from server and child processes.
         maps=[]
-        for proc in Path("/proc").glob("[0-9]*"):
+        descendants={server.pid}
+        for _ in range(10):
+            for proc in Path("/proc").glob("[0-9]*"):
+                try:
+                    if int(re.search(r"^PPid:\s*(\d+)",(proc/"status").read_text(),re.M)[1]) in descendants:descendants.add(int(proc.name))
+                except (OSError,TypeError,ValueError):pass
+        for proc in [Path("/proc")/str(pid) for pid in descendants]:
             try:
                 lines=(proc/"maps").read_text().splitlines()
                 hits=sorted({x.split()[-1] for x in lines if "physics-system.so" in x or "libwinter-contact-physics.so" in x})
@@ -131,4 +163,6 @@ with (root/"server.log").open("w") as log:
         except subprocess.TimeoutExpired:server.kill();server.wait()
 (root/"trial_results.json").write_text(json.dumps(result,indent=2))
 print(json.dumps(result,indent=2))
-raise SystemExit(any(r["status"]!="PASS" for r in result))
+if instrumented:
+    raise SystemExit(any(r["status"]!="PASS" for r in result))
+raise SystemExit(any(r["status"]=="FAIL" for r in result))

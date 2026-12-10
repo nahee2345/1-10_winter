@@ -6,6 +6,7 @@
 #include <gz/sim/components/ParentEntity.hh>
 #include <gz/plugin/Register.hh>
 #include <chrono>
+#include <gz/sim/Link.hh>
 #include <fstream>
 #include <iomanip>
 #include <string>
@@ -19,7 +20,16 @@
 #include <gz/sim/components/Model.hh>
 #include <gz/sim/components/Link.hh>
 namespace winter {
-class ContactAudit : public gz::sim::System, public gz::sim::ISystemPostUpdate {
+class ContactAudit : public gz::sim::System, public gz::sim::ISystemPostUpdate, public gz::sim::ISystemPreUpdate {
+  std::ofstream motion;
+ public:
+  void PreUpdate(const gz::sim::UpdateInfo &, gz::sim::EntityComponentManager &ecm) override {
+    ecm.Each<gz::sim::components::Link,gz::sim::components::Name>([&](const gz::sim::Entity &id,const auto *,const auto *name){
+      if(name->Data()=="body")gz::sim::Link(id).EnableVelocityChecks(ecm);
+      return true;
+    });
+  }
+ private:
   std::ofstream out;
   std::map<gz::sim::Entity,std::string> prior;
   bool written=false, failed=false, initialized=false;
@@ -89,6 +99,19 @@ class ContactAudit : public gz::sim::System, public gz::sim::ISystemPostUpdate {
     if (!out) return;
     auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(info.simTime).count();
     Inventory(ecm,info.iterations,ns);
+    ecm.Each<gz::sim::components::Link,gz::sim::components::Name>(
+      [&](const gz::sim::Entity &id,const auto *,const auto *name){
+        if(name->Data()!="body")return true;
+        if(!motion.is_open())motion.open("results/probe_motion.tsv");
+        gz::sim::Link link(id);
+        auto pose=link.WorldPose(ecm);
+        auto vel=link.WorldLinearVelocity(ecm);
+        if(pose&&vel)motion<<std::setprecision(17)<<info.iterations<<" "<<ns<<" "
+          <<pose->Pos().X()<<" "<<pose->Pos().Y()<<" "<<pose->Pos().Z()<<" "
+          <<vel->X()<<" "<<vel->Y()<<" "<<vel->Z()<<"\n";
+        if(info.iterations%100==0)motion.flush();
+        return true;
+      });
     ecm.Each<gz::sim::components::Collision, gz::sim::components::Name,
              gz::sim::components::ParentEntity>(
       [&](const gz::sim::Entity &id, const auto *, const auto *name, const auto *parent) {
@@ -107,4 +130,4 @@ class ContactAudit : public gz::sim::System, public gz::sim::ISystemPostUpdate {
   }
 };
 }
-GZ_ADD_PLUGIN(winter::ContactAudit, gz::sim::System, gz::sim::ISystemPostUpdate)
+GZ_ADD_PLUGIN(winter::ContactAudit, gz::sim::System, gz::sim::ISystemPostUpdate, gz::sim::ISystemPreUpdate)
