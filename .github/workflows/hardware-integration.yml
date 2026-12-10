@@ -1,0 +1,65 @@
+name: Hardware integration smoke
+on:
+  push:
+    branches: [production/hardware-integration]
+  workflow_dispatch:
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Harmonic
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl gnupg lsb-release
+          sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
+          sudo apt-get update
+          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri
+      - name: Generate and validate
+        run: |
+          python3 -m py_compile scripts/generate_integrated_model.py
+          python3 scripts/generate_integrated_model.py
+          export GZ_SIM_RESOURCE_PATH="$PWD/models"
+          gz sdf -k worlds/integrated_bench.sdf
+      - name: Observe actual sensor and drive messages
+        run: |
+          mkdir -p results/integration
+          export GZ_SIM_RESOURCE_PATH="$PWD/models"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a gz sim -v 4 -s -r worlds/integrated_bench.sdf > results/integration/sim.log 2>&1 &
+          sim=$!
+          trap 'kill "$sim" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            kill -0 "$sim"
+            gz topic -l > results/integration/topics.txt
+            if grep -Fxq /hardware/camera/image results/integration/topics.txt && grep -Fxq /hardware/scan results/integration/topics.txt && grep -Fxq /hardware/wheel_odometry results/integration/topics.txt; then break; fi
+            sleep 1
+          done
+          for topic in camera/image scan wheel_odometry; do
+            timeout 45s gz topic -e -n 1 -t "/hardware/$topic" > "results/integration/${topic//\//_}.txt"
+          done
+          timeout 12s gz topic -t /hardware/cmd_vel -m gz.msgs.Twist -p 'linear: {x: 0.3} angular: {z: 0.15}' -r 10 || test "$?" = 124
+          timeout 30s gz topic -e -n 1 -t /hardware/wheel_odometry > results/integration/odom_after.txt
+          gz topic -t /hardware/cmd_vel -m gz.msgs.Twist -p 'linear: {x: 0} angular: {z: 0}'
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path('results/integration')
+          for name in ('camera_image','scan','wheel_odometry','odom_after'):
+              assert (p/(name+'.txt')).stat().st_size>0,name
+          def xy(name):
+              s=(p/(name+'.txt')).read_text()
+              m=re.search(r'position\s*\{([^}]+)\}',s)
+              assert m, name
+              return tuple(float(re.search(r'\b'+a+r':\s*([-+\deE.]+)',m[1])[1]) if re.search(r'\b'+a+r':\s*([-+\deE.]+)',m[1]) else 0.0 for a in ('x','y'))
+          import math
+          assert math.dist(xy('wheel_odometry'),xy('odom_after'))>.05,'no observed odometry movement'
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hardware-integration-${{ github.sha }}
+          path: results/integration/
+          if-no-files-found: error
