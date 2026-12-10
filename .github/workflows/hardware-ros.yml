@@ -36,31 +36,7 @@ jobs:
           ros2 run ros_gz_bridge parameter_bridge --ros-args -p config_file:="$PWD/config/hardware_bridge.yaml" > results/ros_bridge/bridge.log 2>&1 &
           bridge=$!
           trap 'kill "$bridge" "$sim" 2>/dev/null || true' EXIT
-          for spec in /hardware/camera/image:sensor_msgs/msg/Image /hardware/scan:sensor_msgs/msg/LaserScan /hardware/wheel_odometry:nav_msgs/msg/Odometry /clock:rosgraph_msgs/msg/Clock; do
-            topic="${spec%%:*}"
-            type="${spec#*:}"
-            timeout 90s ros2 topic echo "$topic" "$type" --once --full-length --qos-reliability best_effort > "results/ros_bridge/${topic//\//_}.txt" 2> "results/ros_bridge/${topic//\//_}.stderr"
-          done
-          timeout 12s ros2 topic pub -r 10 /hardware/cmd_vel geometry_msgs/msg/Twist '{linear: {x: 0.2}, angular: {z: 0.1}}' > results/ros_bridge/command.log 2>&1 || test "$?" = 124
-          timeout 30s ros2 topic echo /hardware/wheel_odometry nav_msgs/msg/Odometry --once --qos-reliability best_effort > results/ros_bridge/after.txt
-          timeout 15s ros2 topic pub --once /hardware/cmd_vel geometry_msgs/msg/Twist '{}' 
-          python3 - <<'PY'
-          import yaml, math, re
-          from pathlib import Path
-          p=Path('results/ros_bridge')
-          def read(name):
-              return next(x for x in yaml.safe_load_all(re.sub(r'(?m)^\s*\x1b\[[0-9;]*m', '', '\\n'.join(line for line in (p/name).read_text().splitlines() if not line.startswith(('A message was lost', '\\t', 'total count')))).replace('\x1b[0m','')) if x is not None)
-          im=read('_hardware_camera_image.txt')
-          assert (im['width'],im['height'])==(640,360), 'Unexpected image dimensions'
-          assert len(im['data'])==im['step']*im['height'], 'Incomplete image payload'
-          scan=read('_hardware_scan.txt')
-          assert len(scan['ranges'])==720, f"Unexpected scan length: {len(scan['ranges'])}"
-          assert read('_clock.txt')['clock']['sec']>=0
-          def xy(name):
-              q=read(name)['pose']['pose']['position']
-              return q['x'],q['y']
-          assert math.dist(xy('_hardware_wheel_odometry.txt'),xy('after.txt'))>.05
-          PY
+          python3 scripts/test_ros_bridge.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
