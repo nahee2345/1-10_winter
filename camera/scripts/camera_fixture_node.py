@@ -11,6 +11,7 @@ from lens_pipeline import Lens,calibration
 from ground_bev import GroundBEV
 from stripe_detector import detect
 from directional_tracker import trace,overlay
+from curve_geometry import analyse_paths
 import json
 from std_msgs.msg import String
 
@@ -36,6 +37,7 @@ class CameraFixture(Node):
         names=['image_raw','image_rect','rect_valid_mask','debug/near_bev','debug/near_valid','debug/wide_bev','debug/wide_valid']
         names += ['debug/'+scale+'_'+kind for scale in ('near','wide') for kind in ('center_raw','yellow_raw','center','yellow')]
         names += ['debug/'+scale+'_paths' for scale in ('near','wide')]
+        self.geometry=self.create_publisher(String,'camera/debug/curve_geometry',qos_profile_sensor_data)
         self.paths=self.create_publisher(String,'camera/debug/path_candidates',qos_profile_sensor_data)
         self.quality=self.create_publisher(String,'camera/debug/stripe_quality',qos_profile_sensor_data)
         self.pub={n:self.create_publisher(Image,'camera/'+n,qos_profile_sensor_data) for n in names}
@@ -54,6 +56,8 @@ class CameraFixture(Node):
         self.send('debug/'+scale+'_paths',overlay(im,paths['paths'],resolution),'bgr8',header)
         p=String();p.data=json.dumps(dict(paths,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'))
         self.paths.publish(p)
+        g=String();g.data=json.dumps(dict(paths=analyse_paths(paths['paths'],result['center'],valid,resolution),scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
+        self.geometry.publish(g)
     def camera_info(self,header,D):
         c=CameraInfo();c.header=header;c.width,c.height=self.size;c.distortion_model='plumb_bob'
         c.d=np.asarray(D).ravel().tolist();c.k=self.K.ravel().tolist()
