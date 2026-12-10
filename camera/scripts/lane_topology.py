@@ -3,21 +3,31 @@ import cv2
 import numpy as np
 from collections import deque
 
+# Encode the eight ordered neighbours as an unsigned byte. The kernel's
+# weights sum to 255, so every 0/1 neighbourhood is represented exactly.
+_NEIGHBOR_KERNEL=np.array([[128,1,2],[64,0,4],[32,16,8]],np.float32)
+def _build_lut(phase):
+    lut=np.zeros(256,np.uint8)
+    for code in range(256):
+        p=[(code>>j)&1 for j in range(8)]
+        n=sum(p);t=sum(p[j]==0 and p[(j+1)%8]==1 for j in range(8))
+        extra=not (p[0]*p[2]*p[4] or p[2]*p[4]*p[6]) if phase==0 else not (p[0]*p[2]*p[6] or p[0]*p[4]*p[6])
+        lut[code]=2<=n<=6 and t==1 and extra
+    return lut
+_DELETE_LUT=tuple(_build_lut(phase) for phase in (0,1))
+
 def _thin_component(mask,max_iterations):
-    # Zhang-Suen thinning, zero padding prevents wraparound.
     a=np.pad((mask>0).astype(np.uint8),1)
     for _ in range(max_iterations):
         changed=False
-        for phase in (0,1):
+        for lut in _DELETE_LUT:
             c=a[1:-1,1:-1]
-            p=[a[:-2,1:-1],a[:-2,2:],a[1:-1,2:],a[2:,2:],a[2:,1:-1],a[2:,:-2],a[1:-1,:-2],a[:-2,:-2]]
-            n=sum(p);t=sum((p[j]==0)&(p[(j+1)%8]==1) for j in range(8))
-            if phase==0: extra=(p[0]*p[2]*p[4]==0)&(p[2]*p[4]*p[6]==0)
-            else: extra=(p[0]*p[2]*p[6]==0)&(p[0]*p[4]*p[6]==0)
-            remove=(c==1)&(n>=2)&(n<=6)&(t==1)&extra
-            if remove.any():c[remove]=0;changed=True
+            code=cv2.filter2D(a,cv2.CV_8U,_NEIGHBOR_KERNEL,borderType=cv2.BORDER_CONSTANT)[1:-1,1:-1]
+            remove=cv2.bitwise_and(c,cv2.LUT(code,lut))
+            if cv2.countNonZero(remove):
+                c[remove!=0]=0;changed=True
         if not changed:break
-    else: raise RuntimeError("thinning did not converge")
+    else:raise RuntimeError("thinning did not converge")
     return a[1:-1,1:-1]
 
 def thin(mask):
@@ -48,10 +58,25 @@ def inspect(mask,valid,resolution):
     if mask.shape!=valid.shape or mask.ndim!=2 or resolution<=0:raise ValueError("invalid geometry")
     h,w=mask.shape
     sk=thin((mask>0)&(valid==255))
-    pixels=set(map(tuple,np.argwhere(sk).tolist()))
-    adj={p:list(neighbours(p,pixels)) for p in pixels}
-    junctions={p for p,a in adj.items() if len(a)>=3}
-    endpoints={p for p,a in adj.items() if len(a)==1}
+    coords=np.argwhere(sk)
+    rr,cc=coords.T+1
+    padded=np.pad(sk,1)
+    N=padded[rr-1,cc];E=padded[rr,cc+1];S=padded[rr+1,cc];W=padded[rr,cc-1]
+    degree=N+E+S+W
+    degree+=padded[rr-1,cc+1]*(1-(N|E))
+    degree+=padded[rr+1,cc+1]*(1-(S|E))
+    degree+=padded[rr+1,cc-1]*(1-(S|W))
+    degree+=padded[rr-1,cc-1]*(1-(N|W))
+    if np.any(degree>=3):
+        # Preserve the original ordered traversal for actual junctions.
+        pixels=set(map(tuple,coords.tolist()))
+        adj={p:list(neighbours(p,pixels)) for p in pixels}
+        junctions={p for p,a in adj.items() if len(a)>=3}
+        endpoints={p for p,a in adj.items() if len(a)==1}
+    else:
+        # No junction can exist; exact endpoint degrees suffice.
+        adj={};junctions=set()
+        endpoints=set(map(tuple,coords[degree==1].tolist()))
     def xy(p):return [(h-p[0]-.5)*resolution,(w/2-p[1]-.5)*resolution]
     def near_invalid(p):
         r,c=p;d=max(1,int(np.ceil(.035/resolution)))

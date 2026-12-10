@@ -103,7 +103,10 @@ class CameraFixture(Node):
         if not self.debug_images:return
         msg=self.bridge.cv2_to_imgmsg(im,encoding=enc);msg.header=header;self.pub[name].publish(msg)
     def stripes(self,scale,im,valid,resolution,header):
+        t0=time.perf_counter()
         result=detect(im,valid,resolution,self.polarity)
+        self.timing[scale+'_segmentation_ms']=(time.perf_counter()-t0)*1000
+        t0=time.perf_counter()
         for key in ('center_raw','yellow_raw','center','yellow'):
             self.send('debug/'+scale+'_'+key,result[key],'mono8',header)
         if self.debug_details:
@@ -117,7 +120,11 @@ class CameraFixture(Node):
         white=analyse_paths(paths['paths'],result['center'],valid,resolution)
         yellow_paths=trace(result['yellow'],valid,resolution,expected_width=.05)
         yellow=analyse_paths(yellow_paths['paths'],result['yellow'],valid,resolution)
+        self.timing[scale+'_tracking_spline_ms']=(time.perf_counter()-t0)*1000
+        t0=time.perf_counter()
         top=inspect_both(result['center'],result['yellow'],valid,resolution)
+        self.timing[scale+'_topology_ms']=(time.perf_counter()-t0)*1000
+        t0=time.perf_counter()
         if self.debug_details:
             t=String();t.data=json.dumps(dict(top,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
             self.topology.publish(t)
@@ -127,6 +134,7 @@ class CameraFixture(Node):
             self.recovery.publish(m)
             g=String();g.data=json.dumps(dict(paths=white,boundaries=yellow,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
             self.geometry.publish(g)
+        self.timing[scale+'_recovery_ms']=(time.perf_counter()-t0)*1000
         return observations(white,scale,'WHITE')+observations(yellow,scale,'YELLOW'),top
     def snapshot(self,header,stamp):
         if self.pose_mode=='fixture_static':return (0.,0.,0.),'fixture_static'
