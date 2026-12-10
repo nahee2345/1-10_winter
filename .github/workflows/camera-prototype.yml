@@ -23,11 +23,13 @@ jobs:
           for t in camera/tests/test_*.py; do
             timeout 180 python3 "$t" > "evidence/$(basename "$t").log" 2>&1
             rc=$?
+            cat "evidence/$(basename "$t").log"
             echo "$t $rc" | tee -a evidence/results.txt
             if [ "$rc" != 0 ]; then failed=1; fi
           done
           timeout 300 python3 camera/scripts/paired_benchmark.py evidence/paired > evidence/paired.log 2>&1
           rc=$?
+          cat evidence/paired.log
           echo "paired_benchmark $rc" | tee -a evidence/results.txt
           if [ "$rc" != 0 ]; then failed=1; fi
           exit "$failed"

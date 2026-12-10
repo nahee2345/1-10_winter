@@ -19,7 +19,14 @@ def components(mask,resolution,width):
         (_, _),(a,b),_=cv2.minAreaRect(pts)
         if max(a,b)*resolution<.065: continue
         # Distance-transform thickness rejects large solid objects, not all reflections.
-        d=cv2.distanceTransform(cv2.copyMakeBorder(region,1,1,1,1,cv2.BORDER_CONSTANT,value=0),cv2.DIST_L2,5)
+        # Local contrast may turn a solid object into a hollow rim. For compact
+        # components measure the filled exterior footprint, not just rim width.
+        # Filling is diagnostic only: emitted pixels remain original observations.
+        contours,_=cv2.findContours(region,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+        footprint=region.copy()
+        if min(a,b)>0 and max(a,b)/min(a,b)<2.5:
+            cv2.drawContours(footprint,contours,-1,1,cv2.FILLED)
+        d=cv2.distanceTransform(cv2.copyMakeBorder(footprint,1,1,1,1,cv2.BORDER_CONSTANT,value=0),cv2.DIST_L2,5)
         thickness=2*np.percentile(d[d>0],90)*resolution
         if thickness>width*2.1: continue
         out[y:y+h,x:x+w][region.astype(bool)]=255
