@@ -248,7 +248,7 @@ for name,xyz in views.items():
     add(sen,'always_on','true');add(sen,'update_rate',5);add(sen,'topic','/evaluation/render/'+name)
     ca=add(sen,'camera');add(ca,'horizontal_fov',.9);im=add(ca,'image');add(im,'width',800);add(im,'height',600);add(im,'format','R8G8B8')
     clip=add(ca,'clip');add(clip,'near',.01);add(clip,'far',10)
-    save=add(ca,'save',enabled='true');add(save,'path',str(ROOT/'results/render'/name))
+    # Native subscriber is the sole image writer; avoid invalid colon filenames.
     (ROOT/'results/render'/name).mkdir(parents=True,exist_ok=True)
 write(render,ROOT/'worlds/render_bench.sdf')
 write(world,ROOT/'worlds/bench.sdf')
