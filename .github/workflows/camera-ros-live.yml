@@ -8,7 +8,9 @@ permissions:
 jobs:
   live:
     runs-on: ubuntu-24.04
-    container: ros:jazzy-ros-base
+    container:
+      image: ros:jazzy-ros-base
+      options: --shm-size=512m
     timeout-minutes: 25
     defaults:
       run:

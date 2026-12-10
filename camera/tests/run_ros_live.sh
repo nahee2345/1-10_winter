@@ -5,6 +5,10 @@ out="$(realpath evidence/ros)"
 export ROS_DOMAIN_ID=72
 export GZ_PARTITION="camera-ros-ci-$$"
 export LIBGL_ALWAYS_SOFTWARE=1
+# Limit oversubscription from software renderer and numerical libraries.
+export LP_NUM_THREADS=2
+export OPENBLAS_NUM_THREADS=1
+export OMP_NUM_THREADS=1
 pids=()
 cleanup(){
   rc=$?

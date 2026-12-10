@@ -26,6 +26,7 @@ from rclpy.clock import Clock,ClockType
 from rclpy.qos import QoSProfile,ReliabilityPolicy,DurabilityPolicy
 from frame_watchdog import FrameWatchdog
 from std_msgs.msg import String
+from rclpy.executors import ExternalShutdownException
 
 class CameraFixture(Node):
     def __init__(self):
@@ -37,6 +38,11 @@ class CameraFixture(Node):
         if mode=='CALIBRATED' and not estimate: raise ValueError('estimated calibration required')
         if mode=='CALIBRATED' and profile!='nominal': raise ValueError('only nominal estimate currently supported')
         self.polarity=self.declare_parameter('floor_polarity','bright').value
+        threads=self.declare_parameter('opencv_threads',1).value
+        if threads<1:raise ValueError('opencv_threads must be positive')
+        cv2.setNumThreads(threads)
+        # Initialize OpenCV's lazy color-conversion tables before accepting images.
+        cv2.cvtColor(np.zeros((8,8,3),np.uint8),cv2.COLOR_BGR2LAB)
         self.debug_images=self.declare_parameter('debug_images',True).value
         self.debug_details=self.declare_parameter('debug_details',True).value
         self.mode=mode;self.size,self.K,self.D=calibration(profile)
@@ -74,6 +80,8 @@ class CameraFixture(Node):
                                  self.declare_parameter('image_timeout_ms',150.).value,
                                  self.declare_parameter('future_tolerance_ms',5.).value)
         self.status_pub=self.create_publisher(String,'camera/status',qos_profile_sensor_data)
+        self.timing_pub=self.create_publisher(String,'camera/debug/frame_timing',qos_profile_sensor_data)
+        self.timing=None
         input_qos=QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT,durability=DurabilityPolicy.VOLATILE)
         self.sub=self.create_subscription(Image,'camera/sim_ideal',self.frame,input_qos)
         self.steady_clock=Clock(clock_type=ClockType.STEADY_TIME)
@@ -88,6 +96,8 @@ class CameraFixture(Node):
         state=self.watch.poll(now,wall)
         if state!=prior and state!='FRAME_PROCESSED':
             self.invalidate(now,state)
+        elif state not in ('FRAME_PROCESSED','WAITING_IMAGE'):
+            self.publish_invalid(now,state)
         self.publish_status()
     def send(self,name,im,enc,header):
         if not self.debug_images:return
@@ -140,13 +150,15 @@ class CameraFixture(Node):
     def invalidate(self,stamp,reason):
         self.watch.fail(reason)
         self.graph.reset();self.wide_stamp=None;self.last_projection=None
+        self.publish_invalid(stamp,reason)
+        self.publish_status()
+    def publish_invalid(self,stamp,reason):
         report=self.graph.empty(stamp,'POSE_OR_FRAME_INVALID')
         report.update(reason=reason,diagnostic_only=True)
         m=String();m.data=json.dumps(report);self.graph_pub.publish(m)
         d=describe(report,None,[],stamp)
         m=String();m.data=json.dumps(d);self.maneuver_pub.publish(m)
         m=String();m.data=json.dumps(dict(stamp_ns=stamp,state='INVALID',reason=reason));self.pose_status.publish(m)
-        self.publish_status()
     def publish_graph(self,stamp,header,near,wide,top,pose,frame):
         obs,links=combine(near,wide)
         report=self.graph.update(stamp,obs,pose,frame)
@@ -175,6 +187,8 @@ class CameraFixture(Node):
         if reason:
             self.invalidate(stamp,reason);return
         self.last_stamp=stamp
+        self.timing=dict(stamp_ns=stamp,receive_age_ms=(now-stamp)/1e6)
+        started=time.perf_counter()
         try:
             im=self.bridge.imgmsg_to_cv2(msg,desired_encoding='bgr8')
             if im.shape[:2]!=self.size[::-1]: raise ValueError('resolution mismatch')
@@ -188,10 +202,14 @@ class CameraFixture(Node):
             self.send('image_rect',rect,'bgr8',msg.header);self.send('rect_valid_mask',valid,'mono8',msg.header)
             self.rectinfo.publish(self.camera_info(msg.header,np.zeros(5)))
             pose,frame=self.snapshot(msg.header,stamp)
+            self.timing['prepare_ms']=(time.perf_counter()-started)*1000
+            t0=time.perf_counter()
             status=String();status.data=json.dumps(dict(stamp_ns=stamp,state='FIXTURE_STATIC' if frame=='fixture_static' else 'MEASURED_TF',frame=frame));self.pose_status.publish(status)
             a,b=self.near.project(rect,valid)
             self.send('debug/near_bev',a,'bgr8',msg.header);self.send('debug/near_valid',b,'mono8',msg.header)
             near,top=self.stripes('near',a,b,self.near.resolution,msg.header)
+            self.timing['near_ms']=(time.perf_counter()-t0)*1000
+            t0=time.perf_counter()
             wide=[]
             if self.wide_stamp is None or stamp-self.wide_stamp>=33000000:
                 a,b=self.wide.project(rect,valid)
@@ -199,12 +217,21 @@ class CameraFixture(Node):
                 wide,wide_top=self.stripes('wide',a,b,self.wide.resolution,msg.header)
                 if wide_top['state']=='TRANSITION_SUSPECTED':top=wide_top
                 self.wide_stamp=stamp
+            self.timing['wide_ms']=(time.perf_counter()-t0)*1000
+            t0=time.perf_counter()
             self.publish_graph(stamp,msg.header,near,wide,top,pose,frame)
+            self.timing['graph_ms']=(time.perf_counter()-t0)*1000
         except Exception as e:
             self.invalidate(stamp,str(e));self.get_logger().error(str(e))
+        finally:
+            self.timing.update(total_ms=(time.perf_counter()-started)*1000,state=self.watch.state)
+            m=String();m.data=json.dumps(self.timing,allow_nan=False);self.timing_pub.publish(m)
 
 def main():
     rclpy.init();n=CameraFixture()
     try:rclpy.spin(n)
-    finally:n.destroy_node();rclpy.shutdown()
+    except (KeyboardInterrupt,ExternalShutdownException):pass
+    finally:
+        n.destroy_node()
+        if rclpy.ok():rclpy.shutdown()
 if __name__=='__main__':main()

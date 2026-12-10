@@ -19,11 +19,11 @@ def observations(items,scale,kind):
         out.append(dict(points=p,heading=h,kind=kind,scale=scale,component=item["component"]))
     return out
 
-def match_cost(a,b):
+def match_cost(a,b,tree=None):
     if a["kind"]!=b["kind"]:return np.inf
     p,q=a["points"],b["points"]
     if len(p)<8 or len(q)<8:return np.inf
-    d,j=cKDTree(q).query(p)
+    d,j=(tree if tree is not None else cKDTree(q)).query(p)
     good=(d<.075)&(np.cos(a["heading"]-b["heading"][j])>.85)
     # Minimum overlap length, not only one crossing.
     overlap=np.sum(np.linalg.norm(np.diff(p,axis=0),axis=1)*(good[:-1]&good[1:]))
@@ -33,13 +33,15 @@ def match_cost(a,b):
 def combine(near,wide):
     # Associate only mutually unique candidates; preserve wide and near separately.
     result=list(near);links=[]
+    trees=[cKDTree(b['points']) for b in wide]
+    costs=np.array([[np.isfinite(match_cost(a,b,trees[j])) for j,b in enumerate(wide)] for a in near],dtype=bool).reshape(len(near),len(wide))
     for j,b in enumerate(wide):
-        hits=[i for i,a in enumerate(near) if np.isfinite(match_cost(a,b))]
+        hits=np.flatnonzero(costs[:,j])
         if len(hits)==1:
             i=hits[0]
-            reverse=[k for k,c in enumerate(wide) if np.isfinite(match_cost(near[i],c))]
+            reverse=np.flatnonzero(costs[i])
             if len(reverse)==1:
-                links.append({"near_index":i,"wide_component":b["component"],"state":"SAME_STRIPE_CANDIDATE"})
+                links.append({"near_index":int(i),"wide_component":b["component"],"state":"SAME_STRIPE_CANDIDATE"})
                 result[i]=dict(result[i],wide_points=b["points"],wide_heading=b["heading"])
                 continue
         result.append(dict(b,association="AMBIGUOUS_OR_WIDE_ONLY"))
@@ -65,9 +67,11 @@ class LocalGraph:
             if "wide_points" in a:b.update(wide_points=transform(a["wide_points"],pose),wide_heading=a["wide_heading"]+pose[2])
             cur.append(b)
         ids=list(self.tracks);cost=np.full((len(cur),len(ids)),1e6)
+        track_trees={k:cKDTree(self.tracks[k]['points']) for k in ids}
+        cur_trees=[cKDTree(a['points']) for a in cur]
         for i,a in enumerate(cur):
             for j,k in enumerate(ids):
-                c=match_cost(a,self.tracks[k])
+                c=match_cost(a,self.tracks[k],track_trees[k])
                 if np.isfinite(c):cost[i,j]=c
         chosen={}
         if cost.size:
@@ -101,7 +105,7 @@ class LocalGraph:
             for j in range(i+1,len(cur)):
                 b=cur[j]
                 if b["kind"]!="WHITE":continue
-                d,k=cKDTree(b["points"]).query(a["points"])
+                d,k=cur_trees[j].query(a["points"])
                 tang=np.column_stack((np.cos(a["heading"]),np.sin(a["heading"])))
                 delta=b["points"][k]-a["points"]
                 side=np.sum(delta*np.column_stack((-tang[:,1],tang[:,0])),axis=1)

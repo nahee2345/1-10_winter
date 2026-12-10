@@ -11,11 +11,12 @@ from rosgraph_msgs.msg import Clock
 class Probe(Node):
     def __init__(self,root):
         super().__init__("camera_ci_probe")
-        self.root=root;self.start=time.monotonic();self.images=[];self.status=[];self.graph=[];self.maneuver=[];self.clocks=[]
+        self.root=root;self.start=time.monotonic();self.images=[];self.status=[];self.graph=[];self.maneuver=[];self.clocks=[];self.timings=[]
         self.create_subscription(Image,"/camera/sim_ideal",self.image,qos_profile_sensor_data)
         self.create_subscription(String,"/camera/status",lambda m:self.record(self.status,m),qos_profile_sensor_data)
         self.create_subscription(String,"/camera/debug/local_lane_graph",lambda m:self.record(self.graph,m),qos_profile_sensor_data)
         self.create_subscription(String,"/camera/debug/maneuver_geometry",lambda m:self.record(self.maneuver,m),qos_profile_sensor_data)
+        self.create_subscription(String,"/camera/debug/frame_timing",lambda m:self.record(self.timings,m),qos_profile_sensor_data)
         self.create_subscription(Clock,"/clock",lambda m:self.clocks.append(dict(wall=self.wall(),stamp_ns=self.ns(m.clock))),qos_profile_sensor_data)
     def ns(self,t):return t.sec*1_000_000_000+t.nanosec
     def wall(self):return time.monotonic()-self.start
@@ -46,12 +47,12 @@ class Probe(Node):
             clock_advances_after_image_stop=len({c['stamp_ns'] for c in self.clocks if c['wall']>=stop_rel})>=3,valid_matched_output=bool(valid),timeout_status=bool(timeouts),empty_graph_after_stop=bool(invalid))
         summary=dict(checks=checks,received_images=len(self.images),unique_valid_matched_stamps=len({s["stamp_ns"] for s in valid}),
             status_counts={state:sum(s["state"]==state for s in self.status) for state in sorted({s["state"] for s in self.status})},
-            active_receive_window_s=stop_rel,first_timeout_after_stop_s=min((s["wall"]-stop_rel for s in timeouts),default=None))
+            frame_timings=self.timings,active_receive_window_s=stop_rel,first_timeout_after_stop_s=min((s["wall"]-stop_rel for s in timeouts),default=None))
         (self.root/"ros_summary.json").write_text(json.dumps(summary,indent=2))
         print(json.dumps(summary,indent=2),flush=True)
         return all(checks.values())
     def save(self):
-        (self.root/"ros_observations.json").write_text(json.dumps(dict(images=self.images,status=self.status,graph=self.graph,maneuver=self.maneuver,clocks=self.clocks),allow_nan=False))
+        (self.root/"ros_observations.json").write_text(json.dumps(dict(images=self.images,status=self.status,graph=self.graph,maneuver=self.maneuver,clocks=self.clocks,timings=self.timings),allow_nan=False))
 def main():
     root=Path(sys.argv[1]);rclpy.init();n=Probe(root)
     ok=False
