@@ -1,0 +1,32 @@
+name: Camera ROS live evidence
+on:
+  push:
+    branches: ['production/camera-v9.1']
+    paths: ['camera/**', '.github/workflows/camera-ros-live.yml']
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ROS Gazebo bridge and rendering
+        run: |
+          apt-get update
+          apt-get install -y ros-jazzy-ros-gz ros-jazzy-cv-bridge ros-jazzy-tf2-ros python3-opencv python3-numpy python3-scipy xvfb xauth libgl1-mesa-dri procps
+      - name: Run live transport with default expiry
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/sha.txt
+          timeout 120s bash camera/tests/run_ros_live.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: camera-ros-live-evidence
+          path: evidence/

@@ -37,6 +37,8 @@ class CameraFixture(Node):
         if mode=='CALIBRATED' and not estimate: raise ValueError('estimated calibration required')
         if mode=='CALIBRATED' and profile!='nominal': raise ValueError('only nominal estimate currently supported')
         self.polarity=self.declare_parameter('floor_polarity','bright').value
+        self.debug_images=self.declare_parameter('debug_images',True).value
+        self.debug_details=self.declare_parameter('debug_details',True).value
         self.mode=mode;self.size,self.K,self.D=calibration(profile)
         self.lens=None if mode=='IDEAL' else Lens(profile,estimate or None)
         if self.lens is not None and mode=='CALIBRATED': self.K=self.lens.K
@@ -88,28 +90,33 @@ class CameraFixture(Node):
             self.invalidate(now,state)
         self.publish_status()
     def send(self,name,im,enc,header):
+        if not self.debug_images:return
         msg=self.bridge.cv2_to_imgmsg(im,encoding=enc);msg.header=header;self.pub[name].publish(msg)
     def stripes(self,scale,im,valid,resolution,header):
         result=detect(im,valid,resolution,self.polarity)
         for key in ('center_raw','yellow_raw','center','yellow'):
             self.send('debug/'+scale+'_'+key,result[key],'mono8',header)
-        q=String();q.data=json.dumps(dict(result['quality'],scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec))
-        self.quality.publish(q)
+        if self.debug_details:
+            q=String();q.data=json.dumps(dict(result['quality'],scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec))
+            self.quality.publish(q)
         paths=trace(result['center'],valid,resolution)
-        self.send('debug/'+scale+'_paths',overlay(im,paths['paths'],resolution),'bgr8',header)
-        p=String();p.data=json.dumps(dict(paths,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'))
-        self.paths.publish(p)
+        if self.debug_images:self.send('debug/'+scale+'_paths',overlay(im,paths['paths'],resolution),'bgr8',header)
+        if self.debug_details:
+            p=String();p.data=json.dumps(dict(paths,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'))
+            self.paths.publish(p)
         white=analyse_paths(paths['paths'],result['center'],valid,resolution)
         yellow_paths=trace(result['yellow'],valid,resolution,expected_width=.05)
         yellow=analyse_paths(yellow_paths['paths'],result['yellow'],valid,resolution)
         top=inspect_both(result['center'],result['yellow'],valid,resolution)
-        t=String();t.data=json.dumps(dict(top,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
-        self.topology.publish(t)
+        if self.debug_details:
+            t=String();t.data=json.dumps(dict(top,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
+            self.topology.publish(t)
         rec=recover(white,yellow,valid,resolution,topology='TRANSITION' if top['state']=='TRANSITION_SUSPECTED' else 'UNKNOWN')
-        m=String();m.data=json.dumps(dict(rec,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
-        self.recovery.publish(m)
-        g=String();g.data=json.dumps(dict(paths=white,boundaries=yellow,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
-        self.geometry.publish(g)
+        if self.debug_details:
+            m=String();m.data=json.dumps(dict(rec,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
+            self.recovery.publish(m)
+            g=String();g.data=json.dumps(dict(paths=white,boundaries=yellow,scale=scale,stamp_sec=header.stamp.sec,stamp_nanosec=header.stamp.nanosec,coordinate_origin='camera_ground_projection'),allow_nan=False)
+            self.geometry.publish(g)
         return observations(white,scale,'WHITE')+observations(yellow,scale,'YELLOW'),top
     def snapshot(self,header,stamp):
         if self.pose_mode=='fixture_static':return (0.,0.,0.),'fixture_static'
