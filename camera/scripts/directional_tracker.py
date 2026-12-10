@@ -4,7 +4,6 @@ No extrapolated point is emitted. Unanchored components stay unconfirmed.
 """
 import cv2
 import numpy as np
-from scipy.spatial import cKDTree
 
 def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
     if mask.shape!=valid.shape or mask.ndim!=2 or resolution<=0:
@@ -35,12 +34,22 @@ def trace(mask,valid,resolution,seed_band=.18,expected_width=.03):
         points=np.empty((251,2),dtype=float);points[0]=p;count=1
         direction=np.array([1.,0.]);visited=np.zeros(len(xy),bool)
         reason="END_OF_SUPPORT"
-        tree=cKDTree(xy)
+        # Pixel-grid spatial index: component coordinates retain row-major order.
+        grid=np.full((bh,bw),-1,dtype=np.int32)
+        grid[rows-y0,cols-x0]=np.arange(len(xy),dtype=np.int32)
         # Circumscribed radius covers every original rotated window.
         radius=float(np.hypot(.04*1.45,expected_width*.8+.04*.55))+1e-9
         radius=max(radius,.012+1e-9)
         for _ in range(250):
-            local=np.asarray(tree.query_ball_point(p,radius,return_sorted=True),dtype=np.intp)
+            # A conservative square encloses the old circular query. Extra
+            # points cannot satisfy the oriented window or visited-disk tests.
+            row=h-.5-p[0]/resolution-y0
+            col=w/2-.5-p[1]/resolution-x0
+            rp=radius/resolution
+            r0=max(0,int(np.floor(row-rp))-1);r1=min(bh,int(np.ceil(row+rp))+2)
+            c0=max(0,int(np.floor(col-rp))-1);c1=min(bw,int(np.ceil(col+rp))+2)
+            tile=grid[r0:r1,c0:c1]
+            local=tile[tile>=0].astype(np.intp,copy=False)
             delta=xy[local]-p;along=delta@direction
             lateral=delta@np.array([-direction[1],direction[0]])
             chosen=None

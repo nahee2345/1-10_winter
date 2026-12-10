@@ -24,7 +24,7 @@ jobs:
       - name: Install ROS Gazebo bridge and rendering
         run: |
           apt-get update
-          apt-get install -y ros-jazzy-ros-gz ros-jazzy-ros-gz-image ros-jazzy-cv-bridge ros-jazzy-tf2-ros python3-opencv python3-numpy python3-scipy xvfb xauth libgl1-mesa-dri procps
+          apt-get install -y ros-jazzy-ros-gz ros-jazzy-ros-gz-image ros-jazzy-cv-bridge ros-jazzy-tf2-ros python3-opencv python3-numpy python3-scipy xvfb xauth libgl1-mesa-dri procps g++ pkg-config
       - name: Run live transport with default expiry
         env:
           CAMERA_BRIDGE_MODE: ${{ matrix.bridge }}
@@ -37,6 +37,11 @@ jobs:
           ros2 pkg prefix ros_gz_bridge
           python3 -c 'import rclpy,cv2,cv_bridge,scipy; print(cv2.__version__,scipy.__version__)'
           timeout 120s bash camera/tests/run_ros_live.sh
+      - name: Measure isolated native Gazebo image delivery
+        if: always()
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          timeout 90s bash camera/tests/run_native_image_rate.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
