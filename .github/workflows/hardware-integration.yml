@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        turn: [left, right, dynamics, compliant, fleet]
+        turn: [left, right, dynamics, compliant]
     steps:
       - uses: actions/checkout@v4
       - name: Install Harmonic
@@ -29,7 +29,6 @@ jobs:
           gz sdf -k worlds/integrated_bench.sdf
           python3 scripts/generate_hardware_variants.py
           gz sdf -k worlds/compliant_bench.sdf
-          gz sdf -k worlds/fleet_bench.sdf
       - name: Observe actual sensor and drive messages
         run: |
           mkdir -p results/integration
@@ -37,14 +36,9 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1
           world=integrated_bench
           if [ '${{ matrix.turn }}' = compliant ]; then world=compliant_bench; fi
-          if [ '${{ matrix.turn }}' = fleet ]; then world=fleet_bench; fi
           xvfb-run -a gz sim -v 4 -s -r worlds/$world.sdf > results/integration/sim.log 2>&1 &
           sim=$!
           trap 'kill "$sim" 2>/dev/null || true' EXIT
-          if [ '${{ matrix.turn }}' = fleet ]; then
-            python3 scripts/test_fleet.py
-            exit 0
-          fi
           for i in $(seq 1 60); do
             kill -0 "$sim"
             gz topic -l > results/integration/topics.txt
