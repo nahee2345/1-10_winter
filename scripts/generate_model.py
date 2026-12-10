@@ -194,7 +194,8 @@ for axle,x in [('rear',0),('front',L)]:
         # Visual wheel cavity only: rolling collision retained pending annular physics validation.
         v=add(w,'visual',name='annular_tread');g=add(add(v,'geometry'),'mesh')
         add(g,'uri','model://tt02_bumperless/meshes/tire.obj')
-        mat=add(v,'material');add(mat,'ambient','0.07 0.07 0.07 1');add(mat,'diffuse','0.07 0.07 0.07 1')
+        mat=add(v,'material');add(mat,'ambient','0.07 0.07 0.07 1');add(mat,'diffuse','0.07 0.07 0.07 1');add(mat,'specular','0.02 0.02 0.02 1');add(mat,'emissive','0 0 0 1')
+        metal=add(add(mat,'pbr'),'metal');add(metal,'metalness',0);add(metal,'roughness',.95)
         shape(w,'wheel_center',(0,sign*.012,0),(.010,.003),'0.5 0.5 0.5 1','cylinder',True,(math.pi/2,0,0))
         shape(w,'rim',(0,sign*W/2,0),(0.022,0.002),'0.65 0.65 0.65 1','cylinder',False,(math.pi/2,0,0))
         joint(m,n+'_spin',parent,n+'_wheel','0 1 0')
