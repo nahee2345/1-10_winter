@@ -40,6 +40,7 @@ PAYLOAD=[
 import argparse,json
 parser=argparse.ArgumentParser()
 parser.add_argument('--mass',choices=['bare','3kg'],default='3kg')
+parser.add_argument('--collision',choices=['compound16','compound24','compound32','solid','quad','triangle'],default='compound24')
 args=parser.parse_args()
 def aggregate(l,parts):
     total=sum(p[1] for p in parts)
@@ -95,6 +96,37 @@ def ring_mesh():
     path.write_text('\n'.join(lines)+'\n')
     return path
 mesh=ring_mesh()
+# Explicitly triangulated alternative; preserve validated visual asset.
+tri=[]
+for line in mesh.read_text().splitlines():
+    if line.startswith('f '):
+        a,b,c,d=line.split()[1:]
+        tri.extend([f'f {a} {b} {c}',f'f {a} {c} {d}'])
+    else:tri.append(line)
+(mesh.parent/'tire_tri.obj').write_text('\n'.join(tri)+'\n')
+def tread_collision(w,mode):
+    # Native primitive boxes: no triangle mesh passed to ODE in compound mode.
+    # Each box is tangent to the inner circle, outer corners lie on outer circle.
+    # Conservative cavity, small intersegment overlap; actual rolling ripple needs test.
+    if mode.startswith('compound'):
+        count=int(mode.removeprefix('compound'))
+        half=math.pi/count
+        ri=.022
+        ro=D/2*math.cos(half)
+        tang=D*math.sin(half)
+        for j in range(count):
+            a=2*math.pi*j/count
+            r=(ri+ro)/2
+            shape(w,f'tire_segment_{j:02d}',(r*math.cos(a),0,r*math.sin(a)),(ro-ri,W,tang),'0.07 0.07 0.07 1','box','only',(0,-a,0))
+            c=w.findall('collision')[-1]
+            ode=add(add(add(c,'surface'),'friction'),'ode');add(ode,'mu',.8);add(ode,'mu2',.8)
+    elif mode=='solid':
+        shape(w,'tire',(0,0,0),(D/2,W),'0.07 0.07 0.07 1','cylinder','only',(math.pi/2,0,0))
+    else:
+        c=add(w,'collision',name='tire_collision')
+        g=add(add(c,'geometry'),'mesh');add(g,'uri','model://tt02_bumperless/meshes/'+('tire_tri.obj' if mode=='triangle' else 'tire.obj'))
+        ode=add(add(add(c,'surface'),'friction'),'ode');add(ode,'mu',.8);add(ode,'mu2',.8)
+
 def joint(m,n,parent,child,axis,limits=None):
     j=add(m,'joint',name=n,type='revolute');add(j,'parent',parent);add(j,'child',child)
     a=add(j,'axis');add(a,'xyz',axis)
@@ -158,9 +190,7 @@ for axle,x in [('rear',0),('front',L)]:
         for key,value in [('ixx',transverse),('iyy',axial),('izz',transverse)]: inertia.find(key).text=str(value)
         # Single nonconvex annular collision candidate. DART cavity retention
         # must be independently demonstrated; never infer it from the mesh alone.
-        collision=add(w,'collision',name='tire_collision')
-        geo=add(add(collision,'geometry'),'mesh');add(geo,'uri','model://tt02_bumperless/meshes/tire.obj')
-        ode=add(add(add(collision,'surface'),'friction'),'ode');add(ode,'mu',.8);add(ode,'mu2',.8)
+        tread_collision(w,args.collision)
         # Visual wheel cavity only: rolling collision retained pending annular physics validation.
         v=add(w,'visual',name='annular_tread');g=add(add(v,'geometry'),'mesh')
         add(g,'uri','model://tt02_bumperless/meshes/tire.obj')
@@ -202,6 +232,12 @@ import copy
 render=copy.deepcopy(world);rw=render.find('world');rw.set('name','render_bench')
 rw.remove(rw.find("model[@name='ground']"))
 rm=rw.find("model[@name='tt02_bumperless']");add(rm,'static','true')
+# Display-only copy. Do not change physics world or claim physical clearance.
+for l in rm.findall('link'):
+    for c in l.findall('collision')+l.findall('sensor'):l.remove(c)
+for p in rm.findall('plugin'):rm.remove(p)
+for j in rm.findall('joint'):rm.remove(j)
+
 target=(L/2,0,.055)
 views={'front':(.65,0,.13),'rear':(-.40,0,.13),'left':(.1285,.58,.13),'right':(.1285,-.58,.13),'top':(.1285,0,.72),'bottom':(.1285,0,-.58),'oblique':(.52,.43,.38)}
 for name,xyz in views.items():
@@ -224,13 +260,13 @@ for l in m.findall('link'):
     points.append((float(l.findtext('inertial/mass')),[a+b for a,b in zip(lp,ip)]))
 total=sum(p[0] for p in points)
 com=[sum(p[0]*p[1][j] for p in points)/total for j in range(3)]
-report={'mass_profile':args.mass,'mass_kg':total,'com_rear_axle_m':com,'com_ground_height_m':com[2]+D/2,'front_static_fraction':com[0]/L,'left_static_fraction':.5+com[1]/TRACK,'equivalent_limit_deg':28,'inner_candidate_deg':math.degrees(INNER_LIMIT),'outer_candidate_deg':math.degrees(OUTER_LIMIT),'rear_radius_m':R_MIN,'ackermann_samples':[{'command_deg':a,'left_right_deg':[math.degrees(v) for v in ackermann(math.radians(a))]} for a in range(-28,29)],'mass_parts':PARTS+(PAYLOAD if args.mass=='3kg' else []),'limitations':['All mass and mounting values provisional','Payload mass only; no placement clearance claim','Fixed-pose arm-support and upright load path candidate; no moving double wishbone or steering actuator; annular collision requires DART cavity and contact tests','Static reactions are analytical, not actual loads']}
+report={'mass_profile':args.mass,'collision_mode':args.collision,'mass_kg':total,'com_rear_axle_m':com,'com_ground_height_m':com[2]+D/2,'front_static_fraction':com[0]/L,'left_static_fraction':.5+com[1]/TRACK,'equivalent_limit_deg':28,'inner_candidate_deg':math.degrees(INNER_LIMIT),'outer_candidate_deg':math.degrees(OUTER_LIMIT),'rear_radius_m':R_MIN,'ackermann_samples':[{'command_deg':a,'left_right_deg':[math.degrees(v) for v in ackermann(math.radians(a))]} for a in range(-28,29)],'mass_parts':PARTS+(PAYLOAD if args.mass=='3kg' else []),'limitations':['All mass and mounting values provisional','Payload mass only; no placement clearance claim','Fixed-pose arm-support and upright load path candidate; no moving double wishbone or steering actuator; compound primitive or diagnostic mesh collision requires DART cavity and contact tests','Static reactions are analytical, not actual loads']}
 out=ROOT/'results';out.mkdir(exist_ok=True);
 manifest=[]
 for l in m.findall('link'):
     for c in l.findall('collision'):
         name=l.attrib['name']; collision=c.attrib['name']
-        manifest.append({'link':name,'collision':collision,'topic':f'/world/bench/model/tt02_bumperless/link/{name}/sensor/{collision}_contact/contact','wheel':name.endswith('_wheel') and collision=='tire_collision'})
+        manifest.append({'link':name,'collision':collision,'topic':f'/world/bench/model/tt02_bumperless/link/{name}/sensor/{collision}_contact/contact','wheel':name.endswith('_wheel') and (collision=='tire_collision' or collision.startswith('tire_segment_'))})
 (out/'contact_manifest.json').write_text(json.dumps(manifest,indent=2))
 (out/'model_parameters.json').write_text(json.dumps(report,indent=2))
 assert abs(total-(3.0 if args.mass=='3kg' else 1.14))<1e-9
