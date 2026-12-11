@@ -1,0 +1,58 @@
+name: Level 1 regulation oval track
+on:
+  push:
+    branches: [production/hardware-integration]
+    paths:
+      - 'scripts/generate_level1_oval.py'
+      - 'scripts/run_level1_oval.sh'
+      - 'scripts/capture_oval_camera.cc'
+      - '.github/workflows/level1-oval.yml'
+  workflow_dispatch:
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Gazebo Harmonic
+        run: |
+          for f in /etc/apt/sources.list.d/*; do
+            if [ -f "$f" ] && grep -q packages.microsoft.com "$f"; then sudo mv "$f" "$f.disabled"; fi
+          done
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y curl gnupg lsb-release
+          sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri libgz-sim8-dev libgz-plugin2-dev libgz-transport13-dev libgz-msgs10-dev g++ pkg-config
+      - name: Generate texture and fixed-arm torque vehicle
+        run: |
+          python3 scripts/generate_integrated_model.py
+          python3 scripts/generate_hardware_variants.py
+          python3 scripts/generate_wishbone.py
+          python3 scripts/generate_full_hardware.py
+          python3 scripts/generate_physics_drive.py
+          python3 scripts/generate_level1_oval.py --variant fixed
+          export GZ_SIM_RESOURCE_PATH="$PWD/models"
+          gz sdf -k worlds/level1_oval_3lane_fixed.sdf
+          mkdir -p /tmp/tt02_plugins
+          g++ -std=c++17 -O2 -shared -fPIC scripts/tt02_drive_system.cc -o /tmp/tt02_plugins/libtt02_drive.so $(pkg-config --cflags --libs gz-sim8 gz-plugin2 gz-transport13 gz-msgs10) -pthread
+          g++ -std=c++17 -O2 scripts/capture_oval_camera.cc -o /tmp/capture_oval $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+      - name: Observe actual track camera image and LiDAR
+        run: |
+          export GZ_SIM_RESOURCE_PATH="$PWD/models" GZ_SIM_SYSTEM_PLUGIN_PATH=/tmp/tt02_plugins LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a gz sim -s -r -v 4 worlds/level1_oval_3lane_fixed.sdf > results/track_level1/sim.log 2>&1 &
+          sim=$!
+          trap 'kill "$sim" 2>/dev/null || true' EXIT
+          /tmp/capture_oval
+          timeout 30s gz topic -e -n 1 -t /hardware/scan > results/track_level1/scan.txt
+          test -s results/track_level1/scan.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: level1-oval-${{ github.sha }}
+          path: |
+            results/track_level1/
+            models/level1_oval_3lane/
+            worlds/level1_oval_3lane_fixed.sdf
+          if-no-files-found: error
