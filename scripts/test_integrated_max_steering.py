@@ -1,6 +1,7 @@
 """Maximum steering on the 3 kg torque-driven wishbone vehicle."""
 import csv,json,math,os,statistics,subprocess,sys
 from pathlib import Path
+from turn_radius_diagnostics import evaluate
 p=Path('results/integration')
 L,T=.257,.162
 MAX=28.
@@ -55,6 +56,7 @@ def analyze(start,end,sign):
         peak_absolute_individual_deg=all_joint_peak,median_inner_deg=statistics.median(inner),median_outer_deg=statistics.median(outer),
         measured_model_origin_radius_m=rad,radius_std_m=std,theoretical_rear_axle_radius_m=R,
         radius_error_pct=100*(rad/R-1),path_m=path,min_z_m=min(a[2] for a in xyz))
+    report['turn_radius_diagnostics']=evaluate(read('physical_pose.csv'),read('physical_joints.csv'),tail[0][0],tail[-1][0])
     # Provisional dynamic tracking band, separate from fixed command definition.
     report['checks']={'sustained_equivalent':27<=report['median_equivalent_deg']<=28.5,
         'equivalent_peak':peak<=28.5,'individual_peak':all_joint_peak<=INNER+.5,
