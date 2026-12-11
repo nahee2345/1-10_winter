@@ -72,6 +72,8 @@ jobs:
           bridge=$!
           trap 'kill "$bridge" "$sim" $odom_pid 2>/dev/null || true' EXIT
           python3 scripts/test_ros_bridge.py
+          python3 scripts/camera_fps_metrics.py
+          python3 scripts/test_camera_fps.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

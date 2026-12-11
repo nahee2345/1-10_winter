@@ -1,0 +1,5 @@
+# Camera connection and rate verification
+
+The previous 443771b ROS physics bridge run 48755122456 received 640x360 RGB images (691200 bytes), but the old receiver deliberately slept and was not a rate measurement. Keep the 60 Hz SDF setting, resolution and existing bridge checks unchanged.
+
+The dedicated receiver measures stationary and commanded driving separately, for at least 10 seconds of sensor timestamp span, with bounded wall timeout. Record every image timestamp, monotonic receive timestamp, payload and format, duplicates, gaps and frame ID. Report simulation-time FPS and actual wall-clock subscriber FPS separately. A provisional 59 FPS minimum (60 nominal, 1 FPS measurement tolerance) is used; both must pass to claim nominal 60 FPS delivery. Exact observed values are always retained. The runner uses software rendering; a wall-rate failure does not prove a physical camera or Jetson limitation. No claim of physical connection or 60 FPS before the new runtime evidence is available.
