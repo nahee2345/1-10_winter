@@ -6,7 +6,15 @@ names=[f'{a}_{s}_spin' for a in ('front','rear') for s in ('left','right')]
 def publish(n,value):
     subprocess.run(['gz','topic','-t',f'/model/tt02_bumperless/joint/{n}/cmd_force','-m','gz.msgs.Double','-p',f'data: {value}'],check=True,timeout=5)
 def speeds():
-    raw=subprocess.check_output(['gz','topic','-e','-n','1','-t','/hardware/encoders'],text=True,timeout=10)
+    raw=None
+    for attempt in range(3):
+        try:
+            raw=subprocess.check_output(['gz','topic','-e','-n','1','-t','/hardware/encoders'],text=True,timeout=5)
+            break
+        except subprocess.TimeoutExpired:
+            print(f'Encoder reception timeout {attempt+1}/3',flush=True)
+            for n in names:publish(n,0.)
+    if raw is None:raise RuntimeError('No encoder sample after three attempts')
     out={}
     for n in names:
         match=re.search(r'name: "(?:[^"]*::)?'+n+r'"([\s\S]*?)(?=\n  name:|\Z)',raw)
@@ -14,6 +22,8 @@ def speeds():
         v=re.search(r'\bvelocity:\s*([-+\deE.]+)',match[1])
         if not v: raise RuntimeError('missing velocity '+n)
         out[n]=float(v[1])
+        if not math.isfinite(out[n]) or abs(out[n])>250:
+            raise RuntimeError(f'Nonphysical wheel velocity {n}: {out[n]} rad/s')
     return [out[n] for n in names]
 def run(duty=.35,duration=8):
     m=Motor();d=Drivetrain()

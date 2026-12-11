@@ -5,8 +5,12 @@ def cmd(v,w):
     subprocess.run(['gz','topic','-t','/hardware/cmd_vel','-m','gz.msgs.Twist','-p',f'linear: {{x: {v}}} angular: {{z: {w}}}'],check=True,timeout=5)
 start=time.monotonic()
 try:
-    while time.monotonic()-start<180:
-        cmd(.3,.3);time.sleep(float(os.environ.get('TT02_COMMAND_PERIOD','.5')))
+    sender=os.environ.get('TT02_CMD_SENDER')
+    if sender:
+        subprocess.run([sender,'.3','.3','180'],check=True,timeout=188)
+    else:
+        while time.monotonic()-start<180:
+            cmd(.3,.3);time.sleep(float(os.environ.get('TT02_COMMAND_PERIOD','.5')))
 finally:
     cmd(0,0)
 with (p/'physical_pose.csv').open() as f: rows=list(csv.DictReader(f))

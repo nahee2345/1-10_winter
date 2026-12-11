@@ -22,7 +22,7 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
   unsigned long serial=0, seen=0;
   std::chrono::steady_clock::duration last{};
   bool ready=false;
-  std::array<double,2> steerTarget{};
+  std::array<double,2> steerTarget{},steerIntegral{};
   double speedIntegral=0.;
  public:
   void Configure(const gz::sim::Entity &e,const std::shared_ptr<const sdf::Element>&,
@@ -97,7 +97,11 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
       const double maxStep=1.5*dt;
       steerTarget[i-4]+=std::clamp(target-steerTarget[i-4],-maxStep,maxStep);
       const double e=steerTarget[i-4]-pos->at(0);
-      j.SetVelocity(ecm,{std::isfinite(e)?std::clamp(12*e,-2.,2.):0.});
+      if(!std::isfinite(e)){steerIntegral[i-4]=0.;j.SetVelocity(ecm,{0.});continue;}
+      // Integrate bounded tracking error to compensate persistent load.
+      if(std::abs(target)<1e-5 || steerIntegral[i-4]*e<0)steerIntegral[i-4]=0.;
+      else steerIntegral[i-4]=std::clamp(steerIntegral[i-4]+e*dt,-.20,.20);
+      j.SetVelocity(ecm,{std::clamp(16*e+5*steerIntegral[i-4],-2.,2.)});
     }
   }
 };

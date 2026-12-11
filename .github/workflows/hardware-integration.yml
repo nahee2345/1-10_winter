@@ -80,6 +80,8 @@ jobs:
           if [[ '${{ matrix.turn }}' == physics* ]]; then
             world=physics_drive_bench
             export GZ_SIM_SYSTEM_PLUGIN_PATH=/tmp/tt02_plugins
+            g++ -std=c++17 -O2 scripts/publish_drive_command.cc -o /tmp/tt02_cmd_sender $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+            export TT02_CMD_SENDER=/tmp/tt02_cmd_sender
           fi
           xvfb-run -a gz sim -v 4 -s -r worlds/$world.sdf > results/integration/sim.log 2>&1 &
           sim=$!

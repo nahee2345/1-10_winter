@@ -1,4 +1,4 @@
-import csv,json,math,time,subprocess
+import csv,json,math,time,subprocess,os
 from pathlib import Path
 p=Path('results/integration')
 def read(name):
@@ -8,8 +8,12 @@ def command(v,w):
     subprocess.run(['gz','topic','-t','/hardware/cmd_vel','-m','gz.msgs.Twist','-p',f'linear: {{x: {v}}} angular: {{z: {w}}}'],check=True,timeout=5)
 def phase(name,v,w,seconds=6):
     start=stamp(read('physical_pose.csv')[-1]);end=time.monotonic()+seconds
-    while time.monotonic()<end:
-        command(v,w);time.sleep(.1)
+    sender=os.environ.get('TT02_CMD_SENDER')
+    if sender:
+        subprocess.run([sender,str(v),str(w),str(seconds)],check=True,timeout=seconds+8)
+    else:
+        while time.monotonic()<end:
+            command(v,w);time.sleep(.1)
     pose=[r for r in read('physical_pose.csv') if stamp(r)>start]
     j=[r for r in read('physical_joints.csv') if stamp(r)>start]
     assert len(pose)>20 and len(j)>20,(name,len(pose),len(j))
