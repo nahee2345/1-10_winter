@@ -17,9 +17,10 @@ from directional_tracker import overlay
 from moving_camera_control import CameraController,MAX_SPEED
 from accuracy_camera_control import AccuracyController,STRAIGHT_SPEED
 from stage66_camera_control import Stage66Controller
+from stage67_camera_control import Stage67Controller
 ROOT=Path(__file__).resolve().parents[1]
-def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False):
-    if sum((accuracy,stage66,baseline))>1:raise ValueError('conflicting profiles')
+def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage67=False):
+    if sum((accuracy,stage66,baseline,stage67))>1:raise ValueError('conflicting profiles')
     if accuracy and speed>STRAIGHT_SPEED+1e-9:raise ValueError('accuracy profile max 6 km/h')
     if not 0<speed<=MAX_SPEED:raise ValueError('invalid target speed')
     meta=json.loads((root/'mount.json').read_text())
@@ -35,7 +36,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False):
     comp=CudaComponents(proj.cp,batched=True,paired=True,joint=True,rank_only=True)
     worker=partial(analyse_scale,thinner=CudaThinner(proj.cp,paired=True,cropped=True),
                    detector=det,tracker=NativeTracker(compact=True),finisher=comp.finish)
-    proc=ScaleProcessor(True);controller=Stage66Controller(baseline=baseline) if stage66 or baseline else (AccuracyController() if accuracy else CameraController())
+    proc=ScaleProcessor(True);controller=Stage67Controller() if stage67 else (Stage66Controller(baseline=baseline) if stage66 or baseline else (AccuracyController() if accuracy else CameraController()))
     lib=C.CDLL(str(root/'live_bridge.so'))
     lib.bridge_open.argtypes=[C.c_char_p,C.c_char_p];lib.bridge_open.restype=C.c_void_p
     lib.bridge_read.argtypes=[C.c_void_p,C.c_void_p,C.POINTER(C.c_int64),C.c_int64]
@@ -49,8 +50,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False):
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
-            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad'])
-            while time.monotonic()-started<(450 if accuracy or stage66 or baseline else 120):
+            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps'])
+            while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 else 120):
                 if not lib.bridge_read(handle,rgb.ctypes.data,info,last):
                     if time.monotonic()-last_frame>.25:
                         lib.bridge_command(handle,0.,0.,0,0)
@@ -61,7 +62,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False):
                 if (stamp-start_stamp)/1e9>=seconds:end='TIME_LIMIT';break
                 if age>150_000_000:lib.bridge_command(handle,0.,0.,seq,age);continue
                 im=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
-                do_wide=accuracy or stage66 or speed>8./3.6+1e-9 or count%2==0
+                do_wide=accuracy or stage66 or stage67 or speed>8./3.6+1e-9 or count%2==0
                 t=time.perf_counter()
                 scales,_,_,_=proc.run_projected(proj.frame,im,lens,lens.rect_valid,near,wide if do_wide else None,False,det,'bright',worker)
                 paths=scales[0]['paths']['paths']
@@ -73,7 +74,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False):
                 if not lib.bridge_command(handle,v,w,seq,age):v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
                 if state in ('TRACKING','RECOVERING_WIDE'):good+=1;loss=0
                 else:loss+=1
-                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.])
+                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None)])
                 count+=1
                 if count%30==1:
                     mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
@@ -95,7 +96,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False):
     finally:
         for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
         lib.bridge_close(handle);proc.close()
-    result=dict(end=end,error=error,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')),corner_target_kmh=6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None)),scope='camera_only_experimental_moving_trial',full_lap_verified=False)
+    result=dict(end=end,error=error,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy'))),corner_target_kmh=7. if stage67 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_only_experimental_moving_trial',full_lap_verified=False)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
 if __name__=='__main__':
@@ -103,6 +104,7 @@ if __name__=='__main__':
     p.add_argument('--speed-kmh',type=float,default=1.08)
     p.add_argument('--accuracy',action='store_true')
     p.add_argument('--stage66',action='store_true');p.add_argument('--stage60-baseline',action='store_true')
+    p.add_argument('--stage67',action='store_true')
     a=p.parse_args()
-    if not 1<=a.seconds<=(150 if a.accuracy or a.stage66 or a.stage60_baseline else 90):raise ValueError('invalid test duration')
-    run(a.root.resolve(),a.seconds,a.speed_kmh/3.6,a.accuracy,a.stage66,a.stage60_baseline)
+    if not 1<=a.seconds<=(150 if a.accuracy or a.stage66 or a.stage60_baseline or a.stage67 else 90):raise ValueError('invalid test duration')
+    run(a.root.resolve(),a.seconds,a.speed_kmh/3.6,a.accuracy,a.stage66,a.stage60_baseline,a.stage67)
