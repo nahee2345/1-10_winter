@@ -72,7 +72,12 @@ class CameraFixture(Node):
         if self.cuda_rolling and self.detector is None:raise ValueError('cuda_rolling requires cuda_segmentation')
         if self.cuda_fused and self.detector is None:raise ValueError('cuda_fused requires cuda_segmentation')
         if self.cuda_overlap and not (self.cuda_fused and self.parallel_scales):raise ValueError('overlap requires fused CUDA and parallel scales')
+        self.cuda_tracker=self.declare_parameter('cuda_tracker',False).value
         self.native_tracker=self.declare_parameter('native_tracker',False).value
+        if self.cuda_tracker:
+            if self.cuda is None or self.native_tracker:raise ValueError('CUDA tracker requires CUDA and excludes native tracker')
+            from cuda_tracker import CudaTracker
+            self.scale_worker=partial(self.scale_worker,tracker=CudaTracker(self.cuda.cp))
         if self.native_tracker:
             from native_tracker import NativeTracker
             self.scale_worker=partial(self.scale_worker,tracker=NativeTracker())
@@ -258,6 +263,7 @@ class CameraFixture(Node):
             self.timing['cuda_fused']=self.cuda_fused
             self.timing['cuda_rolling']=self.cuda_rolling
             self.timing['native_tracker']=self.native_tracker
+            self.timing['cuda_tracker']=self.cuda_tracker
             self.timing['compute_backend']=self.compute_backend
             self.timing['scale_wall_ms']=(time.perf_counter()-t0)*1000
             self.timing['parallel_scales']=self.parallel_scales
