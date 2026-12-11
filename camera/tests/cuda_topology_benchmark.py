@@ -30,7 +30,8 @@ def stats(values):
     a=np.asarray(values,float)
     return dict(samples=len(a),mean_ms=float(a.mean()),p50_ms=float(np.median(a)),
                 p95_ms=float(np.percentile(a,95)),p99_ms=float(np.percentile(a,99)))
-def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=False,paired_thinning=False,cropped_thinning=False,overlap=False,components_gpu=False,tracking_gpu=False,batch_components=False):
+def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=False,paired_thinning=False,cropped_thinning=False,overlap=False,components_gpu=False,tracking_gpu=False,batch_components=False,compact_tracker=False):
+    if compact_tracker:batch_components=True
     if batch_components and tracking_gpu:raise ValueError('batch comparison requires native tracker')
     if batch_components:components_gpu=True
     if tracking_gpu:components_gpu=True
@@ -112,6 +113,14 @@ def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=F
         workers={'separate_components':workers['gpu_components'],
                  'batched_components':partial(workers['gpu_components'],finisher=batch_backend.finish)}
     else:batch_cases=rank_cases=0
+    if compact_tracker:
+        from test_compact_tracker import compare_compact
+        compact=NativeTracker(compact=True)
+        compact_cases=compare_compact(native,compact)
+        print('compact tracker exact cases:',compact_cases,flush=True)
+        workers={'native_tracker':workers['batched_components'],
+                 'compact_tracker':partial(workers['batched_components'],tracker=compact)}
+    else:compact_cases=0
     processors={'near_only':ScaleProcessor(False),'both_parallel':ScaleProcessor(True)}
     rows=[]
     try:
@@ -151,7 +160,7 @@ def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=F
                 out.write_text(json.dumps(rows,indent=2,allow_nan=False))
         summary=dict(sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
                      device=str(cuda.cp.cuda.runtime.getDeviceProperties(cuda.cp.cuda.Device().id)['name']),
-                     exact_skeleton_cases=stress_count,exact_detector_cases=detector_cases,exact_window_cases=window_cases,exact_paired_thinning_cases=pair_cases,exact_cropped_thinning_cases=crop_cases,exact_component_cases=component_cases,exact_gpu_tracker_cases=tracker_cases,exact_batch_component_cases=batch_cases,exact_batch_rank_cases=rank_cases,paired_cases=len(rows),exact_output_parity=True,results={})
+                     exact_skeleton_cases=stress_count,exact_detector_cases=detector_cases,exact_window_cases=window_cases,exact_paired_thinning_cases=pair_cases,exact_cropped_thinning_cases=crop_cases,exact_component_cases=component_cases,exact_gpu_tracker_cases=tracker_cases,exact_batch_component_cases=batch_cases,exact_batch_rank_cases=rank_cases,exact_compact_tracker_cases=compact_cases,paired_cases=len(rows),exact_output_parity=True,results={})
         for mode in ('IDEAL','CALIBRATED'):
             summary['results'][mode]={}
             for backend in workers:
@@ -164,12 +173,12 @@ def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=F
                 summary['results'][mode][backend]=d
         if components_gpu:summary['thickness_checks']={'calls':component_backend.thickness_calls,'boundary_cpu_checks':component_backend.boundary_cpu_checks}
         if batch_components:summary['batch_thickness_checks']={'calls':batch_backend.thickness_calls,'boundary_cpu_checks':batch_backend.boundary_cpu_checks}
-        out.with_name('cuda_batch_components_summary.json' if batch_components else 'cuda_tracker_summary.json' if tracking_gpu else 'cuda_components_summary.json' if components_gpu else 'cuda_overlap_summary.json' if overlap else 'cuda_cropped_thinning_summary.json' if cropped_thinning else 'cuda_paired_thinning_summary.json' if paired_thinning else 'cuda_rolling_summary.json' if rolling else ('cuda_fused_summary.json' if fused else ('native_tracker_summary.json' if tracking else ('cuda_segmentation_summary.json' if segmentation else 'cuda_topology_summary.json')))).write_text(json.dumps(summary,indent=2))
+        out.with_name('compact_tracker_summary.json' if compact_tracker else 'cuda_batch_components_summary.json' if batch_components else 'cuda_tracker_summary.json' if tracking_gpu else 'cuda_components_summary.json' if components_gpu else 'cuda_overlap_summary.json' if overlap else 'cuda_cropped_thinning_summary.json' if cropped_thinning else 'cuda_paired_thinning_summary.json' if paired_thinning else 'cuda_rolling_summary.json' if rolling else ('cuda_fused_summary.json' if fused else ('native_tracker_summary.json' if tracking else ('cuda_segmentation_summary.json' if segmentation else 'cuda_topology_summary.json')))).write_text(json.dumps(summary,indent=2))
         print(json.dumps(summary,indent=2))
     finally:
         for p in processors.values():p.close()
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('frames',type=Path);p.add_argument('output',type=Path)
-    p.add_argument('--repeats',type=int,default=2);p.add_argument('--segmentation',action='store_true');p.add_argument('--tracking',action='store_true');p.add_argument('--fused',action='store_true');p.add_argument('--rolling',action='store_true');p.add_argument('--paired-thinning',action='store_true');p.add_argument('--cropped-thinning',action='store_true');p.add_argument('--overlap',action='store_true');p.add_argument('--gpu-components',action='store_true');p.add_argument('--gpu-tracker',action='store_true');p.add_argument('--batch-components',action='store_true');a=p.parse_args()
+    p.add_argument('--repeats',type=int,default=2);p.add_argument('--segmentation',action='store_true');p.add_argument('--tracking',action='store_true');p.add_argument('--fused',action='store_true');p.add_argument('--rolling',action='store_true');p.add_argument('--paired-thinning',action='store_true');p.add_argument('--cropped-thinning',action='store_true');p.add_argument('--overlap',action='store_true');p.add_argument('--gpu-components',action='store_true');p.add_argument('--gpu-tracker',action='store_true');p.add_argument('--batch-components',action='store_true');p.add_argument('--compact-tracker',action='store_true');a=p.parse_args()
     if a.repeats<1:raise ValueError('positive repeats required')
-    a.output.parent.mkdir(parents=True,exist_ok=True);run(a.frames,a.output,a.repeats,a.segmentation,a.tracking,a.fused,a.rolling,a.paired_thinning,a.cropped_thinning,a.overlap,a.gpu_components,a.gpu_tracker,a.batch_components)
+    a.output.parent.mkdir(parents=True,exist_ok=True);run(a.frames,a.output,a.repeats,a.segmentation,a.tracking,a.fused,a.rolling,a.paired_thinning,a.cropped_thinning,a.overlap,a.gpu_components,a.gpu_tracker,a.batch_components,a.compact_tracker)

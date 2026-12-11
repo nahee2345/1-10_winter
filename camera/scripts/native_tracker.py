@@ -7,7 +7,11 @@ import numpy as np
 from directional_tracker import trace
 
 class NativeTracker:
-    def __init__(self):
+    def __init__(self,compact=False):
+        self.compact=None
+        if compact:
+            from compact_tracker import CompactNativeTracker
+            self.compact=CompactNativeTracker();return
         self.temp=tempfile.TemporaryDirectory(prefix='camera-tracker-')
         src=Path(__file__).with_name('native_tracker.cc')
         lib=Path(self.temp.name)/'tracker.so'
@@ -29,4 +33,5 @@ class NativeTracker:
         if not 1<=count<=251 or not np.isfinite(out[:count]).all():raise RuntimeError('native tracker failed')
         return out[:count]
     def __call__(self,mask,valid,resolution,seed_band=.18,expected_width=.03):
+        if self.compact is not None:return self.compact(mask,valid,resolution,seed_band,expected_width)
         return trace(mask,valid,resolution,seed_band,expected_width,walker=self.points)

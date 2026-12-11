@@ -73,14 +73,15 @@ class CameraFixture(Node):
         if self.cuda_fused and self.detector is None:raise ValueError('cuda_fused requires cuda_segmentation')
         if self.cuda_overlap and not (self.cuda_fused and self.parallel_scales):raise ValueError('overlap requires fused CUDA and parallel scales')
         self.cuda_tracker=self.declare_parameter('cuda_tracker',False).value
-        self.native_tracker=self.declare_parameter('native_tracker',False).value
+        self.native_tracker=self.declare_parameter('native_tracker',False).value;self.native_tracker_compact=self.declare_parameter('native_tracker_compact',False).value
+        if self.native_tracker_compact and not self.native_tracker:raise ValueError('compact tracker requires native_tracker')
         if self.cuda_tracker:
             if self.cuda is None or self.native_tracker:raise ValueError('CUDA tracker requires CUDA and excludes native tracker')
             from cuda_tracker import CudaTracker
             self.scale_worker=partial(self.scale_worker,tracker=CudaTracker(self.cuda.cp))
         if self.native_tracker:
             from native_tracker import NativeTracker
-            self.scale_worker=partial(self.scale_worker,tracker=NativeTracker())
+            self.scale_worker=partial(self.scale_worker,tracker=NativeTracker(compact=self.native_tracker_compact))
         self.cuda_components=self.declare_parameter('cuda_components',False).value
         self.cuda_component_batch=self.declare_parameter('cuda_component_batch',False).value
         if self.cuda_component_batch and not self.cuda_components:raise ValueError('batch requires cuda_components')
@@ -264,7 +265,7 @@ class CameraFixture(Node):
             self.timing['cuda_segmentation']=self.cuda_segmentation
             self.timing['cuda_fused']=self.cuda_fused
             self.timing['cuda_rolling']=self.cuda_rolling
-            self.timing['native_tracker']=self.native_tracker
+            self.timing['native_tracker']=self.native_tracker;self.timing['native_tracker_compact']=self.native_tracker_compact
             self.timing['cuda_tracker']=self.cuda_tracker
             self.timing['compute_backend']=self.compute_backend
             self.timing['scale_wall_ms']=(time.perf_counter()-t0)*1000
