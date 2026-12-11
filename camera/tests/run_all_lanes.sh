@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 speed="${1:-3}"
-case "$speed" in 3|6|8|10) ;; *) echo 'speed must be 3, 6, 8 or 10 km/h' >&2;exit 2;; esac
+case "$speed" in 3|6|8|10|11) ;; *) echo 'speed must be 3, 6, 8, 10 or 11 km/h' >&2;exit 2;; esac
 export TT02_TEST_SPEED_KMH="$speed"
 straight="${2:-4}"
 case "$straight" in 4|15) ;; *) echo "straight must be 4 or 15 m" >&2;exit 2;; esac
@@ -15,7 +15,7 @@ profile="${3:-legacy}"
 args=()
 export TT02_TEST_INNER_RADIUS_M=.55
 case "$profile" in
-  legacy) ;;
+  legacy) [[ "$speed" != 11 ]] || { echo '11 km/h requires stage69' >&2;exit 2; };;
   accuracy)
     [[ "$speed" == 6 && "$straight" == 15 ]] || { echo 'accuracy requires 6 km/h and 15 m' >&2;exit 2; }
     seconds=150;args+=(--accuracy);;
@@ -34,7 +34,11 @@ case "$profile" in
     [[ "$speed" == 10 && "$straight" == 15 ]] || { echo 'stage68 requires 10 km/h and 15 m' >&2;exit 2; }
     export TT02_TEST_INNER_RADIUS_M=.50
     seconds=120;args+=(--stage68);;
-  *) echo 'profile must be legacy, accuracy, stage60, stage66, stage67 or stage68' >&2;exit 2;;
+  stage69)
+    [[ "$speed" == 11 && "$straight" == 15 ]] || { echo 'stage69 requires 11 km/h and 15 m' >&2;exit 2; }
+    export TT02_TEST_INNER_RADIUS_M=.50
+    seconds=120;args+=(--stage69);;
+  *) echo 'profile must be legacy, accuracy, stage60, stage66, stage67, stage68 or stage69' >&2;exit 2;;
 esac
 mkdir -p "$PWD/gpu_results"
 base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_${straight}m_${profile}_XXXXXXXX")"
@@ -54,7 +58,9 @@ cleanup(){
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-for lane in 1 2 3; do
+lanes="${4:-all}"
+case "$lanes" in all) selected=(1 2 3);; 1|2|3) selected=("$lanes");; *) echo 'lane selection must be all, 1, 2 or 3' >&2;exit 2;; esac
+for lane in "${selected[@]}"; do
     out="$base/lane_$lane";mkdir -p "$out"
     export TT02_PARTITION="tt02-$(basename "$base")-lane-$lane"
     export GZ_PARTITION="$TT02_PARTITION"
@@ -85,17 +91,18 @@ for lane in 1 2 3; do
     fi
     cleanup
 done
-python - "$base" "$speed" "$straight" "$profile" <<'PY'
+python - "$base" "$speed" "$straight" "$profile" "$lanes" <<'PY'
 import json,sys
 from pathlib import Path
 base=Path(sys.argv[1]);results=[]
-for i in (1,2,3):
+selected=(1,2,3) if sys.argv[5]=='all' else (int(sys.argv[5]),)
+for i in selected:
     root=base/f'lane_{i}';p=root/'lap_evaluation.json'
     r=json.loads(p.read_text()) if p.is_file() else dict(lane=i,status='BLOCKED',reason='missing completed evaluation')
     if (root/'controller_exit.txt').is_file() and (root/'controller_exit.txt').read_text().strip()!='0':
         r['status']='FAIL';r['reason']=r.get('error') or 'controller exited with error'
     results.append(r)
-summary=dict(profile=sys.argv[4],straight_length_m=float(sys.argv[3]),target_speed_kmh=float(sys.argv[2]),results=results,all_lanes_pass=all(r['status']=='PASS' for r in results),all_speed_pass=all(r.get('speed_status')=='PASS' for r in results) if float(sys.argv[2])>8 else None)
+summary=dict(profile=sys.argv[4],straight_length_m=float(sys.argv[3]),target_speed_kmh=float(sys.argv[2]),results=results,tested_lanes=list(selected),tested_lanes_pass=all(r['status']=='PASS' for r in results),all_lanes_pass=all(r['status']=='PASS' for r in results) if len(selected)==3 else None,all_speed_pass=all(r.get('speed_status')=='PASS' for r in results) if len(selected)==3 and float(sys.argv[2])>8 else None)
 (base/'summary.json').write_text(json.dumps(summary,indent=2))
 print(json.dumps(summary,indent=2));print('Evidence:',base)
 PY

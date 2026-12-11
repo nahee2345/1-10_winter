@@ -6,6 +6,8 @@ from moving_camera_control import candidates, curve_limits, matched_wide, CAMERA
 from stage67_camera_control import MAX_SPEED, ACCEL, plan
 
 STRAIGHT_FALLBACK=8./3.6
+FAST_SPEED=11./3.6
+FAST_PREVIEW=(FAST_SPEED**2-1.)/(2*1.5)+.25
 
 def straight_fit(a, wide):
     if wide is None or curve_limits(a) or any(d<=1.25 for d,_ in curve_limits(wide)):
@@ -29,18 +31,20 @@ def straight_fit(a, wide):
     return float(offset),heading
 
 class Stage68Controller:
-    def __init__(self):
+    def __init__(self,fast=False):
+        self.fast=fast;self.max_speed=FAST_SPEED if fast else MAX_SPEED
+        self.fast_stable_time=0.
         self.anchor=None;self.recovery=0;self.speed=0.;self.stamp=None
         self.clear_frames=0;self.straight_frames=0;self.stable_time=0.
         self.mode='STOP';self.offset=None;self.heading=None
         self.preview_m=0.;self.speed_limit_mps=0.;self.lookahead_m=.55
     def update(self,paths,speed,wide_paths,stamp_ns):
-        if not math.isfinite(speed) or not 0<speed<=MAX_SPEED+1e-9:raise ValueError('stage68 max 10km/h')
+        if not math.isfinite(speed) or not 0<speed<=self.max_speed+1e-9:raise ValueError('invalid straight speed for profile')
         dt=.03 if self.stamp is None else max(0.,min(.15,(stamp_ns-self.stamp)/1e9))
         self.stamp=stamp_ns;self.offset=None;self.heading=None;self.lookahead_m=.55
         v,w,state=stage60_command(paths,min(speed,BASE_SPEED))
         if state!='TRACKING':
-            self.speed=0.;self.clear_frames=0;self.straight_frames=0;self.stable_time=0.
+            self.speed=0.;self.clear_frames=0;self.straight_frames=0;self.stable_time=0.;self.fast_stable_time=0.
             self.mode='STOP';self.preview_m=0.;self.speed_limit_mps=0.
             return 0.,0.,state
         k=w/v
@@ -51,10 +55,10 @@ class Stage68Controller:
         # No filter, hysteresis or changed steering in bends. Exit straight immediately.
         if self.straight_frames>=3:
             self.offset,self.heading=fit
-            self.lookahead_m=float(np.interp(self.speed,[0.,8./3.6,MAX_SPEED],[.85,1.,1.15]))
+            self.lookahead_m=float(np.interp(self.speed,[0.,8./3.6,MAX_SPEED,FAST_SPEED],[.85,1.,1.15,1.30]))
             # Multi-point line fit; equivalent small-error pure pursuit with longer preview.
             k=float(np.clip(2*self.offset/self.lookahead_m**2+2*math.sin(self.heading)/self.lookahead_m,-MAX_K,MAX_K))
-        cap,known,self.mode,self.preview_m=plan(a,wide_paths,k)
+        cap,known,self.mode,self.preview_m=plan(a,wide_paths,k,max_speed=self.max_speed)
         self.clear_frames=self.clear_frames+1 if known else 0
         if self.clear_frames<3:cap=min(cap,BASE_SPEED)
         if self.straight_frames>=3:
@@ -66,6 +70,11 @@ class Stage68Controller:
         else:
             self.stable_time=0.
             cap=min(cap,STRAIGHT_FALLBACK)
+        if self.fast:
+            fast_ok=(self.straight_frames>=3 and known and self.preview_m>=FAST_PREVIEW
+                     and abs(self.offset)<=.020 and abs(self.heading)<=math.radians(2.5))
+            self.fast_stable_time=self.fast_stable_time+dt if fast_ok else 0.
+            if self.fast_stable_time<.7:cap=min(cap,MAX_SPEED)
         self.speed_limit_mps=min(speed,cap)
         self.speed=min(self.speed_limit_mps,self.speed+ACCEL*dt)
         return self.speed,self.speed*k,state

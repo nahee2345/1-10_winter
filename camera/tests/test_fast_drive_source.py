@@ -9,7 +9,8 @@ def run():
     assert modify(source,6)=='before\n'+NEW+'\nafter'
     assert modify(source,8)=='before\nstd::clamp(msg.linear().x(),-8./3.6,8./3.6)\nafter'
     assert modify(source,10)=='before\nstd::clamp(msg.linear().x(),-10./3.6,10./3.6)\nafter'
-    for speed in (3,7,9,11):
+    assert modify(source,11)=='before\nstd::clamp(msg.linear().x(),-11./3.6,11./3.6)\nafter'
+    for speed in (3,7,9,12):
         try:clamp_for(speed)
         except ValueError:pass
         else:raise AssertionError('unsupported speed accepted')
