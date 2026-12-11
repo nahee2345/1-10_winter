@@ -13,7 +13,7 @@ from local_lane_graph import LocalGraph,observations,combine
 from maneuver_support import describe
 from lane_identity import classify
 
-def run(directory,straight):
+def run(directory,straight,polarity='bright'):
     root=Path(directory);files=sorted(root.glob("frame_*.ppm"))
     if len(files)!=3:raise RuntimeError("three actual frames required")
     stamps=[int(s.split()[1]) for s in (root/"frames.tsv").read_text().splitlines()]
@@ -35,7 +35,7 @@ def run(directory,straight):
             for scale,b in bevs.items():
                 t0=time.perf_counter();a,m=b.project(rect,valid);res=b.resolution
                 t1=time.perf_counter()
-                d=detect(a,m,res,"bright");t2=time.perf_counter()
+                d=detect(a,m,res,polarity);t2=time.perf_counter()
                 white=analyse_paths(trace(d["center"],m,res)["paths"],d["center"],m,res)
                 yellow=analyse_paths(trace(d["yellow"],m,res,expected_width=.05)["paths"],d["yellow"],m,res)
                 t3=time.perf_counter()
@@ -45,7 +45,7 @@ def run(directory,straight):
                 t5=time.perf_counter()
                 o=observations(white,scale,"WHITE")+observations(yellow,scale,"YELLOW");obs.append(o)
                 paths=[x["geometry"] for x in white if x["geometry"]]
-                scales.append(dict(scale=scale,stage_ms=dict(bev=(t1-t0)*1000,segmentation=(t2-t1)*1000,tracking_and_spline=(t3-t2)*1000,topology=(t4-t3)*1000,recovery=(t5-t4)*1000),white_candidates=len(paths),yellow_candidates=sum(x["geometry"] is not None for x in yellow),valid_fraction=float(np.mean(m==255)),paths=paths))
+                scales.append(dict(scale=scale,stage_ms=dict(bev=(t1-t0)*1000,segmentation=(t2-t1)*1000,tracking_and_spline=(t3-t2)*1000,topology=(t4-t3)*1000,recovery=(t5-t4)*1000),white_candidates=len(paths),yellow_candidates=sum(x["geometry"] is not None for x in yellow),valid_fraction=float(np.mean(m==255)),paths=paths,yellow_paths=[x["geometry"] for x in yellow if x["geometry"]],topology=top))
                 images.append((scale,a,m,d,paths))
             graph_start=time.perf_counter()
             merged,_=combine(*obs);g=graph.update(stamp,merged,(0,0,0),"fixture_static")
@@ -61,15 +61,18 @@ def run(directory,straight):
                     entry["median_nearest_marking_error_m"]=float(np.median(errors)) if errors else None
                     entry["center_candidate_found"]=center
                     if (not center or not errors or max(errors)>.05 or len(p)!=3):failure=True
-            reports.append(dict(mode=mode,stamp_ns=stamp,frame=f.name,processing_ms=elapsed,lens_ms=lens_ms,graph_ms=(time.perf_counter()-graph_start)*1000,scales=scales,graph_nodes=len(g["nodes"]),lane_identity=identity,maneuver_state=diag["state"]))
+            reports.append(dict(mode=mode,polarity=polarity,stamp_ns=stamp,frame=f.name,processing_ms=elapsed,lens_ms=lens_ms,graph_ms=(time.perf_counter()-graph_start)*1000,scales=scales,graph_nodes=len(g["nodes"]),lane_identity=identity,maneuver_state=diag["state"]))
             for scale,a,m,d,paths in images:
                 prefix=f"{f.stem}_{mode}_{scale}"
                 cv2.imwrite(str(root/(prefix+"_bev.png")),a)
                 cv2.imwrite(str(root/(prefix+"_valid.png")),m)
                 cv2.imwrite(str(root/(prefix+"_mask.png")),d["center"])
+                cv2.imwrite(str(root/(prefix+"_yellow_mask.png")),d["yellow"])
+                cv2.imwrite(str(root/(prefix+"_center_raw.png")),d["center_raw"])
+                cv2.imwrite(str(root/(prefix+"_yellow_raw.png")),d["yellow_raw"])
                 cv2.imwrite(str(root/(prefix+"_overlay.png")),overlay(a,paths,bevs[scale].resolution))
             (root/"perception.json").write_text(json.dumps(reports,indent=2,allow_nan=False))
     print(json.dumps([{**{k:v for k,v in a.items() if k!="scales"},"scales":[{k:v for k,v in b.items() if k!="paths"} for b in a["scales"]]} for a in reports],indent=2))
     if failure:raise RuntimeError("straight near/wide center, candidate count or 50 mm diagnostic bound failed")
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("directory");p.add_argument("--straight",action="store_true");a=p.parse_args();run(a.directory,a.straight)
+    p=argparse.ArgumentParser();p.add_argument("directory");p.add_argument("--straight",action="store_true");p.add_argument("--polarity",choices=["bright","dark"],default="bright");a=p.parse_args();run(a.directory,a.straight,a.polarity)

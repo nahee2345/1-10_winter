@@ -1,16 +1,10 @@
-"""Provisional camera-side asynchronous sensor contract. No drive authority."""
+"""Camera-only observation export. No drive authority."""
 import math
 from consumer_guard import ConsumerGuard
 AGE=150_000_000
-SKEW=50_000_000
-FUTURE=5_000_000
 
 def number(x):
     return type(x) in (int,float) and math.isfinite(x)
-def stamp_ok(p,now):
-    if not isinstance(p,dict):return False
-    s=p.get('stamp_ns');u=p.get('valid_until_ns')
-    return type(s) is int and type(u) is int and 0<s<u<=s+AGE and now>0 and s<=now+FUTURE and now<u
 def unavailable(state):
     return dict(schema_version=1,state=state,stamp_ns=None,valid_until_ns=None,frame='odom',
                 diagnostic_only=True,free_space='UNKNOWN',maneuver_permission='NOT_EVALUATED',
@@ -49,42 +43,3 @@ def export_camera(guard,now,wall):
     out['topology_state']=graph.get('topology_state','UNKNOWN')
     # Junction positions are camera-ground-local, NOT odom: withhold until explicitly transformed.
     return out
-
-class LidarInbox:
-    """Provisional tracked_objects/status envelope, latest per stream, local expiry."""
-    def __init__(self):
-        self.parts={};self.high={};self.arrival={};self.last_clock=None
-    def reset(self):
-        self.parts.clear();self.high.clear();self.arrival.clear()
-    def clock(self,now):
-        if self.last_clock is not None and now<self.last_clock:self.reset()
-        self.last_clock=now
-    def ingest(self,kind,p,now,wall):
-        self.clock(now)
-        expected={'tracks':'TRACKS_AVAILABLE','status':'TRACKS_AVAILABLE'}[kind]
-        s=p.get('stamp_ns') if isinstance(p,dict) else None
-        if type(s) is int and s<self.high.get(kind,-1):return
-        if not stamp_ok(p,now) or p.get('state')!=expected or p.get('frame')!='odom':
-            self.parts.pop(kind,None);self.arrival.pop(kind,None)
-            if type(s) is int and s<=now+FUTURE:self.high[kind]=max(s,self.high.get(kind,-1))
-            return
-        if s<=self.high.get(kind,-1):return
-        self.high[kind]=s;self.parts[kind]=p;self.arrival[kind]=wall
-    def pair(self,camera,now,wall):
-        self.clock(now)
-        def answer(state,**extra):
-            return dict(schema_version=1,state=state,diagnostic_only=True,free_space='UNKNOWN',
-                        maneuver_permission='NOT_EVALUATED',**extra)
-        if camera.get('state')!='OBSERVATIONS_ONLY' or camera.get('frame')!='odom' or not stamp_ok(camera,now):
-            return answer('CAMERA_UNAVAILABLE')
-        if len(self.parts)!=2 or any(wall-self.arrival[k]>=AGE or not stamp_ok(p,now) for k,p in self.parts.items()):
-            return answer('LIDAR_UNAVAILABLE')
-        t=self.parts['tracks'];s=self.parts['status']
-        if t['stamp_ns']!=s['stamp_ns'] or t['valid_until_ns']!=s['valid_until_ns']:
-            return answer('LIDAR_STAMP_MISMATCH')
-        if not isinstance(t.get('objects'),list):return answer('LIDAR_MALFORMED')
-        skew=abs(camera['stamp_ns']-t['stamp_ns'])
-        if skew>SKEW:return answer('SENSOR_SKEW_EXCEEDED',skew_ns=skew)
-        return answer('TIME_FRAME_COMPATIBLE',camera_stamp_ns=camera['stamp_ns'],lidar_stamp_ns=t['stamp_ns'],
-                      skew_ns=skew,valid_until_ns=min(camera['valid_until_ns'],t['valid_until_ns']),
-                      object_count=len(t['objects']),frame='odom',object_projection='NOT_EVALUATED')
