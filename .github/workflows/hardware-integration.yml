@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        turn: [left, right, dynamics, compliant, endurance, torque, wishbone]
+        turn: [left, right, dynamics, compliant, endurance, torque, wishbone, full]
     steps:
       - uses: actions/checkout@v4
       - name: Install Harmonic
@@ -37,6 +37,8 @@ jobs:
           gz sdf -k worlds/torque_bench.sdf
           python3 scripts/generate_wishbone.py
           gz sdf -k worlds/wishbone_bench.sdf
+          python3 scripts/generate_full_hardware.py
+          gz sdf -k worlds/full_hardware_bench.sdf
           python3 -m py_compile scripts/torque_drive.py
       - name: Observe actual sensor and drive messages
         run: |
@@ -47,13 +49,17 @@ jobs:
           if [ '${{ matrix.turn }}' = compliant ]; then world=compliant_bench; fi
           if [ '${{ matrix.turn }}' = torque ]; then world=torque_bench; fi
           if [ '${{ matrix.turn }}' = wishbone ]; then world=wishbone_bench; fi
+          if [ '${{ matrix.turn }}' = full ]; then world=full_hardware_bench; fi
           xvfb-run -a gz sim -v 4 -s -r worlds/$world.sdf > results/integration/sim.log 2>&1 &
           sim=$!
           trap 'kill "$sim" 2>/dev/null || true' EXIT
-          if [ '${{ matrix.turn }}' = torque ]; then
+          if [ '${{ matrix.turn }}' = torque ] || [ '${{ matrix.turn }}' = full ]; then
             g++ -std=c++17 -O2 scripts/measure_steering.cc -o /tmp/measure_steering $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
             /tmp/measure_steering &
             sleep 10
+            for topic in camera/image scan encoders; do
+              timeout 45s gz topic -e -n 1 -t "/hardware/$topic" > "results/integration/${topic//\//_}.txt"
+            done
             python3 scripts/torque_drive.py
             python3 scripts/test_torque_motion.py
             exit 0
