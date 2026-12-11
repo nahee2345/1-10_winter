@@ -51,7 +51,8 @@ extern "C" __global__ void chamfer(const unsigned char* m,float* out,int h,int w
 '''
 
 class CudaComponents:
-    def __init__(self,cp):
+    def __init__(self,cp,batched=False):
+        self.batched=bool(batched)
         from cupyx.scipy.ndimage import label
         self.cp=cp;self.device=cp.cuda.Device().id;self.label=label
         self.stats=cp.RawKernel(KERNEL,'stats')
@@ -59,6 +60,10 @@ class CudaComponents:
         self.lock=threading.Lock();self.boundary_cpu_checks=0;self.thickness_calls=0
         self.labels(np.eye(3,dtype=np.uint8))
         self.thickness(np.ones((3,3),np.uint8),5.)
+        if self.batched:
+            from cuda_thickness_batch import BatchThickness
+            self.batch=BatchThickness(cp,self.device,KERNEL,self.lock,self)
+            self.batch([np.ones((3,3),np.uint8)],5.)
     def labels(self,mask):
         cp=self.cp;h,w=mask.shape
         with cp.cuda.Device(self.device),cp.cuda.Stream(non_blocking=True):
@@ -98,6 +103,7 @@ class CudaComponents:
             if boundary:self.boundary_cpu_checks+=1
         return thickness_pixels(footprint,threshold) if boundary else value
     def __call__(self,mask,resolution,width):
-        return components(mask,resolution,width,labeler=self.labels,thickness_fn=self.thickness)
+        return components(mask,resolution,width,labeler=self.labels,thickness_fn=self.thickness,
+                          thickness_batch=self.batch if self.batched else None)
     def finish(self,raw_center,raw_edge,gray8,good,resolution):
         return finish(raw_center,raw_edge,gray8,good,resolution,component_filter=self)

@@ -13,11 +13,11 @@ def thickness_pixels(footprint,threshold=None):
     d=cv2.distanceTransform(cv2.copyMakeBorder(footprint,1,1,1,1,cv2.BORDER_CONSTANT,value=0),cv2.DIST_L2,5)
     return np.percentile(d[d>0],90)
 
-def components(mask,resolution,width,labeler=component_labels,thickness_fn=thickness_pixels):
+def components(mask,resolution,width,labeler=component_labels,thickness_fn=thickness_pixels,thickness_batch=None):
     # Conservative geometric proposals. Curves and junctions may be fragmented;
     # rejected pixels remain available in the unfiltered candidate image.
     n,labels,stats=labeler(mask)
-    out=np.zeros_like(mask)
+    out=np.zeros_like(mask);pending=[]
     for i in range(1,n):
         x,y,w,h,area=stats[i]
         if area*resolution**2 < width*.035: continue
@@ -42,9 +42,18 @@ def components(mask,resolution,width,labeler=component_labels,thickness_fn=thick
             contours,_=cv2.findContours(region,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
             footprint=region.copy()
             cv2.drawContours(footprint,contours,-1,1,cv2.FILLED)
-        thickness=2*thickness_fn(footprint,width*2.1/(2*resolution))*resolution
-        if thickness>width*2.1: continue
-        out[y:y+h,x:x+w][region.astype(bool)]=255
+        if thickness_batch is not None:
+            pending.append((x,y,w,h,region,footprint))
+        else:
+            thickness=2*thickness_fn(footprint,width*2.1/(2*resolution))*resolution
+            if thickness>width*2.1: continue
+            out[y:y+h,x:x+w][region.astype(bool)]=255
+    if pending:
+        values=thickness_batch([p[-1] for p in pending],width*2.1/(2*resolution))
+        if len(values)!=len(pending):raise RuntimeError('missing thickness result')
+        for (x,y,w,h,region,_),value in zip(pending,values):
+            if not np.isfinite(value):raise RuntimeError('invalid thickness')
+            if 2*value*resolution<=width*2.1:out[y:y+h,x:x+w][region.astype(bool)]=255
     return out
 
 def detect(image,valid,resolution,polarity="bright"):

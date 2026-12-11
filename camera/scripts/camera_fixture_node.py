@@ -82,10 +82,12 @@ class CameraFixture(Node):
             from native_tracker import NativeTracker
             self.scale_worker=partial(self.scale_worker,tracker=NativeTracker())
         self.cuda_components=self.declare_parameter('cuda_components',False).value
+        self.cuda_component_batch=self.declare_parameter('cuda_component_batch',False).value
+        if self.cuda_component_batch and not self.cuda_components:raise ValueError('batch requires cuda_components')
         if self.cuda_components:
             if not self.cuda_fused:raise ValueError('cuda_components requires fused CUDA')
             from cuda_components import CudaComponents
-            self.scale_worker=partial(self.scale_worker,finisher=CudaComponents(self.cuda.cp).finish)
+            self.scale_worker=partial(self.scale_worker,finisher=CudaComponents(self.cuda.cp,batched=self.cuda_component_batch).finish)
         self.debug_images=self.declare_parameter('debug_images',True).value
         self.debug_details=self.declare_parameter('debug_details',True).value
         self.mode=mode;self.size,self.K,self.D=calibration(profile)
