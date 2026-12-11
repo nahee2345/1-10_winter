@@ -30,7 +30,8 @@ def stats(values):
     a=np.asarray(values,float)
     return dict(samples=len(a),mean_ms=float(a.mean()),p50_ms=float(np.median(a)),
                 p95_ms=float(np.percentile(a,95)),p99_ms=float(np.percentile(a,99)))
-def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=False,paired_thinning=False,cropped_thinning=False,overlap=False,components_gpu=False,tracking_gpu=False,batch_components=False,compact_tracker=False,paired_components=False,joint_components=False):
+def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=False,paired_thinning=False,cropped_thinning=False,overlap=False,components_gpu=False,tracking_gpu=False,batch_components=False,compact_tracker=False,paired_components=False,joint_components=False,rank_components=False):
+    if rank_components:joint_components=True
     if joint_components:paired_components=True
     if paired_components:compact_tracker=True
     if compact_tracker:batch_components=True
@@ -139,6 +140,15 @@ def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=F
         workers={'per_color_batch':workers['paired_labels'],
                  'joint_color_batch':partial(workers['paired_labels'],finisher=joint.finish)}
     else:joint_cases=0
+    if rank_components:
+        from test_rank_decision import compare_rank,test_bracket
+        rank_backend=CudaComponents(cuda.cp,batched=True,paired=True,joint=True,rank_only=True)
+        rank_decision_cases=compare_rank(rank_backend);bracket_cases=test_bracket()
+        print('exact rank decision cases:',rank_decision_cases,bracket_cases,flush=True)
+        rank_backend.decision.calls=rank_backend.decision.precise=0
+        workers={'full_rank':workers['joint_color_batch'],
+                 'bounded_rank':partial(workers['joint_color_batch'],finisher=rank_backend.finish)}
+    else:rank_decision_cases=bracket_cases=0
     processors={'near_only':ScaleProcessor(False),'both_parallel':ScaleProcessor(True)}
     rows=[]
     try:
@@ -178,7 +188,7 @@ def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=F
                 out.write_text(json.dumps(rows,indent=2,allow_nan=False))
         summary=dict(sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
                      device=str(cuda.cp.cuda.runtime.getDeviceProperties(cuda.cp.cuda.Device().id)['name']),
-                     exact_skeleton_cases=stress_count,exact_detector_cases=detector_cases,exact_window_cases=window_cases,exact_paired_thinning_cases=pair_cases,exact_cropped_thinning_cases=crop_cases,exact_component_cases=component_cases,exact_gpu_tracker_cases=tracker_cases,exact_batch_component_cases=batch_cases,exact_batch_rank_cases=rank_cases,exact_compact_tracker_cases=compact_cases,exact_packed_component_cases=packed_cases,exact_joint_cases=joint_cases,paired_cases=len(rows),exact_output_parity=True,results={})
+                     exact_skeleton_cases=stress_count,exact_detector_cases=detector_cases,exact_window_cases=window_cases,exact_paired_thinning_cases=pair_cases,exact_cropped_thinning_cases=crop_cases,exact_component_cases=component_cases,exact_gpu_tracker_cases=tracker_cases,exact_batch_component_cases=batch_cases,exact_batch_rank_cases=rank_cases,exact_compact_tracker_cases=compact_cases,exact_packed_component_cases=packed_cases,exact_joint_cases=joint_cases,exact_rank_decision_cases=rank_decision_cases,rank_bracket_cases=bracket_cases,paired_cases=len(rows),exact_output_parity=True,results={})
         for mode in ('IDEAL','CALIBRATED'):
             summary['results'][mode]={}
             for backend in workers:
@@ -192,12 +202,13 @@ def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=F
         if components_gpu:summary['thickness_checks']={'calls':component_backend.thickness_calls,'boundary_cpu_checks':component_backend.boundary_cpu_checks}
         if batch_components:summary['batch_thickness_checks']={'calls':batch_backend.thickness_calls,'boundary_cpu_checks':batch_backend.boundary_cpu_checks}
         if paired_components:summary['paired_component_thickness_checks']={'calls':pair_components.thickness_calls,'boundary_cpu_checks':pair_components.boundary_cpu_checks}
-        out.with_name('joint_components_summary.json' if joint_components else 'paired_components_summary.json' if paired_components else 'compact_tracker_summary.json' if compact_tracker else 'cuda_batch_components_summary.json' if batch_components else 'cuda_tracker_summary.json' if tracking_gpu else 'cuda_components_summary.json' if components_gpu else 'cuda_overlap_summary.json' if overlap else 'cuda_cropped_thinning_summary.json' if cropped_thinning else 'cuda_paired_thinning_summary.json' if paired_thinning else 'cuda_rolling_summary.json' if rolling else ('cuda_fused_summary.json' if fused else ('native_tracker_summary.json' if tracking else ('cuda_segmentation_summary.json' if segmentation else 'cuda_topology_summary.json')))).write_text(json.dumps(summary,indent=2))
+        if rank_components:summary['rank_decisions']={'calls':rank_backend.decision.calls,'precise':rank_backend.decision.precise}
+        out.with_name('rank_components_summary.json' if rank_components else 'joint_components_summary.json' if joint_components else 'paired_components_summary.json' if paired_components else 'compact_tracker_summary.json' if compact_tracker else 'cuda_batch_components_summary.json' if batch_components else 'cuda_tracker_summary.json' if tracking_gpu else 'cuda_components_summary.json' if components_gpu else 'cuda_overlap_summary.json' if overlap else 'cuda_cropped_thinning_summary.json' if cropped_thinning else 'cuda_paired_thinning_summary.json' if paired_thinning else 'cuda_rolling_summary.json' if rolling else ('cuda_fused_summary.json' if fused else ('native_tracker_summary.json' if tracking else ('cuda_segmentation_summary.json' if segmentation else 'cuda_topology_summary.json')))).write_text(json.dumps(summary,indent=2))
         print(json.dumps(summary,indent=2))
     finally:
         for p in processors.values():p.close()
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('frames',type=Path);p.add_argument('output',type=Path)
-    p.add_argument('--repeats',type=int,default=2);p.add_argument('--segmentation',action='store_true');p.add_argument('--tracking',action='store_true');p.add_argument('--fused',action='store_true');p.add_argument('--rolling',action='store_true');p.add_argument('--paired-thinning',action='store_true');p.add_argument('--cropped-thinning',action='store_true');p.add_argument('--overlap',action='store_true');p.add_argument('--gpu-components',action='store_true');p.add_argument('--gpu-tracker',action='store_true');p.add_argument('--batch-components',action='store_true');p.add_argument('--compact-tracker',action='store_true');p.add_argument('--paired-components',action='store_true');p.add_argument('--joint-components',action='store_true');a=p.parse_args()
+    p.add_argument('--repeats',type=int,default=2);p.add_argument('--segmentation',action='store_true');p.add_argument('--tracking',action='store_true');p.add_argument('--fused',action='store_true');p.add_argument('--rolling',action='store_true');p.add_argument('--paired-thinning',action='store_true');p.add_argument('--cropped-thinning',action='store_true');p.add_argument('--overlap',action='store_true');p.add_argument('--gpu-components',action='store_true');p.add_argument('--gpu-tracker',action='store_true');p.add_argument('--batch-components',action='store_true');p.add_argument('--compact-tracker',action='store_true');p.add_argument('--paired-components',action='store_true');p.add_argument('--joint-components',action='store_true');p.add_argument('--rank-components',action='store_true');a=p.parse_args()
     if a.repeats<1:raise ValueError('positive repeats required')
-    a.output.parent.mkdir(parents=True,exist_ok=True);run(a.frames,a.output,a.repeats,a.segmentation,a.tracking,a.fused,a.rolling,a.paired_thinning,a.cropped_thinning,a.overlap,a.gpu_components,a.gpu_tracker,a.batch_components,a.compact_tracker,a.paired_components,a.joint_components)
+    a.output.parent.mkdir(parents=True,exist_ok=True);run(a.frames,a.output,a.repeats,a.segmentation,a.tracking,a.fused,a.rolling,a.paired_thinning,a.cropped_thinning,a.overlap,a.gpu_components,a.gpu_tracker,a.batch_components,a.compact_tracker,a.paired_components,a.joint_components,a.rank_components)

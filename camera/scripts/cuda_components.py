@@ -51,7 +51,9 @@ extern "C" __global__ void chamfer(const unsigned char* m,float* out,int h,int w
 '''
 
 class CudaComponents:
-    def __init__(self,cp,batched=False,paired=False,joint=False):
+    def __init__(self,cp,batched=False,paired=False,joint=False,rank_only=False):
+        self.rank_only=bool(rank_only)
+        if rank_only and not joint:raise ValueError('rank decisions require joint components')
         self.joint=bool(joint)
         if self.joint and not (batched and paired):raise ValueError('joint thickness requires batched and paired components')
         self.paired=bool(paired)
@@ -67,6 +69,9 @@ class CudaComponents:
             from cuda_thickness_batch import BatchThickness
             self.batch=BatchThickness(cp,self.device,KERNEL,self.lock,self)
             self.batch([np.ones((3,3),np.uint8)],5.)
+        if self.rank_only:
+            from cuda_rank_decision import RankDecision
+            self.decision=RankDecision(cp,self,KERNEL)
     def labels(self,mask):
         cp=self.cp;h,w=mask.shape
         with cp.cuda.Device(self.device),cp.cuda.Stream(non_blocking=True):
@@ -111,7 +116,7 @@ class CudaComponents:
     def finish(self,raw_center,raw_edge,gray8,good,resolution):
         if self.joint:
             from component_joint import finish_joint
-            return finish_joint(raw_center,raw_edge,gray8,good,resolution,self.labels,self.batch.mixed)
+            return finish_joint(raw_center,raw_edge,gray8,good,resolution,self.labels,self.batch.mixed,self.decision if self.rank_only else None)
         if not self.paired:
             return finish(raw_center,raw_edge,gray8,good,resolution,component_filter=self)
         from component_packing import paired_labels
