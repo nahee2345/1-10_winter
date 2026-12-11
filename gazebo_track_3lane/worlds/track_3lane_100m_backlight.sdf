@@ -7,10 +7,14 @@
     <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster" />
     <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"><render_engine>ogre2</render_engine></plugin>
     <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu" />
-    <scene><ambient>0.32 0.32 0.32 1</ambient><background>0.95 0.95 0.95 1</background><shadows>false</shadows></scene>
+    <scene><ambient>0.95 0.95 0.95 1</ambient><background>0.95 0.95 0.95 1</background><shadows>false</shadows></scene>
+    <light name="bright_sun" type="directional">
+      <pose>0 0 10 0 0 0</pose><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular>
+      <direction>0 0 -1</direction><intensity>12</intensity><cast_shadows>false</cast_shadows>
+    </light>
     <light name="low_sun" type="directional">
       <pose>0 0 10 0 0 0</pose><diffuse>1 0.96 0.86 1</diffuse><specular>0 0 0 1</specular>
-      <direction>-0.997564 0 -0.069756</direction><intensity>18</intensity><cast_shadows>false</cast_shadows>
+      <direction>-0.997564 0 -0.069756</direction><intensity>32</intensity><cast_shadows>false</cast_shadows>
     </light>
     <include><uri>model://track_3lane_100m</uri></include>
   </world>

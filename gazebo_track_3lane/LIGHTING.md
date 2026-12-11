@@ -1,14 +1,15 @@
-# Five lighting worlds (Gazebo Harmonic)
-The normal SDF and all model/mesh/vehicle files are unchanged. Four additional SDF files share the identical 100 m three-lane geometry. The following are relative SDF illumination parameters, not calibrated lux or measured camera brightness.
+# Lighting worlds (Gazebo Harmonic)
+All five world filenames remain available. Bright and backlight now contain byte-identical SDFs (four unique illumination conditions). Normal, dark, geometry, materials, vehicle and control code are unchanged.
 
 | profile | ambient | directional intensity | other |
 |---|---:|---:|---|
 | normal | .55 | default 1 | original |
-| bright | .85 | 2.5 | overhead light |
-| backlight | .32 | 18 | warm sunlight from +X, elevation 4 deg; facing the spawn heading |
-| dark | .035 | .045 | weak cool illumination |
-| mixed | .045 | .035 | twelve local overhead spots, intensity 5 |
+| bright / backlight | .95 | 12 overhead + 32 low sun | same strong illumination, warm light from +X at elevation 4 degrees |
+| dark | .035 | .045 | unchanged |
+| mixed | .045 | .035 | 20 overhead spots, height 3.4 m, intensity 10, inner/outer cone .75/1.25 rad, falloff 1.3 |
 
-From repository root: `bash gazebo_track_3lane/run_lighting_map.sh bright` or `bash gazebo_track_3lane/run_lighting_tt02.sh bright`. Replace bright by normal, backlight, dark or mixed. The latter retains the existing bench vehicle, spawn, surface friction, world name and ROS topics; only scene and world lights are copied. No autonomous controller is started. 
+Mixed lights lie on the original centerline at arc lengths 2 and 5.5 m of each 10 m block. Pairs leave dark gaps while increasing illumination coverage. A simplified cosine/attenuation/cone calculation at 0.1 m samples predicts central-line coverage at or above the normal illumination proxy: 28.6% old, 77.1% new; below one-quarter normal: 61.4% old, 16.2% new. These are design proxies, not measured lux or Gazebo-rendered pixel statistics. All intensities are relative SDF settings, not calibrated photometry.
 
-Backlight is directional scene illumination, NOT a validated optical glare simulation. The existing material has zero specular; lens flare, sensor saturation and automatic exposure behavior are not implemented or verified by this SDF alone. Actual Gazebo camera measurements and driving tests remain required. No geometry or algorithm modifications.
+From repository root: `bash gazebo_track_3lane/run_lighting_map.sh bright` or `bash gazebo_track_3lane/run_lighting_tt02.sh bright`. Other accepted names: normal, backlight, dark, mixed. Existing TT-02 spawn, bench surface and ROS topics unchanged.
+
+Strong directional lighting does not itself implement optical glare, lens flare, sensor saturation or automatic exposure. Existing materials have zero specular. Actual rendering, sensor brightness and autonomous driving remain unverified.
