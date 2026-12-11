@@ -51,7 +51,8 @@ extern "C" __global__ void chamfer(const unsigned char* m,float* out,int h,int w
 '''
 
 class CudaComponents:
-    def __init__(self,cp,batched=False):
+    def __init__(self,cp,batched=False,paired=False):
+        self.paired=bool(paired)
         self.batched=bool(batched)
         from cupyx.scipy.ndimage import label
         self.cp=cp;self.device=cp.cuda.Device().id;self.label=label
@@ -106,4 +107,12 @@ class CudaComponents:
         return components(mask,resolution,width,labeler=self.labels,thickness_fn=self.thickness,
                           thickness_batch=self.batch if self.batched else None)
     def finish(self,raw_center,raw_edge,gray8,good,resolution):
-        return finish(raw_center,raw_edge,gray8,good,resolution,component_filter=self)
+        if not self.paired:
+            return finish(raw_center,raw_edge,gray8,good,resolution,component_filter=self)
+        from component_packing import paired_labels
+        white,yellow=paired_labels(raw_center,raw_edge,self.labels)
+        def filtered(mask,res,width):
+            labels=white if width==.03 else yellow
+            return components(mask,res,width,labeler=lambda _:labels,thickness_fn=self.thickness,
+                              thickness_batch=self.batch if self.batched else None)
+        return finish(raw_center,raw_edge,gray8,good,resolution,component_filter=filtered)
