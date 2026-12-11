@@ -60,6 +60,7 @@ class CameraFixture(Node):
             from cuda_topology import CudaThinner
             self.scale_worker=partial(analyse_scale,thinner=CudaThinner(self.cuda.cp,paired=self.cuda_paired_thinning,cropped=self.cuda_cropped_thinning))
         self.detector=None
+        self.cuda_overlap=self.declare_parameter('cuda_overlap',False).value
         self.cuda_fused=self.declare_parameter('cuda_fused',False).value
         self.cuda_rolling=self.declare_parameter('cuda_rolling',False).value
         self.cuda_segmentation=self.declare_parameter('cuda_segmentation',False).value
@@ -70,6 +71,7 @@ class CameraFixture(Node):
             self.scale_worker=partial(self.scale_worker,detector=self.detector)
         if self.cuda_rolling and self.detector is None:raise ValueError('cuda_rolling requires cuda_segmentation')
         if self.cuda_fused and self.detector is None:raise ValueError('cuda_fused requires cuda_segmentation')
+        if self.cuda_overlap and not (self.cuda_fused and self.parallel_scales):raise ValueError('overlap requires fused CUDA and parallel scales')
         self.native_tracker=self.declare_parameter('native_tracker',False).value
         if self.native_tracker:
             from native_tracker import NativeTracker
@@ -230,11 +232,19 @@ class CameraFixture(Node):
             due=self.wide_stamp is None or stamp-self.wide_stamp>=33000000
             t0=time.perf_counter()
             near_bev=self.near;wide_bev=self.wide if due else None
+            if self.cuda_overlap:
+                outputs,raw,rect,projection_ms=self.processor.run_projected(
+                    self.cuda.frame,im,self.lens,valid,near_bev,wide_bev,self.debug_images,
+                    self.detector,self.polarity,self.scale_worker)
+                self.timing['cuda_projection_ms']=projection_ms
+            else:
+                if self.cuda is not None:
+                    near_bev,wide_bev,raw,rect=self.cuda.frame(im,self.lens,valid,near_bev,wide_bev,self.debug_images,detector=self.detector if self.cuda_fused else None,polarity=self.polarity)
+                    self.timing['cuda_projection_ms']=(time.perf_counter()-t0)*1000
+                outputs=self.processor.run(near_bev,wide_bev,rect,valid,self.polarity,worker=self.scale_worker)
             if self.cuda is not None:
-                near_bev,wide_bev,raw,rect=self.cuda.frame(im,self.lens,valid,near_bev,wide_bev,self.debug_images,detector=self.detector if self.cuda_fused else None,polarity=self.polarity)
-                self.timing['cuda_projection_ms']=(time.perf_counter()-t0)*1000
                 self.send('image_raw',raw,'bgr8',msg.header);self.send('image_rect',rect,'bgr8',msg.header)
-            outputs=self.processor.run(near_bev,wide_bev,rect,valid,self.polarity,worker=self.scale_worker)
+            self.timing['cuda_overlap']=self.cuda_overlap
             self.timing['cuda_topology']=self.cuda_topology
             self.timing['cuda_paired_thinning']=self.cuda_paired_thinning
             self.timing['cuda_cropped_thinning']=self.cuda_cropped_thinning

@@ -58,7 +58,7 @@ class CudaProjection:
         n=rows*cols
         self.kernel(((n+255)//256,),(256,),(src,xy,frac,out,np.int32(w),np.int32(h),np.int32(ch),np.int32(n)))
         return out
-    def frame(self,image,lens,valid,near,wide,debug=False,detector=None,polarity='bright'):
+    def frame(self,image,lens,valid,near,wide,debug=False,detector=None,polarity='bright',on_prepared=None):
         cp=self.cp
         if image.dtype!=np.uint8 or image.ndim!=3 or image.shape[2]!=3 or valid.shape!=image.shape[:2]:
             raise ValueError('invalid CUDA frame input')
@@ -69,9 +69,16 @@ class CudaProjection:
             rect=self.remap(raw,self.device_maps('rect',lens,lens.rect_maps))
         else:rect=raw
         dvalid=cp.asarray(np.ascontiguousarray(valid))
-        outputs=[]
+        outputs=[];prepared=[]
+        def download(item):
+            res,im,mask,candidates=item
+            host_candidates=None if candidates is None else tuple(cp.asnumpy(x) for x in candidates)
+            return PreparedBEV(res,cp.asnumpy(im),cp.asnumpy(mask),host_candidates)
         for name,bev in (('near',near),('wide',wide)):
-            if bev is None:outputs.append(None);continue
+            if bev is None:
+                outputs.append(None)
+                if on_prepared is not None:prepared.append(None)
+                continue
             maps=self.device_maps(name,bev,bev.maps)
             out=self.remap(rect,maps)
             # Cache only immutable geometric support, not caller's validity image.
@@ -79,13 +86,11 @@ class CudaProjection:
             mask=(self.support[name]&(self.remap(dvalid,maps)==255)).astype(cp.uint8)*255
             out[mask==0]=0
             candidates=None if detector is None else detector.raw_device(out,mask,bev.resolution,polarity)
-            outputs.append((bev.resolution,out,mask,candidates))
-        prepared=[]
-        for item in outputs:
-            if item is None:prepared.append(None);continue
-            res,im,mask,candidates=item
-            # Keep the exact host BEV output contract; only omit the redundant
-            # host-to-device upload before color classification.
-            host_candidates=None if candidates is None else tuple(cp.asnumpy(x) for x in candidates)
-            prepared.append(PreparedBEV(res,cp.asnumpy(im),cp.asnumpy(mask),host_candidates))
+            item=(bev.resolution,out,mask,candidates)
+            outputs.append(item)
+            if on_prepared is not None:
+                host=download(item);prepared.append(host)
+                on_prepared(name,host)
+        if on_prepared is None:
+            prepared=[None if item is None else download(item) for item in outputs]
         return prepared[0],prepared[1],cp.asnumpy(raw) if debug else None,cp.asnumpy(rect) if debug else None

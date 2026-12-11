@@ -49,5 +49,31 @@ class ScaleProcessor:
         # into the next frame or mutate graph/ROS messages from workers.
         wait(futures)
         return [f.result() for f in futures]
+    def run_projected(self,project,image,lens,valid,near,wide,debug,detector,polarity,worker=analyse_scale):
+        """Dispatch completed scales while the next projection is being prepared.
+        One caller owns the projector; no cross-frame jobs or ROS worker calls.
+        Return results, debug images and projection-dispatch wall time.
+        """
+        start=time.perf_counter()
+        if self.pool is None or wide is None:
+            a,b,raw,rect=project(image,lens,valid,near,wide,debug,detector=detector,polarity=polarity)
+            projected=time.perf_counter()
+            results=self.run(a,b,None,valid,polarity,worker)
+            return results,raw,rect,(projected-start)*1000
+        futures={}
+        def ready(name,bev):
+            if name not in ('near','wide') or name in futures:
+                raise RuntimeError('invalid projection dispatch')
+            futures[name]=self.pool.submit(worker,name,bev,None,valid,polarity)
+        try:
+            _,_,raw,rect=project(image,lens,valid,near,wide,debug,detector=detector,
+                                 polarity=polarity,on_prepared=ready)
+            projected=time.perf_counter()
+            if set(futures)!= {'near','wide'}:raise RuntimeError('missing projected scale')
+        finally:
+            # Join even if GPU projection or dispatch fails after near submission.
+            if futures:wait(list(futures.values()))
+        results=[futures[name].result() for name in ('near','wide')]
+        return results,raw,rect,(projected-start)*1000
     def close(self):
         if self.pool is not None:self.pool.shutdown(wait=True,cancel_futures=True)
