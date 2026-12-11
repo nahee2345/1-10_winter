@@ -65,6 +65,9 @@ def detect(image,valid,resolution,polarity="bright"):
     local_b=cv2.boxFilter(chroma*good,-1,(k,k),normalize=True)/np.maximum(weight,1e-6)
     edge=support&yellow&((chroma-local_b)>=7)
     raw_center=center.astype(np.uint8)*255;raw_edge=edge.astype(np.uint8)*255
+    return finish(raw_center,raw_edge,gray8,good,resolution)
+
+def finish(raw_center,raw_edge,gray8,good,resolution):
     center=components(raw_center,resolution,.03);edge=components(raw_edge,resolution,.05)
     # Exact 8-bit luminance histogram; no sort or partition of all valid pixels.
     count=int(np.count_nonzero(good))

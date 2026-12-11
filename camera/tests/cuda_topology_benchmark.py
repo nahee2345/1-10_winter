@@ -30,7 +30,7 @@ def stats(values):
     a=np.asarray(values,float)
     return dict(samples=len(a),mean_ms=float(a.mean()),p50_ms=float(np.median(a)),
                 p95_ms=float(np.percentile(a,95)),p99_ms=float(np.percentile(a,99)))
-def run(root,out,repeats):
+def run(root,out,repeats,segmentation=False):
     frames=sorted(root.rglob('frame_*.ppm'))
     if not frames:raise ValueError('actual captured PPM files required')
     cv2.setNumThreads(1);cv2.cvtColor(np.zeros((8,8,3),np.uint8),cv2.COLOR_BGR2LAB)
@@ -38,6 +38,15 @@ def run(root,out,repeats):
     stress_count=stress(gpu);print('exact synthetic skeleton cases:',stress_count,flush=True)
     size,K,_=calibration();lens=Lens('nominal',str(Path(__file__).resolve().parents[1]/'config/calibration_nominal_synthetic.json'))
     workers={'cpu_topology':analyse_scale,'cuda_topology':partial(analyse_scale,thinner=gpu)}
+    detector_cases=0
+    if segmentation:
+        from cuda_segmentation import CudaDetector
+        from cuda_segmentation_checks import stress_detector
+        detector=CudaDetector(cuda.cp)
+        detector_cases=stress_detector(detector)
+        print('exact detector stress cases:',detector_cases,flush=True)
+        workers={'cpu_segmentation':partial(analyse_scale,thinner=gpu),
+                 'cuda_segmentation':partial(analyse_scale,thinner=gpu,detector=detector)}
     processors={'near_only':ScaleProcessor(False),'both_parallel':ScaleProcessor(True)}
     rows=[]
     try:
@@ -54,7 +63,7 @@ def run(root,out,repeats):
                 rect=active.rectify(active.inject(im)) if active else im
                 reference=processors['both_parallel'].run(near,wide,rect,valid,polarity)
                 a,b,_,_=cuda.frame(im,active,valid,near,wide,False)
-                equal(reference,processors['both_parallel'].run(a,b,None,valid,polarity,worker=workers['cuda_topology']))
+                equal(reference,processors['both_parallel'].run(a,b,None,valid,polarity,worker=list(workers.values())[-1]))
                 for case,processor in processors.items():
                     dual=wide if case=='both_parallel' else None
                     for rep in range(repeats):
@@ -72,7 +81,7 @@ def run(root,out,repeats):
                 out.write_text(json.dumps(rows,indent=2,allow_nan=False))
         summary=dict(sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
                      device=str(cuda.cp.cuda.runtime.getDeviceProperties(cuda.cp.cuda.Device().id)['name']),
-                     exact_skeleton_cases=stress_count,paired_cases=len(rows),exact_output_parity=True,results={})
+                     exact_skeleton_cases=stress_count,exact_detector_cases=detector_cases,paired_cases=len(rows),exact_output_parity=True,results={})
         for mode in ('IDEAL','CALIBRATED'):
             summary['results'][mode]={}
             for backend in workers:
@@ -83,12 +92,12 @@ def run(root,out,repeats):
                 mean=(d['near_only']['total_ms']['mean_ms']+d['both_parallel']['total_ms']['mean_ms'])/2
                 d['alternating_estimate']=dict(mean_ms=mean,near_fps=1000/mean,wide_fps=500/mean)
                 summary['results'][mode][backend]=d
-        out.with_name('cuda_topology_summary.json').write_text(json.dumps(summary,indent=2))
+        out.with_name('cuda_segmentation_summary.json' if segmentation else 'cuda_topology_summary.json').write_text(json.dumps(summary,indent=2))
         print(json.dumps(summary,indent=2))
     finally:
         for p in processors.values():p.close()
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('frames',type=Path);p.add_argument('output',type=Path)
-    p.add_argument('--repeats',type=int,default=2);a=p.parse_args()
+    p.add_argument('--repeats',type=int,default=2);p.add_argument('--segmentation',action='store_true');a=p.parse_args()
     if a.repeats<1:raise ValueError('positive repeats required')
-    a.output.parent.mkdir(parents=True,exist_ok=True);run(a.frames,a.output,a.repeats)
+    a.output.parent.mkdir(parents=True,exist_ok=True);run(a.frames,a.output,a.repeats,a.segmentation)

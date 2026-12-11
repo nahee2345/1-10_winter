@@ -55,6 +55,11 @@ class CameraFixture(Node):
             if self.cuda is None:raise ValueError('cuda_topology requires compute_backend:=cuda')
             from cuda_topology import CudaThinner
             self.scale_worker=partial(analyse_scale,thinner=CudaThinner(self.cuda.cp))
+        self.cuda_segmentation=self.declare_parameter('cuda_segmentation',False).value
+        if self.cuda_segmentation:
+            if self.cuda is None:raise ValueError('cuda_segmentation requires compute_backend:=cuda')
+            from cuda_segmentation import CudaDetector
+            self.scale_worker=partial(self.scale_worker,detector=CudaDetector(self.cuda.cp))
         self.debug_images=self.declare_parameter('debug_images',True).value
         self.debug_details=self.declare_parameter('debug_details',True).value
         self.mode=mode;self.size,self.K,self.D=calibration(profile)
@@ -217,6 +222,7 @@ class CameraFixture(Node):
                 self.send('image_raw',raw,'bgr8',msg.header);self.send('image_rect',rect,'bgr8',msg.header)
             outputs=self.processor.run(near_bev,wide_bev,rect,valid,self.polarity,worker=self.scale_worker)
             self.timing['cuda_topology']=self.cuda_topology
+            self.timing['cuda_segmentation']=self.cuda_segmentation
             self.timing['compute_backend']=self.compute_backend
             self.timing['scale_wall_ms']=(time.perf_counter()-t0)*1000
             self.timing['parallel_scales']=self.parallel_scales
