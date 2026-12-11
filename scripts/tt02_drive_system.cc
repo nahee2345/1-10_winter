@@ -5,6 +5,7 @@
 #include <gz/plugin/Register.hh>
 #include <gz/transport/Node.hh>
 #include <gz/msgs/twist.pb.h>
+#include <gz/msgs/double.pb.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -18,17 +19,25 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
   std::array<const char*,6> names{"front_left_spin","front_right_spin","rear_left_spin","rear_right_spin","front_left_steer","front_right_steer"};
   gz::transport::Node node;
   std::mutex mutex;
-  double speed=0, yaw=0;
+  double speed=0, yaw=0, rawDuty=0.;
+  bool directMode=false, allowDirect=false;
   unsigned long serial=0, seen=0;
   std::chrono::steady_clock::duration last{};
   bool ready=false;
   std::array<double,2> steerTarget{},steerIntegral{};
   double speedIntegral=0.;
  public:
-  void Configure(const gz::sim::Entity &e,const std::shared_ptr<const sdf::Element>&,
+  void Configure(const gz::sim::Entity &e,const std::shared_ptr<const sdf::Element>& config,
      gz::sim::EntityComponentManager &,gz::sim::EventManager &) override {
     model=gz::sim::Model(e);
-    node.Subscribe("/hardware/cmd_vel",&Drive::Command,this);
+    allowDirect=config->Get<bool>("allow_direct_duty",false).first;
+    if(allowDirect)node.Subscribe("/hardware/test_duty",&Drive::Duty,this);
+    else node.Subscribe("/hardware/cmd_vel",&Drive::Command,this);
+  }
+  void Duty(const gz::msgs::Double &msg) {
+    std::lock_guard<std::mutex> l(mutex);
+    directMode=true;rawDuty=std::isfinite(msg.data())?std::clamp(msg.data(),-1.,1.):0.;
+    speed=rawDuty==0.?0.:std::copysign(.3,rawDuty);yaw=0.;++serial;
   }
   void Command(const gz::msgs::Twist &msg) {
     std::lock_guard<std::mutex> l(mutex);
@@ -47,13 +56,14 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
       }
       ready=true;
     }
-    double v,w;
+    double v,w,requestedDuty;
+    bool raw;
     {
       std::lock_guard<std::mutex> l(mutex);
       if(seen!=serial){seen=serial;last=info.simTime;}
-      v=speed;w=yaw;
+      v=speed;w=yaw;raw=directMode;requestedDuty=rawDuty;
     }
-    if(info.simTime-last>std::chrono::milliseconds(500)){v=0;w=0;}
+    if(info.simTime-last>std::chrono::milliseconds(500)){v=0;w=0;requestedDuty=0.;}
     std::array<double,6> omega{};
     for(size_t i=0;i<joints.size();++i){
       auto q=gz::sim::Joint(joints[i]).Velocity(ecm);
@@ -71,6 +81,7 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
     if(std::abs(v)<1e-5) speedIntegral=0.;
     else speedIntegral=std::clamp(speedIntegral+error*dt,-.45,.45);
     double duty=std::clamp((.004*ratio*mean)/7.2+2.4*error+1.6*speedIntegral,-1.,1.);
+    if(raw){duty=requestedDuty;speedIntegral=0.;}
     if(std::abs(v)<1e-5) duty=0.;
     double current=std::clamp((7.2*duty-.004*ratio*mean)/.25,-20.,20.);
     double wheel=.004*current*ratio*.85/4;
