@@ -1,0 +1,93 @@
+name: Integrated wheel geometry and direct loads
+on:
+  push:
+    branches: [production/hardware-integration]
+    paths:
+      - 'scripts/wheel_geometry_audit.cc'
+      - 'scripts/analyze_wheel_geometry_loads.py'
+      - '.github/workflows/hardware-wheel-loads.yml'
+  workflow_dispatch:
+jobs:
+  wheel-loads:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [fixed, wishbone]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Harmonic and development tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl gnupg lsb-release
+          sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
+          sudo apt-get update
+          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri libgz-sim8-dev libgz-plugin2-dev libgz-transport13-dev libgz-msgs10-dev g++ pkg-config cmake git
+      - name: Build and instrument without altering model dynamics
+        run: |
+          mkdir -p results/integration /tmp/tt02_plugins
+          python3 scripts/generate_integrated_model.py
+          python3 scripts/generate_hardware_variants.py
+          python3 scripts/generate_wishbone.py
+          python3 scripts/generate_full_hardware.py
+          python3 scripts/generate_physics_drive.py
+          python3 scripts/build_contact_physics.py
+          g++ -std=c++17 -O2 -shared -fPIC scripts/tt02_drive_system.cc -o /tmp/tt02_plugins/libtt02_drive.so $(pkg-config --cflags --libs gz-sim8 gz-plugin2 gz-transport13 gz-msgs10) -pthread
+          g++ -std=c++17 -O2 -shared -fPIC scripts/wheel_geometry_audit.cc -o /tmp/tt02_plugins/libwheel_geometry_audit.so $(pkg-config --cflags --libs gz-sim8 gz-plugin2-register)
+          g++ -std=c++17 -O2 scripts/publish_drive_command.cc -o /tmp/tt02_cmd_sender $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+          export MODEL='${{ matrix.model }}'
+          python3 - <<'PY'
+          import os,xml.etree.ElementTree as E
+          from pathlib import Path
+          source='physics_fixed_arm_bench' if os.environ['MODEL']=='fixed' else 'physics_drive_bench'
+          t=E.parse('worlds/'+source+'.sdf')
+          w=t.find('world')
+          p=[p for p in w.findall('plugin') if p.get('name')=='gz::sim::systems::Physics']
+          assert len(p)==1
+          p[0].set('filename',str(Path('results/contact_build/build/libwinter-contact-physics.so').resolve()))
+          E.SubElement(w,'plugin',filename='/tmp/tt02_plugins/libwheel_geometry_audit.so',name='tt02::GeometryAudit')
+          t.write('worlds/wheel_load_test.sdf',encoding='utf-8',xml_declaration=True)
+          PY
+          export GZ_SIM_RESOURCE_PATH="$PWD/models"
+          gz sdf -k worlds/wheel_load_test.sdf
+      - name: Record static and maximum turn direct contact forces
+        run: |
+          export GZ_SIM_RESOURCE_PATH="$PWD/models" GZ_SIM_SYSTEM_PLUGIN_PATH=/tmp/tt02_plugins LIBGL_ALWAYS_SOFTWARE=1
+          export WINTER_RUN_ID="$GITHUB_RUN_ID-${{ matrix.model }}" WINTER_PHYSICS_AUDIT="$PWD/results/integration/physics_steps.log"
+          xvfb-run -a gz sim -v 4 -s -r --physics-engine gz-physics-dartsim-plugin worlds/wheel_load_test.sdf > results/integration/sim.log 2>&1 &
+          sim=$!
+          trap 'kill "$sim" ${sender:-} 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            kill -0 "$sim"
+            if [ -s results/integration/wheel_geometry.csv ] && awk -F, 'END{exit !($1>=3000000000)}' results/integration/wheel_geometry.csv; then break; fi
+            sleep 1
+          done
+          awk -F, 'END{exit !($1>=3000000000)}' results/integration/wheel_geometry.csv
+          /tmp/tt02_cmd_sender .3 .620692 90 > results/integration/sender.log 2>&1 &
+          sender=$!
+          start=$(awk -F, 'END{print $1}' results/integration/wheel_geometry.csv)
+          for i in $(seq 1 85); do
+            kill -0 "$sim" "$sender"
+            if awk -F, -v start="$start" 'END{exit !($1>=start+8000000000)}' results/integration/wheel_geometry.csv; then break; fi
+            sleep 1
+          done
+          awk -F, -v start="$start" 'END{exit !($1>=start+8000000000)}' results/integration/wheel_geometry.csv
+          gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: true' > results/integration/pause.log
+          grep -Eq 'data: true' results/integration/pause.log
+          kill "$sender" || true
+          sleep 1
+          ps -eo pid,ppid,args > results/integration/processes.txt
+          grep -l 'libwinter-contact-physics.so' /proc/[0-9]*/maps 2>/dev/null > results/integration/physics_loaded.txt || true
+          test -s results/integration/physics_loaded.txt
+          python3 scripts/analyze_wheel_geometry_loads.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wheel-loads-${{ matrix.model }}-${{ github.sha }}
+          path: |
+            results/integration/
+            results/contact_build/*.txt
+            results/contact_build/physics.patch
+          if-no-files-found: error
