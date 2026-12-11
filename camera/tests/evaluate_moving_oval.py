@@ -73,7 +73,7 @@ def evaluate(root):
         actual_trial_mean_kmh=distance/duration*3.6,first_lap_seconds=first_lap_seconds,
         progress_m=travel,lap_target_m=lap,completed_laps=max(0,int(travel/lap)),
         path_distance_m=distance,max_center_error_m=max_error,max_pose_step_m=max_step,
-        max_pose_gap_s=max_gap,start_xy=start,end_xy=last,termination=run.get('end'),
+        max_pose_gap_s=max_gap,start_xy=start,end_xy=last,termination=run.get('end'),error=run.get('error'),
         processed_frames=run.get('processed'),tracking_frames=run.get('tracking'),
         criterion=f'{required_laps} forward laps, lane center error <= {error_limit}m, pose step <= .20m, gap <= .25s, time-limit termination',
         speed_note='10 profile: independent p95 straight >=9 and corner <=6.5 km/h (provisional tolerances); not a lane geometry PASS criterion. Pose-based speed and center error do not prove footprint clearance.')

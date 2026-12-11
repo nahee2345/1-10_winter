@@ -1,5 +1,6 @@
 """Batched exact chamfer rank selection with one device sort per bounded group."""
 import numpy as np
+from cuda_stream_pool import worker_stream
 import cv2
 from stripe_detector import thickness_pixels
 
@@ -65,7 +66,7 @@ class BatchThickness:
             fractions.append(rank-lo);meta.append((offset,h,w));parts.append(a.ravel())
             offset+=a.size;maxsize=max(maxsize,a.size)
         if offset>=2**31:raise ValueError('batch exceeds int32 offsets')
-        with cp.cuda.Device(self.device),cp.cuda.Stream(non_blocking=True):
+        with worker_stream(cp,self.device):
             packed=cp.asarray(np.concatenate(parts))
             desc=cp.asarray(np.asarray(meta,np.int32))
             keys=cp.empty(offset,cp.uint64)

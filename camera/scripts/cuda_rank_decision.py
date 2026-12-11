@@ -1,6 +1,7 @@
 """GPU bounded chamfer rank decisions; no full distance array or sort."""
 import cv2
 import numpy as np
+from cuda_stream_pool import worker_stream
 
 KERNEL=r'''
 extern "C" __global__ void rank_counts(const unsigned char* masks,const int* meta,int* counts,int n){
@@ -77,7 +78,7 @@ class RankDecision:
             meta.append((offset,h,z,low,high));parts.append(a.ravel());ns.append(n);limits.append(threshold)
             offset+=a.size;maxsize=max(maxsize,a.size)
         if offset>=2**31:raise ValueError('batch exceeds int32 offsets')
-        with cp.cuda.Device(self.device),cp.cuda.Stream(non_blocking=True):
+        with worker_stream(cp,self.device):
             packed=cp.asarray(np.concatenate(parts));desc=cp.asarray(np.asarray(meta,np.int32))
             counts=cp.zeros((len(meta),2),cp.int32)
             self.kernel(((maxsize+255)//256,len(meta)),(256,),(packed,desc,counts,np.int32(len(meta))))

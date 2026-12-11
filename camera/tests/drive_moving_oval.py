@@ -7,6 +7,7 @@ from functools import partial
 from lens_pipeline import Lens
 from ground_bev import GroundBEV
 from cuda_projection import CudaProjection
+from cuda_stream_pool import memory_sample
 from cuda_segmentation import CudaDetector
 from cuda_components import CudaComponents
 from cuda_topology import CudaThinner
@@ -40,10 +41,11 @@ def run(root,seconds,speed=.30):
     if not handle:raise RuntimeError('transport setup failed')
     rgb=np.empty((1200,1920,3),np.uint8);info=(C.c_int64*4)()
     last=0;start_stamp=None;started=time.monotonic();last_frame=started;count=0;good=0;loss=0
-    end='WALL_TIMEOUT';last_wide=None;log=root/'perception.csv'
+    end='WALL_TIMEOUT';last_wide=None;log=root/'perception.csv';error=None
     try:
-        with log.open('w') as f:
-            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received'])
+        with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
+            mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
+            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature'])
             while time.monotonic()-started<120:
                 if not lib.bridge_read(handle,rgb.ctypes.data,info,last):
                     if time.monotonic()-last_frame>.25:
@@ -65,21 +67,28 @@ def run(root,seconds,speed=.30):
                 age+=time.monotonic_ns()-received
                 if age>150_000_000:v=w=0.;state='STALE_FRAME';controller.speed=0.
                 if not lib.bridge_command(handle,v,w,seq,age):v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
-                if state=='TRACKING':good+=1;loss=0
+                if state in ('TRACKING','RECOVERING_WIDE'):good+=1;loss=0
                 else:loss+=1
-                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad])
+                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.])
                 count+=1
                 if count%30==1:
+                    mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
                     cv2.imwrite(str(root/'latest_camera.jpg'),im)
                     cv2.imwrite(str(root/'latest_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                     if last_wide is not None:cv2.imwrite(str(root/'latest_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))
                     f.flush();print('frame',count,'state',state,'speed',v,'paths',len(paths),flush=True)
                 if loss>=15:end='PERCEPTION_LOSS';break
+    except Exception as exc:
+        error=f'{type(exc).__name__}: {exc}'
+        oom=isinstance(exc,proj.cp.cuda.memory.OutOfMemoryError) or (isinstance(exc,proj.cp.cuda.runtime.CUDARuntimeError) and getattr(exc,'status',None)==2)
+        end='GPU_OOM' if oom else 'CONTROLLER_ERROR'
+        print(error,file=sys.stderr,flush=True)
     finally:
         for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
         lib.bridge_close(handle);proc.close()
-    result=dict(end=end,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,corner_target_kmh=6. if speed>8./3.6+1e-9 else None,scope='camera_only_experimental_moving_trial',full_lap_verified=False)
+    result=dict(end=end,error=error,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,corner_target_kmh=6. if speed>8./3.6+1e-9 else None,scope='camera_only_experimental_moving_trial',full_lap_verified=False)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
+    if error:raise SystemExit(1)
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('root',type=Path);p.add_argument('--seconds',type=float,default=65.)
     p.add_argument('--speed-kmh',type=float,default=1.08)

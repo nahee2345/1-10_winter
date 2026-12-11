@@ -1,6 +1,7 @@
 """CUDA color lookup and integer separable local statistics; CPU component validation retained."""
 import cv2
 import numpy as np
+from cuda_stream_pool import worker_stream
 from stripe_detector import odd,finish
 
 def build_lut():
@@ -90,7 +91,7 @@ class CudaDetector:
         if image.dtype!=np.uint8 or valid.dtype!=np.uint8:raise ValueError('expected uint8 input')
         if polarity not in ('bright','dark'):raise ValueError('explicit floor polarity required')
         cp=self.cp
-        with cp.cuda.Device(self.device),cp.cuda.Stream(non_blocking=True):
+        with worker_stream(cp,self.device):
             im=cp.asarray(np.ascontiguousarray(image));mask=cp.asarray(np.ascontiguousarray(valid))
             return tuple(cp.asnumpy(x) for x in self.raw_device(im,mask,resolution,polarity))
     def raw_device(self,im,mask,resolution,polarity):

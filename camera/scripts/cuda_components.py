@@ -6,6 +6,7 @@ decisions are explicitly checked with the original host implementation.
 import threading
 from functools import partial
 import numpy as np
+from cuda_stream_pool import worker_stream
 from stripe_detector import components,thickness_pixels,finish
 
 KERNEL=r'''
@@ -74,7 +75,7 @@ class CudaComponents:
             self.decision=RankDecision(cp,self,KERNEL)
     def labels(self,mask):
         cp=self.cp;h,w=mask.shape
-        with cp.cuda.Device(self.device),cp.cuda.Stream(non_blocking=True):
+        with worker_stream(cp,self.device):
             binary=cp.asarray(np.ascontiguousarray(mask!=0))
             labels,n=self.label(binary,structure=np.ones((3,3),bool))
             n=int(n)+1
@@ -92,7 +93,7 @@ class CudaComponents:
         return d
     def thickness(self,footprint,threshold):
         cp=self.cp
-        with cp.cuda.Device(self.device),cp.cuda.Stream(non_blocking=True):
+        with worker_stream(cp,self.device):
             d=self.distances(footprint)
             values=d[d>0]
             n=int(values.size)

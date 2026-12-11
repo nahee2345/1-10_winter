@@ -42,6 +42,16 @@ def run():
     v,_,state=c.update([path(.15)],MAX_SPEED,[path(.15,3.)],3_200_000_000)
     assert v==0 and state=='LANE_CONTINUITY_LOST'
     assert command([],MAX_SPEED)[0]==0
+    # Multiple near candidates: resolve only one continuous stripe.
+    assert command([path(.02),path(-.19)],MAX_SPEED,[straight],0.)[2]=='TRACKING'
+    assert command([path(.02),path(-.02)],MAX_SPEED,[straight],0.)[0]==0
+    c=CameraController();c.update([path(0)],MAX_SPEED,[straight],0)
+    for i in range(1,6):
+        v,w,state=c.update([],MAX_SPEED,[straight],i*30_000_000)
+        assert 0<v<=3./3.6 and state=='RECOVERING_WIDE'
+    assert c.update([],MAX_SPEED,[straight],180_000_000)[0]==0
+    assert c.update([],MAX_SPEED,[path(.45,3.)],210_000_000)[0]==0
+    assert c.update([path(0)],MAX_SPEED,[straight],240_000_000)[2]=='TRACKING'
     for bad in (MAX_SPEED+.001,3.,float('nan'),0.):
         try:command([path(0)],bad)
         except ValueError:pass

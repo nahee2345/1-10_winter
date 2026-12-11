@@ -68,9 +68,9 @@ for i in (1,2,3):
     root=base/f'lane_{i}';p=root/'lap_evaluation.json'
     r=json.loads(p.read_text()) if p.is_file() else dict(lane=i,status='BLOCKED',reason='missing completed evaluation')
     if (root/'controller_exit.txt').is_file() and (root/'controller_exit.txt').read_text().strip()!='0':
-        r['status']='FAIL';r['reason']='controller exited with error'
+        r['status']='FAIL';r['reason']=r.get('error') or 'controller exited with error'
     results.append(r)
-summary=dict(straight_length_m=float(sys.argv[3]),target_speed_kmh=float(sys.argv[2]),results=results,all_lanes_pass=all(r['status']=='PASS' for r in results))
+summary=dict(straight_length_m=float(sys.argv[3]),target_speed_kmh=float(sys.argv[2]),results=results,all_lanes_pass=all(r['status']=='PASS' for r in results),all_speed_pass=all(r.get('speed_status')=='PASS' for r in results) if float(sys.argv[2])>8 else None)
 (base/'summary.json').write_text(json.dumps(summary,indent=2))
 print(json.dumps(summary,indent=2));print('Evidence:',base)
 PY

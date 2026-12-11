@@ -1,5 +1,6 @@
 """CUDA Zhang-Suen thinning, exact same deletion lookup as CPU reference."""
 import numpy as np
+from cuda_stream_pool import worker_stream
 from lane_topology import _DELETE_LUT
 
 KERNEL=r'''
@@ -65,7 +66,7 @@ class CudaThinner:
     def _run(self,mask,limit):
         cp=self.cp;h,w=mask.shape
         # Explicit thread-local stream and scratch; scale workers share no buffers.
-        with cp.cuda.Device(self.device),cp.cuda.Stream(non_blocking=True) as stream:
+        with worker_stream(cp,self.device) as stream:
             a=cp.asarray(np.ascontiguousarray(mask>0,dtype=np.uint8))
             b=cp.empty_like(a);grid=((h*w+255)//256,)
             # Four complete iterations per host convergence check. Once stable,
