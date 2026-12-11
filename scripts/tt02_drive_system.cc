@@ -21,6 +21,7 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
   unsigned long serial=0, seen=0;
   std::chrono::steady_clock::duration last{};
   bool ready=false;
+  std::array<double,2> steerTarget{};
  public:
   void Configure(const gz::sim::Entity &e,const std::shared_ptr<const sdf::Element>&,
      gz::sim::EntityComponentManager &,gz::sim::EventManager &) override {
@@ -74,8 +75,10 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
       gz::sim::Joint j(joints[i]);auto pos=j.Position(ecm);
       if(!pos||pos->empty()) continue;
       double target=std::atan2(L*curvature,1-(i==4?1:-1)*T/2*curvature);
-      // Provisional servo tuning: improve tracking under suspension and tire load.
-      double force=std::clamp(12*(target-pos->at(0))-.35*omega[i],-2.,2.);
+      // Restore the last endurance-passing gains; slew target to avoid abrupt load reversals.
+      double maxStep=1.5*std::max(0.,std::chrono::duration<double>(info.dt).count());
+      steerTarget[i-4]+=std::clamp(target-steerTarget[i-4],-maxStep,maxStep);
+      double force=std::clamp(5*(steerTarget[i-4]-pos->at(0))-.1*omega[i],-1.,1.);
       j.SetForce(ecm,{force});
     }
   }
