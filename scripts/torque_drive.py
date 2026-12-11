@@ -1,4 +1,4 @@
-"""Experimental torque controller; not a mechanically constrained differential."""
+"""Experimental torque controller; compliant center shaft approximation."""
 import subprocess, re, time, math
 from motor_reference import Motor
 from drivetrain_reference import Drivetrain
@@ -12,7 +12,8 @@ def speeds():
         match=re.search(r'name: "(?:[^"]*::)?'+n+r'"([\s\S]*?)(?=\n  name:|\Z)',raw)
         if not match: raise RuntimeError('missing encoder '+n)
         v=re.search(r'\bvelocity:\s*([-+\deE.]+)',match[1])
-        out[n]=float(v[1]) if v else 0.
+        if not v: raise RuntimeError('missing velocity '+n)
+        out[n]=float(v[1])
     return [out[n] for n in names]
 def run(duty=.15,duration=5):
     m=Motor();d=Drivetrain();end=time.monotonic()+duration
@@ -21,7 +22,12 @@ def run(duty=.15,duration=5):
             v=speeds()
             _,torque=m.evaluate(duty,sum(v)/4*d.ratio)
             f,r=d.evaluate(sum(v)/4*d.ratio,torque,(v[1]-v[0])/2,(v[3]-v[2])/2)
-            for n,x in zip(names,f[2:]+r[2:]):publish(n,x)
+            front=(v[0]+v[1])/2
+            rear=(v[2]+v[3])/2
+            # Equal and opposite axle coupling; permits left/right differentiation.
+            coupling=max(-.15,min(.15,.02*(front-rear)))
+            torques=[f[2]-coupling/2,f[3]-coupling/2,r[2]+coupling/2,r[3]+coupling/2]
+            for n,x in zip(names,torques):publish(n,x)
     finally:
         for n in names:publish(n,0.)
 if __name__=='__main__':run()
