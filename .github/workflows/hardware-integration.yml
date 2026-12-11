@@ -28,6 +28,7 @@ jobs:
         run: |
           python3 scripts/drivetrain_reference.py
           python3 scripts/motor_reference.py
+          python3 scripts/steering_odometry.py
           python3 -m py_compile scripts/generate_integrated_model.py
           python3 scripts/generate_integrated_model.py
           export GZ_SIM_RESOURCE_PATH="$PWD/models"
@@ -99,6 +100,7 @@ jobs:
             wait_telemetry
             if [ '${{ matrix.turn }}' = physics-endurance ]; then TT02_COMMAND_PERIOD=.1 python3 scripts/test_endurance.py; else python3 scripts/test_physics_drive.py; fi
             python3 scripts/compare_wheel_odometry.py
+            python3 scripts/compare_steering_odometry.py
             exit 0
           fi
           if [ '${{ matrix.turn }}' = torque ] || [ '${{ matrix.turn }}' = full ]; then
