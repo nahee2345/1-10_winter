@@ -11,7 +11,8 @@ from lens_pipeline import Lens,calibration
 from ground_bev import GroundBEV
 from attitude_geometry import rigid,planar_pose
 from directional_tracker import overlay
-from scale_pipeline import ScaleProcessor
+from scale_pipeline import ScaleProcessor,analyse_scale
+from functools import partial
 from local_lane_graph import LocalGraph,combine
 from maneuver_support import describe
 from lane_identity import classify
@@ -48,6 +49,12 @@ class CameraFixture(Node):
         if self.compute_backend=='cuda':
             from cuda_projection import CudaProjection
             self.cuda=CudaProjection()
+        self.scale_worker=analyse_scale
+        self.cuda_topology=self.declare_parameter('cuda_topology',False).value
+        if self.cuda_topology:
+            if self.cuda is None:raise ValueError('cuda_topology requires compute_backend:=cuda')
+            from cuda_topology import CudaThinner
+            self.scale_worker=partial(analyse_scale,thinner=CudaThinner(self.cuda.cp))
         self.debug_images=self.declare_parameter('debug_images',True).value
         self.debug_details=self.declare_parameter('debug_details',True).value
         self.mode=mode;self.size,self.K,self.D=calibration(profile)
@@ -208,7 +215,8 @@ class CameraFixture(Node):
                 near_bev,wide_bev,raw,rect=self.cuda.frame(im,self.lens,valid,near_bev,wide_bev,self.debug_images)
                 self.timing['cuda_projection_ms']=(time.perf_counter()-t0)*1000
                 self.send('image_raw',raw,'bgr8',msg.header);self.send('image_rect',rect,'bgr8',msg.header)
-            outputs=self.processor.run(near_bev,wide_bev,rect,valid,self.polarity)
+            outputs=self.processor.run(near_bev,wide_bev,rect,valid,self.polarity,worker=self.scale_worker)
+            self.timing['cuda_topology']=self.cuda_topology
             self.timing['compute_backend']=self.compute_backend
             self.timing['scale_wall_ms']=(time.perf_counter()-t0)*1000
             self.timing['parallel_scales']=self.parallel_scales

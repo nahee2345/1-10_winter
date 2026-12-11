@@ -54,10 +54,10 @@ def neighbours(p,pixels):
             if dr and dc and ((r+dr,c) in pixels or (r,c+dc) in pixels):continue
             yield q
 
-def inspect(mask,valid,resolution):
+def inspect(mask,valid,resolution,thinner=thin):
     if mask.shape!=valid.shape or mask.ndim!=2 or resolution<=0:raise ValueError("invalid geometry")
     h,w=mask.shape
-    sk=thin((mask>0)&(valid==255))
+    sk=thinner((mask>0)&(valid==255))
     coords=np.argwhere(sk)
     rr,cc=coords.T+1
     padded=np.pad(sk,1)
@@ -114,6 +114,6 @@ def inspect(mask,valid,resolution):
             "junctions":events,"endpoints":ends,"confirmed_lane_count":None,
             "free_space":"UNKNOWN"}
 
-def inspect_both(center,yellow,valid,resolution):
-    a=inspect(center,valid,resolution);b=inspect(yellow,valid,resolution)
+def inspect_both(center,yellow,valid,resolution,thinner=thin):
+    a=inspect(center,valid,resolution,thinner);b=inspect(yellow,valid,resolution,thinner)
     return {"center":a,"boundary":b,"state":"TRANSITION_SUSPECTED" if a["junctions"] or b["junctions"] else "UNKNOWN"}

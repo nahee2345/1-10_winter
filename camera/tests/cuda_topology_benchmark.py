@@ -1,0 +1,94 @@
+"""Actual hardware parity and paired full-scale timing for CUDA topology."""
+import argparse,json,sys,time,subprocess
+from functools import partial
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+import cv2,numpy as np
+from cuda_projection import CudaProjection
+from cuda_topology import CudaThinner
+from ground_bev import GroundBEV
+from lens_pipeline import Lens,calibration
+from lane_topology import thin
+from scale_pipeline import ScaleProcessor,analyse_scale
+from test_scale_parallel_equivalence import equal
+
+def stress(gpu):
+    cases=[]
+    # Exhaustive 3x3 patterns including borders and disconnected pieces.
+    for k in range(512):
+        cases.append(np.array([(k>>i)&1 for i in range(9)],np.uint8).reshape(3,3))
+    for seed in range(20):
+        rng=np.random.default_rng(seed);a=np.zeros((97,129),np.uint8)
+        for _ in range(6):
+            p=rng.integers([0,0],[129,97],size=(4,2)).astype(np.int32)
+            cv2.polylines(a,[p],False,255,int(rng.integers(1,18)))
+        cases.append(a)
+    for a in cases:np.testing.assert_array_equal(gpu(a),thin(a))
+    return len(cases)
+
+def stats(values):
+    a=np.asarray(values,float)
+    return dict(samples=len(a),mean_ms=float(a.mean()),p50_ms=float(np.median(a)),
+                p95_ms=float(np.percentile(a,95)),p99_ms=float(np.percentile(a,99)))
+def run(root,out,repeats):
+    frames=sorted(root.rglob('frame_*.ppm'))
+    if not frames:raise ValueError('actual captured PPM files required')
+    cv2.setNumThreads(1);cv2.cvtColor(np.zeros((8,8,3),np.uint8),cv2.COLOR_BGR2LAB)
+    cuda=CudaProjection();gpu=CudaThinner(cuda.cp)
+    stress_count=stress(gpu);print('exact synthetic skeleton cases:',stress_count,flush=True)
+    size,K,_=calibration();lens=Lens('nominal',str(Path(__file__).resolve().parents[1]/'config/calibration_nominal_synthetic.json'))
+    workers={'cpu_topology':analyse_scale,'cuda_topology':partial(analyse_scale,thinner=gpu)}
+    processors={'near_only':ScaleProcessor(False),'both_parallel':ScaleProcessor(True)}
+    rows=[]
+    try:
+        for mode in ('IDEAL','CALIBRATED'):
+            active=lens if mode=='CALIBRATED' else None
+            intrinsics=lens.K if active else K
+            near=GroundBEV(intrinsics,size,.28,35,1.,.8,.0025)
+            wide=GroundBEV(intrinsics,size,.28,35,3.,1.5,.005)
+            valid=lens.rect_valid if active else np.full(size[::-1],255,np.uint8)
+            for path in frames:
+                im=cv2.imread(str(path))
+                if im is None or im.shape[:2]!=size[::-1]:raise ValueError('invalid captured frame')
+                polarity='dark' if 'white_floor' in path.parts else 'bright'
+                rect=active.rectify(active.inject(im)) if active else im
+                reference=processors['both_parallel'].run(near,wide,rect,valid,polarity)
+                a,b,_,_=cuda.frame(im,active,valid,near,wide,False)
+                equal(reference,processors['both_parallel'].run(a,b,None,valid,polarity,worker=workers['cuda_topology']))
+                for case,processor in processors.items():
+                    dual=wide if case=='both_parallel' else None
+                    for rep in range(repeats):
+                        measured={}
+                        for backend in (list(workers) if rep%2==0 else list(reversed(workers))):
+                            start=time.perf_counter()
+                            a,b,_,_=cuda.frame(im,active,valid,near,dual,False)
+                            results=processor.run(a,b,None,valid,polarity,worker=workers[backend])
+                            end=time.perf_counter()
+                            equal(reference if dual is not None else reference[:1],results)
+                            t={'total_ms':(end-start)*1000}
+                            for result in results:t.update(result['timing'])
+                            measured[backend]=t
+                        rows.append(dict(mode=mode,frame=str(path.relative_to(root)),case=case,repetition=rep,**measured))
+                out.write_text(json.dumps(rows,indent=2,allow_nan=False))
+        summary=dict(sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
+                     device=str(cuda.cp.cuda.runtime.getDeviceProperties(cuda.cp.cuda.Device().id)['name']),
+                     exact_skeleton_cases=stress_count,paired_cases=len(rows),exact_output_parity=True,results={})
+        for mode in ('IDEAL','CALIBRATED'):
+            summary['results'][mode]={}
+            for backend in workers:
+                d={}
+                for case in processors:
+                    items=[r[backend] for r in rows if r['mode']==mode and r['case']==case]
+                    d[case]={k:stats([x[k] for x in items]) for k in sorted(items[0])}
+                mean=(d['near_only']['total_ms']['mean_ms']+d['both_parallel']['total_ms']['mean_ms'])/2
+                d['alternating_estimate']=dict(mean_ms=mean,near_fps=1000/mean,wide_fps=500/mean)
+                summary['results'][mode][backend]=d
+        out.with_name('cuda_topology_summary.json').write_text(json.dumps(summary,indent=2))
+        print(json.dumps(summary,indent=2))
+    finally:
+        for p in processors.values():p.close()
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('frames',type=Path);p.add_argument('output',type=Path)
+    p.add_argument('--repeats',type=int,default=2);a=p.parse_args()
+    if a.repeats<1:raise ValueError('positive repeats required')
+    a.output.parent.mkdir(parents=True,exist_ok=True);run(a.frames,a.output,a.repeats)

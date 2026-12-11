@@ -4,11 +4,11 @@ import time
 from stripe_detector import detect
 from directional_tracker import trace
 from curve_geometry import analyse_paths
-from lane_topology import inspect_both
+from lane_topology import inspect_both,thin
 from lane_recovery import recover
 from local_lane_graph import observations
 
-def analyse_scale(scale,bev,rect,valid,polarity):
+def analyse_scale(scale,bev,rect,valid,polarity,thinner=thin):
     start=time.perf_counter()
     im,mask=bev.project(rect,valid);res=bev.resolution
     t0=time.perf_counter()
@@ -21,7 +21,7 @@ def analyse_scale(scale,bev,rect,valid,polarity):
     white=analyse_paths(paths['paths'],result['center'],mask,res)
     yellow=analyse_paths(yellow_paths['paths'],result['yellow'],mask,res)
     t3=time.perf_counter()
-    top=inspect_both(result['center'],result['yellow'],mask,res)
+    top=inspect_both(result['center'],result['yellow'],mask,res,thinner)
     t4=time.perf_counter()
     rec=recover(white,yellow,mask,res,topology='TRANSITION' if top['state']=='TRANSITION_SUSPECTED' else 'UNKNOWN')
     obs=observations(white,scale,'WHITE')+observations(yellow,scale,'YELLOW')
