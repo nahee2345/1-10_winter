@@ -1,6 +1,7 @@
 #include <gz/sim/System.hh>
 #include <gz/sim/Model.hh>
 #include <gz/sim/Joint.hh>
+#include <gz/math/Vector2.hh>
 #include <gz/plugin/Register.hh>
 #include <gz/transport/Node.hh>
 #include <gz/msgs/twist.pb.h>
@@ -21,7 +22,8 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
   unsigned long serial=0, seen=0;
   std::chrono::steady_clock::duration last{};
   bool ready=false;
-  std::array<double,2> steerTarget{},steerIntegral{};
+  std::array<double,2> steerTarget{};
+  double speedIntegral=0.;
  public:
   void Configure(const gz::sim::Entity &e,const std::shared_ptr<const sdf::Element>&,
      gz::sim::EntityComponentManager &,gz::sim::EventManager &) override {
@@ -41,7 +43,7 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
         joints[i]=model.JointByName(ecm,names[i]);
         if(joints[i]==gz::sim::kNullEntity) return;
         gz::sim::Joint j(joints[i]);
-        j.EnableVelocityCheck(ecm); if(i>=4) j.EnablePositionCheck(ecm);
+        j.EnableVelocityCheck(ecm); if(i>=4){j.EnablePositionCheck(ecm);j.SetEffortLimits(ecm,{gz::math::Vector2d(-1.5,1.5)});j.SetVelocityLimits(ecm,{gz::math::Vector2d(-2.,2.)});}
       }
       ready=true;
     }
@@ -56,15 +58,19 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
     for(size_t i=0;i<joints.size();++i){
       auto q=gz::sim::Joint(joints[i]).Velocity(ecm);
       if(!q||q->empty()||!std::isfinite(q->at(0))) {
-        for(auto e:joints)gz::sim::Joint(e).SetForce(ecm,{0.});
+        for(size_t k=0;k<4;++k)gz::sim::Joint(joints[k]).SetForce(ecm,{0.});
+        for(size_t k=4;k<6;++k)gz::sim::Joint(joints[k]).SetVelocity(ecm,{0.});
         return;
       }
       omega[i]=q->at(0);
     }
     constexpr double radius=.0335, ratio=8.27,L=.257,T=.162;
     double front=(omega[0]+omega[1])/2,rear=(omega[2]+omega[3])/2;
-    double mean=(front+rear)/2, error=v-radius*mean;
-    double duty=std::clamp((.004*ratio*mean)/7.2+1.8*error,-1.,1.);
+    double mean=(front+rear)/2, error=v-radius*rear;
+    const double dt=std::max(0.,std::chrono::duration<double>(info.dt).count());
+    if(std::abs(v)<1e-5) speedIntegral=0.;
+    else speedIntegral=std::clamp(speedIntegral+error*dt,-.45,.45);
+    double duty=std::clamp((.004*ratio*mean)/7.2+2.4*error+1.6*speedIntegral,-1.,1.);
     if(std::abs(v)<1e-5) duty=0.;
     double current=std::clamp((7.2*duty-.004*ratio*mean)/.25,-20.,20.);
     double wheel=.004*current*ratio*.85/4;
@@ -86,16 +92,12 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
       gz::sim::Joint j(joints[i]);auto pos=j.Position(ecm);
       if(!pos||pos->empty()) continue;
       double target=std::atan2(L*curvature,1-(i==4?1:-1)*T/2*curvature);
-      // Restore the last endurance-passing gains; slew target to avoid abrupt load reversals.
-      double maxStep=1.5*std::max(0.,std::chrono::duration<double>(info.dt).count());
+      // Reduced servo model: physical engine computes steering effort;
+      // wheel drive still uses torque commands. No joint state reset.
+      const double maxStep=1.5*dt;
       steerTarget[i-4]+=std::clamp(target-steerTarget[i-4],-maxStep,maxStep);
       const double e=steerTarget[i-4]-pos->at(0);
-      const double dt=std::max(0.,std::chrono::duration<double>(info.dt).count());
-      if(!std::isfinite(e)){j.SetForce(ecm,{0.});continue;}
-      steerIntegral[i-4]=std::clamp(steerIntegral[i-4]+e*dt,-.20,.20);
-      if(std::abs(target)<1e-5 && std::abs(e)<.02)steerIntegral[i-4]=0.;
-      double force=std::clamp(7*e+2*steerIntegral[i-4]-.16*omega[i],-1.5,1.5);
-      j.SetForce(ecm,{force});
+      j.SetVelocity(ecm,{std::isfinite(e)?std::clamp(12*e,-2.,2.):0.});
     }
   }
 };

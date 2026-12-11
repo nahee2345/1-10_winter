@@ -51,6 +51,27 @@ jobs:
           mkdir -p results/integration
           export GZ_SIM_RESOURCE_PATH="$PWD/models"
           export LIBGL_ALWAYS_SOFTWARE=1
+          export GZ_TRANSPORT_RCVHWM=20000
+          export GZ_TRANSPORT_SNDHWM=20000
+          capture() {
+            local topic="$1" out="$2"
+            for attempt in 1 2 3; do
+              echo "Capture $topic attempt $attempt"
+              if timeout 45s gz topic -e -n 1 -t "$topic" > "$out.attempt$attempt" && test -s "$out.attempt$attempt"; then
+                cp "$out.attempt$attempt" "$out"; return 0
+              fi
+              kill -0 "$sim" || return 1
+            done
+            return 1
+          }
+          wait_telemetry() {
+            for attempt in $(seq 1 40); do
+              kill -0 "$collector" || return 1
+              if [ "$(wc -l < results/integration/physical_pose.csv 2>/dev/null || echo 0)" -gt 20 ] && [ "$(wc -l < results/integration/physical_joints.csv 2>/dev/null || echo 0)" -gt 20 ]; then return 0; fi
+              sleep 1
+            done
+            echo 'Independent telemetry not ready'; return 1
+          }
           world=integrated_bench
           if [ '${{ matrix.turn }}' = compliant ]; then world=compliant_bench; fi
           if [ '${{ matrix.turn }}' = torque ]; then world=torque_bench; fi
@@ -66,11 +87,12 @@ jobs:
           if [[ '${{ matrix.turn }}' == physics* ]]; then
             for topic in camera/image scan encoders; do
               echo "Collecting /hardware/$topic"
-              timeout 45s gz topic -e -n 1 -t "/hardware/$topic" > "results/integration/${topic//\//_}.txt"
+              capture "/hardware/$topic" "results/integration/${topic//\//_}.txt"
             done
             g++ -std=c++17 -O2 scripts/measure_steering.cc -o /tmp/measure_steering $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
             /tmp/measure_steering &
-            sleep 2
+            collector=$!
+            wait_telemetry
             if [ '${{ matrix.turn }}' = physics-endurance ]; then TT02_COMMAND_PERIOD=.1 python3 scripts/test_endurance.py; else python3 scripts/test_physics_drive.py; fi
             python3 scripts/compare_wheel_odometry.py
             exit 0
@@ -78,10 +100,11 @@ jobs:
           if [ '${{ matrix.turn }}' = torque ] || [ '${{ matrix.turn }}' = full ]; then
             g++ -std=c++17 -O2 scripts/measure_steering.cc -o /tmp/measure_steering $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
             /tmp/measure_steering &
-            sleep 10
+            collector=$!
+            wait_telemetry
             for topic in camera/image scan encoders; do
               echo "Collecting /hardware/$topic"
-              timeout 45s gz topic -e -n 1 -t "/hardware/$topic" > "results/integration/${topic//\//_}.txt"
+              capture "/hardware/$topic" "results/integration/${topic//\//_}.txt"
             done
             python3 scripts/torque_drive.py
             python3 scripts/test_torque_motion.py
@@ -94,12 +117,12 @@ jobs:
             sleep 1
           done
           for topic in camera/image scan wheel_odometry; do
-            timeout 45s gz topic -e -n 1 -t "/hardware/$topic" > "results/integration/${topic//\//_}.txt"
+            capture "/hardware/$topic" "results/integration/${topic//\//_}.txt"
           done
           g++ -std=c++17 -O2 scripts/measure_steering.cc -o /tmp/measure_steering $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
           /tmp/measure_steering &
           collector=$!
-          sleep 2
+          wait_telemetry
           if [ '${{ matrix.turn }}' = endurance ]; then python3 scripts/test_endurance.py; exit 0; fi
           if [ '${{ matrix.turn }}' = dynamics ] || [ '${{ matrix.turn }}' = compliant ] || [ '${{ matrix.turn }}' = wishbone ]; then
             python3 scripts/test_drive_dynamics.py
