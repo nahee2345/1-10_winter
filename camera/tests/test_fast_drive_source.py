@@ -2,10 +2,16 @@
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from prepare_fast_drive import modify,OLD,NEW
+from prepare_fast_drive import modify,OLD,NEW,clamp_for
 def run():
     source='before\n'+OLD+'\nafter'
     assert modify(source)=='before\n'+NEW+'\nafter'
+    assert modify(source,6)=='before\n'+NEW+'\nafter'
+    assert modify(source,8)=='before\nstd::clamp(msg.linear().x(),-8./3.6,8./3.6)\nafter'
+    for speed in (3,7,9):
+        try:clamp_for(speed)
+        except ValueError:pass
+        else:raise AssertionError('unsupported speed accepted')
     for bad in ('no clamp',OLD+OLD):
         try:modify(bad)
         except ValueError:pass

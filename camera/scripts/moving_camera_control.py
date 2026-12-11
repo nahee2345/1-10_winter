@@ -4,9 +4,9 @@ import numpy as np
 L=.257
 CAMERA_X=.1285
 MAX_K=math.tan(math.radians(28))/L
-MAX_SPEED=6./3.6
+MAX_SPEED=8./3.6
 def command(paths,speed=.30):
-    if not math.isfinite(speed) or not 0<speed<=MAX_SPEED:raise ValueError('test speed must be <=6km/h')
+    if not math.isfinite(speed) or not 0<speed<=MAX_SPEED:raise ValueError('test speed must be <=8km/h')
     # Stay with central observed stripe; stop rather than switch to adjacent stripe.
     candidates=[]
     for p in paths:

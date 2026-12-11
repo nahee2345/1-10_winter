@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 speed="${1:-3}"
-case "$speed" in 3|6) ;; *) echo 'speed must be 3 or 6 km/h' >&2;exit 2;; esac
+case "$speed" in 3|6|8) ;; *) echo 'speed must be 3, 6 or 8 km/h' >&2;exit 2;; esac
 export TT02_TEST_SPEED_KMH="$speed"
 mkdir -p "$PWD/gpu_results"
 base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_XXXXXXXX")"
