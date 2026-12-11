@@ -17,7 +17,7 @@ def run():
         v,w,state=command([path(offset)],MAX_SPEED)
         assert state=='TRACKING' and v==MAX_SPEED and abs(w)<=v*MAX_K+1e-12
     assert command([],MAX_SPEED)[0]==0
-    for bad in (MAX_SPEED+.001,1.,float('nan'),0.):
+    for bad in (MAX_SPEED+.001,2.,float('nan'),0.):
         try:command([path(0)],bad)
         except ValueError:pass
         else:raise AssertionError('invalid speed accepted')

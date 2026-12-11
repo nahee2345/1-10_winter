@@ -19,6 +19,8 @@ def run(root,seconds,speed=.30):
     if not 0<speed<=MAX_SPEED:raise ValueError('invalid target speed')
     meta=json.loads((root/'mount.json').read_text())
     if meta['mode']!='MOVING_EXPERIMENTAL':raise ValueError('not moving test world')
+    if speed>float(meta.get('drive_speed_limit_mps',1.))+1e-9:
+        raise ValueError('requested speed exceeds compiled drive limit; rebuild matching test world')
     cv2.setNumThreads(1)
     lens=Lens('nominal',str(ROOT/'config/calibration_nominal_synthetic.json'))
     extent=tuple(meta['self_exclusion_m'])

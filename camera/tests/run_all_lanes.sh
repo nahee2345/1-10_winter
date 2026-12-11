@@ -2,7 +2,11 @@
 # Independent fresh physics run per lane, unique outputs, no pose feedback.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-base="$(mktemp -d "$PWD/gpu_results/moving_oval_3kmh_XXXXXXXX")"
+speed="${1:-3}"
+case "$speed" in 3|6) ;; *) echo 'speed must be 3 or 6 km/h' >&2;exit 2;; esac
+export TT02_TEST_SPEED_KMH="$speed"
+mkdir -p "$PWD/gpu_results"
+base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_XXXXXXXX")"
 pid=
 cleanup(){
     if [[ -n "$pid" ]]; then
@@ -23,7 +27,7 @@ for lane in 1 2 3; do
     out="$base/lane_$lane";mkdir -p "$out"
     export TT02_PARTITION="tt02-$(basename "$base")-lane-$lane"
     export GZ_PARTITION="$TT02_PARTITION"
-    echo "=== Lane $lane / 3 km/h ==="
+    echo "=== Lane $lane / $speed km/h ==="
     setsid bash camera/tests/run_moving_oval.sh "$lane" "$out" >"$out/gazebo.log" 2>&1 &
     pid=$!
     ready=0
@@ -37,7 +41,7 @@ for lane in 1 2 3; do
     if [[ "$ready" == 1 ]]; then
         # Record failure without skipping remaining independent lanes.
         set +e
-        python camera/tests/drive_moving_oval.py "$out" --speed-kmh 3 --seconds 30 2>&1 | tee "$out/controller.log"
+        python camera/tests/drive_moving_oval.py "$out" --speed-kmh "$speed" --seconds 30 2>&1 | tee "$out/controller.log"
         rc=${PIPESTATUS[0]}
         set -e
         printf '%s\n' "$rc" >"$out/controller_exit.txt"
@@ -50,7 +54,7 @@ for lane in 1 2 3; do
     fi
     cleanup
 done
-python - "$base" <<'PY'
+python - "$base" "$speed" <<'PY'
 import json,sys
 from pathlib import Path
 base=Path(sys.argv[1]);results=[]
@@ -60,7 +64,7 @@ for i in (1,2,3):
     if (root/'controller_exit.txt').is_file() and (root/'controller_exit.txt').read_text().strip()!='0':
         r['status']='FAIL';r['reason']='controller exited with error'
     results.append(r)
-summary=dict(target_speed_kmh=3,results=results,all_lanes_pass=all(r['status']=='PASS' for r in results))
+summary=dict(target_speed_kmh=float(sys.argv[2]),results=results,all_lanes_pass=all(r['status']=='PASS' for r in results))
 (base/'summary.json').write_text(json.dumps(summary,indent=2))
 print(json.dumps(summary,indent=2));print('Evidence:',base)
 PY

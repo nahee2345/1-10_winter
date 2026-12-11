@@ -16,9 +16,20 @@ python camera/scripts/build_moving_oval.py "$hw" "$out" --lane "$lane"
 set +u
 source /opt/ros/jazzy/setup.bash
 set -u
-cmake -S "$hw/scripts/drive_build" -B "$hw/build/tt02_drive"
-cmake --build "$hw/build/tt02_drive" -j2
-export GZ_SIM_SYSTEM_PLUGIN_PATH="$hw/build/tt02_drive${GZ_SIM_SYSTEM_PLUGIN_PATH:+:$GZ_SIM_SYSTEM_PLUGIN_PATH}"
+case "${TT02_TEST_SPEED_KMH:-3}" in
+  3)
+    cmake -S "$hw/scripts/drive_build" -B "$hw/build/tt02_drive"
+    cmake --build "$hw/build/tt02_drive" -j2
+    export GZ_SIM_SYSTEM_PLUGIN_PATH="$hw/build/tt02_drive${GZ_SIM_SYSTEM_PLUGIN_PATH:+:$GZ_SIM_SYSTEM_PLUGIN_PATH}"
+    ;;
+  6)
+    python camera/scripts/prepare_fast_drive.py "$hw" "$out"
+    cmake -S "$out/experimental_drive" -B "$out/experimental_drive/build"
+    cmake --build "$out/experimental_drive/build" -j2
+    test -s "$out/experimental_drive/build/libtt02_drive.so"
+    ;;
+  *) echo 'test speed must be 3 or 6 km/h' >&2;exit 2;;
+esac
 export GZ_SIM_RESOURCE_PATH="$hw/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
 export GZ_PARTITION="${TT02_PARTITION:-tt02-camera-moving-oval}"
 gz sdf -k "$out/moving_oval.sdf"
