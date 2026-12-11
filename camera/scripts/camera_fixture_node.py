@@ -57,12 +57,14 @@ class CameraFixture(Node):
             self.scale_worker=partial(analyse_scale,thinner=CudaThinner(self.cuda.cp))
         self.detector=None
         self.cuda_fused=self.declare_parameter('cuda_fused',False).value
+        self.cuda_rolling=self.declare_parameter('cuda_rolling',False).value
         self.cuda_segmentation=self.declare_parameter('cuda_segmentation',False).value
         if self.cuda_segmentation:
             if self.cuda is None:raise ValueError('cuda_segmentation requires compute_backend:=cuda')
             from cuda_segmentation import CudaDetector
-            self.detector=CudaDetector(self.cuda.cp)
+            self.detector=CudaDetector(self.cuda.cp,rolling=self.cuda_rolling)
             self.scale_worker=partial(self.scale_worker,detector=self.detector)
+        if self.cuda_rolling and self.detector is None:raise ValueError('cuda_rolling requires cuda_segmentation')
         if self.cuda_fused and self.detector is None:raise ValueError('cuda_fused requires cuda_segmentation')
         self.native_tracker=self.declare_parameter('native_tracker',False).value
         if self.native_tracker:
@@ -232,6 +234,7 @@ class CameraFixture(Node):
             self.timing['cuda_topology']=self.cuda_topology
             self.timing['cuda_segmentation']=self.cuda_segmentation
             self.timing['cuda_fused']=self.cuda_fused
+            self.timing['cuda_rolling']=self.cuda_rolling
             self.timing['native_tracker']=self.native_tracker
             self.timing['compute_backend']=self.compute_backend
             self.timing['scale_wall_ms']=(time.perf_counter()-t0)*1000

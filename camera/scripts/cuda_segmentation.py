@@ -71,10 +71,16 @@ extern "C" __global__ void classify(const unsigned int* color,const int* sums,
 '''
 
 class CudaDetector:
-    def __init__(self,cp):
+    def __init__(self,cp,rolling=False,lut=None):
         self.cp=cp;self.device=cp.cuda.Device().id
-        self.lut=cp.asarray(build_lut())
+        self.lut=cp.asarray(build_lut()) if lut is None else lut
+        if self.lut.dtype!=cp.uint32 or self.lut.shape!=(256**3,) or self.lut.device.id!=self.device:
+            raise ValueError('invalid device color lookup')
+        self.rolling=bool(rolling)
         self.kernels=tuple(cp.RawKernel(KERNEL,k,options=('--fmad=false','--prec-div=true')) for k in ('encode','horizontal','classify'))
+        if self.rolling:
+            from cuda_window_roll import KERNEL as ROLL
+            self.roll=tuple(cp.RawKernel(ROLL,k,options=('--fmad=false','--prec-div=true')) for k in ('horizontal_roll','classify_roll'))
         cp.cuda.get_current_stream().synchronize()
         # Compile before the first measured frame.
         self.raw(np.zeros((3,3,3),np.uint8),np.full((3,3),255,np.uint8),.005,'bright')
@@ -106,8 +112,14 @@ class CudaDetector:
         color=cp.empty(n,cp.uint32);sums=cp.empty((n,3),cp.int32)
         gray=cp.empty((h,w),cp.uint8);center=cp.empty_like(gray);edge=cp.empty_like(gray)
         self.kernels[0](grid,block,(im,mask,self.lut,color,np.int32(n)))
-        self.kernels[1](grid,block,(color,sums,*dims))
-        self.kernels[2](grid,block,(color,sums,gray,center,edge,*dims,np.int32(polarity=='bright'),np.float64(1./(k*k))))
+        args=(color,sums,gray,center,edge,*dims,np.int32(polarity=='bright'),np.float64(1./(k*k)))
+        if self.rolling:
+            horizontal=h*((w+15)//16);vertical=((h+15)//16)*w
+            self.roll[0](((horizontal+255)//256,),block,(color,sums,*dims))
+            self.roll[1](((vertical+255)//256,),block,args)
+        else:
+            self.kernels[1](grid,block,(color,sums,*dims))
+            self.kernels[2](grid,block,args)
         return center,edge,gray
     def __call__(self,image,valid,resolution,polarity='bright'):
         center,edge,gray=self.raw(image,valid,resolution,polarity)
