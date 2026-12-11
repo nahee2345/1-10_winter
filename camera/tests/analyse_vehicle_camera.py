@@ -6,6 +6,7 @@ import cv2,numpy as np
 from functools import partial
 from lens_pipeline import Lens,calibration
 from ground_bev import GroundBEV
+from self_occlusion import fixture_exclusion
 from cuda_projection import CudaProjection
 from cuda_segmentation import CudaDetector
 from cuda_components import CudaComponents
@@ -15,7 +16,7 @@ from scale_pipeline import ScaleProcessor,analyse_scale
 from directional_tracker import overlay
 ROOT=Path(__file__).resolve().parents[1]
 
-def run(root,mode,backend):
+def run(root,mode,backend,self_mask=False):
     meta=json.loads((root/'mount.json').read_text())
     rows=list(csv.DictReader((root/'frames.csv').open()))
     valid=[r for r in rows if r['valid']=='1']
@@ -27,8 +28,9 @@ def run(root,mode,backend):
     size,K,_=calibration();cv2.setNumThreads(1)
     lens=Lens('nominal',str(ROOT/'config/calibration_nominal_synthetic.json')) if mode=='CALIBRATED' else None
     if lens:K=lens.K
-    near=GroundBEV(K,size,meta['height_m'],meta['pitch_deg'],1.,.8,.0025)
-    wide=GroundBEV(K,size,meta['height_m'],meta['pitch_deg'],3.,1.5,.005)
+    extent=fixture_exclusion(meta) if self_mask else None
+    near=GroundBEV(K,size,meta['height_m'],meta['pitch_deg'],1.,.8,.0025,self_exclusion=extent)
+    wide=GroundBEV(K,size,meta['height_m'],meta['pitch_deg'],3.,1.5,.005,self_exclusion=extent)
     mask=lens.rect_valid if lens else np.full(size[::-1],255,np.uint8)
     processor=ScaleProcessor(True);worker=analyse_scale
     if backend=='cuda':
@@ -36,7 +38,7 @@ def run(root,mode,backend):
         components=CudaComponents(proj.cp,batched=True,paired=True,joint=True,rank_only=True)
         worker=partial(analyse_scale,thinner=CudaThinner(proj.cp,paired=True,cropped=True),
             detector=det,tracker=NativeTracker(compact=True),finisher=components.finish)
-    output=root/(mode.lower()+'_'+backend);output.mkdir(exist_ok=True)
+    output=root/(mode.lower()+'_'+backend+('_self_mask' if self_mask else ''));output.mkdir(exist_ok=True)
     results=[]
     try:
         for i,path in enumerate(files):
@@ -79,11 +81,12 @@ def run(root,mode,backend):
         wide_white_observed=sum(x['wide']['white_paths']>0 for x in results),
         dual_debug_mean_ms=float(np.mean([x['dual_debug_ms'] for x in results])),
         stationary_only=True,full_rate_processing_test=False,ros_test=False,
-        self_occlusion_certified=False,results=results)
+        self_occlusion_certified=False,self_exclusion_m=extent,results=results)
     (output/'summary.json').write_text(json.dumps(summary,indent=2))
     print(json.dumps(summary,indent=2))
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('root',type=Path)
     p.add_argument('--mode',choices=['IDEAL','CALIBRATED'],default='IDEAL')
     p.add_argument('--backend',choices=['cpu','cuda'],default='cuda')
-    a=p.parse_args();run(a.root,a.mode,a.backend)
+    p.add_argument('--self-mask',action='store_true')
+    a=p.parse_args();run(a.root,a.mode,a.backend,a.self_mask)

@@ -1,9 +1,10 @@
 """Metric inverse perspective mapping; x forward, y left; camera ground projection origin."""
 import cv2
 import numpy as np
+from self_occlusion import exclude_self
 
 class GroundBEV:
-    def __init__(self,K,size,height,pitch_deg,forward,lateral,resolution,optical_from_ground=None):
+    def __init__(self,K,size,height,pitch_deg,forward,lateral,resolution,optical_from_ground=None,self_exclusion=None):
         self.K=np.asarray(K,float);self.size=tuple(size)
         if not np.isfinite(self.K).all() or min(height,forward,lateral,resolution)<=0: raise ValueError("invalid geometry")
         self.resolution=resolution
@@ -32,6 +33,8 @@ class GroundBEV:
             v=self.K[1,1]*down/z+self.K[1,2]
         w,h=self.size
         self.geometric=(z>0)&(u>=0)&(u<w-1)&(v>=0)&(v<h-1)
+        self.self_excluded=exclude_self(x,y,self_exclusion)
+        self.geometric &= ~self.self_excluded
         self.mx=np.where(self.geometric,u,-1).astype(np.float32)
         self.my=np.where(self.geometric,v,-1).astype(np.float32)
         self.maps=cv2.convertMaps(self.mx,self.my,cv2.CV_16SC2)

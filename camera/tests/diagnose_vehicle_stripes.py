@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 from lens_pipeline import Lens,calibration
 from ground_bev import GroundBEV
+from self_occlusion import fixture_exclusion
 from stripe_detector import detect,component_labels,component_footprints,thickness_pixels
 from directional_tracker import trace,overlay
 from compact_tracker import prepare_compact
@@ -77,13 +78,14 @@ def strip_report(im,result,valid,res):
                 filtered_px=int(np.count_nonzero(result['center'][good]))))
     return records
 
-def run(root,sample):
+def run(root,sample,self_mask=False):
     meta=json.loads((root/'mount.json').read_text())
     image=cv2.imread(str(root/sample))
     size,K,_=calibration()
     if image is None or image.shape[:2]!=size[::-1]:raise ValueError('invalid captured frame')
     cv2.setNumThreads(1)
-    out=root/'diagnostics';out.mkdir(exist_ok=True)
+    extent=fixture_exclusion(meta) if self_mask else None
+    out=root/('diagnostics_self_mask' if self_mask else 'diagnostics');out.mkdir(exist_ok=True)
     lens=Lens('nominal',str(ROOT/'config/calibration_nominal_synthetic.json'))
     gpu=CudaProjection();det=CudaDetector(gpu.cp,rolling=True)
     filt=CudaComponents(gpu.cp,batched=True,paired=True,joint=True,rank_only=True)
@@ -93,8 +95,8 @@ def run(root,sample):
         active=lens if mode=='CALIBRATED' else None
         rect=active.rectify(active.inject(image)) if active else image
         valid=active.rect_valid if active else np.full(size[::-1],255,np.uint8)
-        near=GroundBEV(active.K if active else K,size,meta['height_m'],meta['pitch_deg'],1.,.8,.0025)
-        wide=GroundBEV(active.K if active else K,size,meta['height_m'],meta['pitch_deg'],3.,1.5,.005)
+        near=GroundBEV(active.K if active else K,size,meta['height_m'],meta['pitch_deg'],1.,.8,.0025,self_exclusion=extent)
+        wide=GroundBEV(active.K if active else K,size,meta['height_m'],meta['pitch_deg'],3.,1.5,.005,self_exclusion=extent)
         a,b,_,_=gpu.frame(image,active,valid,near,wide,False,detector=det)
         report[mode]={}
         for name,bev,g in [('near',near,a),('wide',wide,b)]:
@@ -104,6 +106,7 @@ def run(root,sample):
             paths=native(actual['center'],g.mask,res)
             info=components_report(cpu,mask,res)
             info['cpu_gpu_pixel_equal']={key:bool(np.array_equal(cpu[key],actual[key])) for key in ('center_raw','center','yellow_raw','yellow')}
+            info['self_exclusion_m']=extent
             info['cpu_gpu_bev_equal']=bool(np.array_equal(im,g.im) and np.array_equal(mask,g.mask))
             info['gpu_path_anchors_y_m']=[p['anchor_y_m'] for p in paths['paths']]
             info['straight_band_samples']=strip_report(im,cpu,mask,res)
@@ -120,4 +123,5 @@ def run(root,sample):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('root',type=Path);p.add_argument('--sample',default='frame_0.ppm')
-    a=p.parse_args();run(a.root,a.sample)
+    p.add_argument('--self-mask',action='store_true')
+    a=p.parse_args();run(a.root,a.sample,a.self_mask)
