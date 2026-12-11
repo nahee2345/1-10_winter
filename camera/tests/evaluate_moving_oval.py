@@ -73,8 +73,8 @@ def evaluate(root):
     target=run.get('target_speed_kmh')
     actual=first_lap_distance/first_lap_seconds*3.6 if first_lap_seconds else None
     adaptive=target is not None and target>8.
-    stage67=run.get('profile')=='stage67'
-    accuracy=run.get('profile') in ('accuracy','stage66','stage60_baseline','stage67')
+    stage67=run.get('profile') in ('stage67','stage68')
+    accuracy=run.get('profile') in ('accuracy','stage66','stage60_baseline','stage67','stage68')
     required_laps=3 if adaptive or accuracy else 1
     error_limit=.08 if accuracy else (.125 if adaptive else .225)
     def stats(values):
@@ -112,7 +112,7 @@ def evaluate(root):
         processed_frames=run.get('processed'),tracking_frames=run.get('tracking'),
         criterion=f'{required_laps} forward laps, lane center error <= {error_limit}m, pose step <= .20m, gap <= .25s, time-limit termination',
         accuracy_note='Accuracy profile: 3 laps, global error <=8cm; straight max <=5cm, RMS <=2cm, heading p95 <=3deg, deadband center crossings <=2 per 10m; speed diagnostic only.' if accuracy else None,
-        speed_note='Stage67: diagnostic straight p95 >=9 and corner p95 <= radius-specific theoretical reference +0.5 km/h; not a geometry PASS criterion.' if stage67 else '10 profile: independent p95 straight >=9 and corner <=6.5 km/h (provisional tolerances); not a lane geometry PASS criterion. Pose-based speed and center error do not prove footprint clearance.')
+        speed_note='Stage67/68: diagnostic straight p95 >=9 and corner p95 <= radius-specific theoretical reference +0.5 km/h; not a geometry PASS criterion.' if stage67 else '10 profile: independent p95 straight >=9 and corner <=6.5 km/h (provisional tolerances); not a lane geometry PASS criterion. Pose-based speed and center error do not prove footprint clearance.')
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('root',type=Path);a=p.parse_args()
     report=evaluate(a.root);(a.root/'lap_evaluation.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))

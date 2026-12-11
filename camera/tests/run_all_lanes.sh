@@ -30,7 +30,11 @@ case "$profile" in
     [[ "$speed" == 10 && "$straight" == 15 ]] || { echo 'stage67 requires 10 km/h and 15 m' >&2;exit 2; }
     export TT02_TEST_INNER_RADIUS_M=.50
     seconds=120;args+=(--stage67);;
-  *) echo 'profile must be legacy, accuracy, stage60, stage66 or stage67' >&2;exit 2;;
+  stage68)
+    [[ "$speed" == 10 && "$straight" == 15 ]] || { echo 'stage68 requires 10 km/h and 15 m' >&2;exit 2; }
+    export TT02_TEST_INNER_RADIUS_M=.50
+    seconds=120;args+=(--stage68);;
+  *) echo 'profile must be legacy, accuracy, stage60, stage66, stage67 or stage68' >&2;exit 2;;
 esac
 mkdir -p "$PWD/gpu_results"
 base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_${straight}m_${profile}_XXXXXXXX")"
