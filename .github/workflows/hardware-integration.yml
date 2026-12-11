@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        turn: [left, right, dynamics, compliant, endurance, torque, wishbone, full, physics, physics-endurance]
+        turn: [left, right, dynamics, compliant, endurance, torque, wishbone, full, physics, physics-endurance, physics-max-left, physics-max-right]
     steps:
       - uses: actions/checkout@v4
       - name: Install Harmonic
@@ -98,6 +98,11 @@ jobs:
             /tmp/measure_steering &
             collector=$!
             wait_telemetry
+            if [[ '${{ matrix.turn }}' == physics-max-* ]]; then
+              turn='${{ matrix.turn }}'
+              python3 scripts/test_integrated_max_steering.py "${turn##*-}"
+              exit 0
+            fi
             if [ '${{ matrix.turn }}' = physics-endurance ]; then TT02_COMMAND_PERIOD=.1 python3 scripts/test_endurance.py; else python3 scripts/test_physics_drive.py; fi
             python3 scripts/compare_wheel_odometry.py
             python3 scripts/compare_steering_odometry.py
