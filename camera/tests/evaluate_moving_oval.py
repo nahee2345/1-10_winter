@@ -2,17 +2,21 @@
 import argparse,csv,json,math
 from pathlib import Path
 
-def progress(x,y,r=1.):
-    if x>2:return 4+r*(math.atan2(y,x-2)+math.pi/2)
-    if x< -2:return 8+math.pi*r+r*((math.atan2(y,x+2)-math.pi/2)%(2*math.pi))
-    return x+2 if y<0 else 4+math.pi*r+2-x
+def progress(x,y,r=1.,straight=4.):
+    half=straight/2
+    if x>half:return straight+r*(math.atan2(y,x-half)+math.pi/2)
+    if x< -half:return 2*straight+math.pi*r+r*((math.atan2(y,x+half)-math.pi/2)%(2*math.pi))
+    return x+half if y<0 else straight+math.pi*r+half-x
 
 def evaluate(root):
     meta=json.loads((root/'mount.json').read_text())
     lane=int(meta.get('lane',2));r=float(meta.get('lane_radius_m',1.))
     if lane not in (1,2,3) or abs(r-(.55,1.,1.45)[lane-1])>1e-9:
         raise ValueError('invalid target lane')
-    lap=8+2*math.pi*r
+    length=float(meta.get('track',{}).get('straight_length_m',4.))
+    if length not in (4.,15.):raise ValueError('unsupported track straight length')
+    half=length/2
+    lap=2*length+2*math.pi*r
     if not all((root/f).is_file() for f in ('poses.csv','perception.csv','run_summary.json')):
         return dict(status='BLOCKED',lane=lane,reason='missing run evidence')
     run=json.loads((root/'run_summary.json').read_text())
@@ -28,7 +32,7 @@ def evaluate(root):
     for p in rows:
         x,y=float(p['x']),float(p['y']);ts=int(p['stamp_ns'])
         if not math.isfinite(x+y):return dict(status='FAIL',lane=lane,reason='nonfinite pose')
-        q=progress(x,y,r)%lap
+        q=progress(x,y,r,length)%lap
         if prev is not None:
             dt=(ts-last_stamp)/1e9
             if dt<=0:return dict(status='FAIL',lane=lane,reason='nonmonotonic pose time')
@@ -39,13 +43,13 @@ def evaluate(root):
                 first_lap_seconds=(last_stamp-first_stamp)/1e9+dt*fraction
                 first_lap_distance=distance+step*fraction
             mid_x=(x+last[0])/2
-            if abs(mid_x)<1.:straight_speeds.append(step/dt*3.6)
-            elif abs(mid_x)>2.15:corner_speeds.append(step/dt*3.6)
+            if abs(mid_x)<half-1.:straight_speeds.append(step/dt*3.6)
+            elif abs(mid_x)>half+.15:corner_speeds.append(step/dt*3.6)
             travel+=dq;distance+=step
             max_step=max(max_step,step);max_gap=max(max_gap,dt)
         else:start=(x,y)
         prev=q;last=(x,y);last_stamp=ts
-        max_error=max(max_error,abs(math.hypot(max(abs(x)-2,0),y)-r))
+        max_error=max(max_error,abs(math.hypot(max(abs(x)-half,0),y)-r))
     duration=(last_stamp-first_stamp)/1e9
     target=run.get('target_speed_kmh')
     actual=first_lap_distance/first_lap_seconds*3.6 if first_lap_seconds else None
@@ -63,7 +67,7 @@ def evaluate(root):
     status='PASS' if (first_lap_seconds is not None and travel>=required_laps*lap and max_error<=error_limit
         and max_step<=.20 and max_gap<=.25 and math.hypot(start[0],start[1]+r)<=.225
         and run.get('end')=='TIME_LIMIT') else 'FAIL'
-    return dict(status=status,lane=lane,radius_m=r,pose_samples=len(rows),
+    return dict(status=status,lane=lane,radius_m=r,straight_length_m=length,pose_samples=len(rows),
         target_speed_kmh=target,actual_first_lap_mean_kmh=actual,
         required_laps=required_laps,lane_error_limit_m=error_limit,straight_speed=straight,corner_speed=corner,speed_status=speed_status,
         actual_trial_mean_kmh=distance/duration*3.6,first_lap_seconds=first_lap_seconds,

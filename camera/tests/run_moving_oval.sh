@@ -11,7 +11,7 @@ sha=dd78a690162a3a9d5c4615c1078171af5c755e3e
 git fetch origin production/hardware-integration
 if [[ ! -e "$hw" ]]; then git worktree add --detach "$hw" "$sha"; fi
 test "$(git -C "$hw" rev-parse HEAD)" = "$sha"
-python camera/scripts/build_moving_oval.py "$hw" "$out" --lane "$lane"
+python camera/scripts/build_moving_oval.py "$hw" "$out" --lane "$lane" --straight-m "${TT02_TEST_STRAIGHT_M:-4}"
 # ROS vendor CMake discovery is for original hardware drive plugin only.
 set +u
 source /opt/ros/jazzy/setup.bash

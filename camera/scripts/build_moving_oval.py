@@ -1,22 +1,40 @@
 """Prepare a moving TT-02 on the original pinned Level 1 road."""
-import argparse,copy,json,subprocess,sys
+import argparse,copy,importlib.util,json,shutil,subprocess,sys
 from pathlib import Path
 import xml.etree.ElementTree as E
 from build_oval_camera_fixture import HARDWARE_SHA
 from build_vehicle_camera_fixture import ROOT,put
 
-def build(hw,out,lane=2):
+def build(hw,out,lane=2,straight=4.):
+    if straight not in (4.,15.):raise ValueError('straight must be 4 or 15 m')
     if lane not in (1,2,3):raise ValueError('invalid lane')
     sha=subprocess.check_output(['git','-C',str(hw),'rev-parse','HEAD'],text=True).strip()
     if sha!=HARDWARE_SHA:raise ValueError('hardware revision mismatch')
     for script in ('generate_integrated_model.py','generate_hardware_variants.py','generate_wishbone.py',
                    'generate_full_hardware.py','generate_physics_drive.py','generate_level1_oval.py'):
         subprocess.run([sys.executable,str(hw/'scripts'/script)],cwd=hw,check=True)
-    tree=E.parse(hw/'worlds/level1_oval_3lane_fixed.sdf')
+    fixture=hw
+    if straight!=4.:
+        fixture=out/'track_fixture'
+        (fixture/'worlds').mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(hw/'worlds/physics_fixed_arm_bench.sdf',fixture/'worlds/physics_fixed_arm_bench.sdf')
+        spec=importlib.util.spec_from_file_location('pinned_oval_generator',hw/'scripts/generate_level1_oval.py')
+        generator=importlib.util.module_from_spec(spec);spec.loader.exec_module(generator)
+        generator.ROOT=fixture
+        generator.STRAIGHT=straight
+        generator.WIDTH+=straight-4.
+        generator.generate('fixed')
+    tree=E.parse(fixture/'worlds/level1_oval_3lane_fixed.sdf')
+    if straight!=4.:
+        ground=tree.find("world/model[@name='ground']")
+        prefix='model://level1_oval_3lane/'
+        for element in ground.iter():
+            if element.text and element.text.startswith(prefix):
+                element.text=(fixture/'models/level1_oval_3lane'/element.text[len(prefix):]).resolve().as_uri()
     world=tree.find('world');vehicle=world.find("model[@name='tt02_bumperless']")
-    track=json.loads((hw/'results/track_level1/track_report.json').read_text())
+    track=json.loads((fixture/'results/track_level1/track_report.json').read_text())
     radii=track['lane_center_radii_m']
-    if radii!=[.55,1.,1.45] or track['straight_length_m']!=4.:raise ValueError('unexpected track')
+    if radii!=[.55,1.,1.45] or track['straight_length_m']!=straight:raise ValueError('unexpected track')
     radius=radii[lane-1]
     spawn=list(map(float,vehicle.findtext('pose').split()))
     if spawn!=[0.,-1.,.0355,0.,0.,0.]:raise ValueError('unexpected original spawn')
@@ -46,4 +64,5 @@ def build(hw,out,lane=2):
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('hardware',type=Path);p.add_argument('out',type=Path)
     p.add_argument('--lane',type=int,choices=[1,2,3],default=2)
-    a=p.parse_args();build(a.hardware.resolve(),a.out.resolve(),a.lane)
+    p.add_argument('--straight-m',type=float,choices=[4.,15.],default=4.)
+    a=p.parse_args();build(a.hardware.resolve(),a.out.resolve(),a.lane,a.straight_m)

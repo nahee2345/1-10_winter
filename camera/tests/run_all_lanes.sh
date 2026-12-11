@@ -5,10 +5,14 @@ cd "$(dirname "$0")/../.."
 speed="${1:-3}"
 case "$speed" in 3|6|8|10) ;; *) echo 'speed must be 3, 6, 8 or 10 km/h' >&2;exit 2;; esac
 export TT02_TEST_SPEED_KMH="$speed"
+straight="${2:-4}"
+case "$straight" in 4|15) ;; *) echo "straight must be 4 or 15 m" >&2;exit 2;; esac
+export TT02_TEST_STRAIGHT_M="$straight"
 seconds=30
 if [[ "$speed" == 10 ]]; then seconds=45; fi
+if [[ "$straight" == 15 ]]; then seconds=90; fi
 mkdir -p "$PWD/gpu_results"
-base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_XXXXXXXX")"
+base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_${straight}m_XXXXXXXX")"
 pid=
 cleanup(){
     if [[ -n "$pid" ]]; then
@@ -29,7 +33,7 @@ for lane in 1 2 3; do
     out="$base/lane_$lane";mkdir -p "$out"
     export TT02_PARTITION="tt02-$(basename "$base")-lane-$lane"
     export GZ_PARTITION="$TT02_PARTITION"
-    echo "=== Lane $lane / $speed km/h ==="
+    echo "=== Lane $lane / $speed km/h / $straight m straight ==="
     setsid bash camera/tests/run_moving_oval.sh "$lane" "$out" >"$out/gazebo.log" 2>&1 &
     pid=$!
     ready=0
@@ -56,7 +60,7 @@ for lane in 1 2 3; do
     fi
     cleanup
 done
-python - "$base" "$speed" <<'PY'
+python - "$base" "$speed" "$straight" <<'PY'
 import json,sys
 from pathlib import Path
 base=Path(sys.argv[1]);results=[]
@@ -66,7 +70,7 @@ for i in (1,2,3):
     if (root/'controller_exit.txt').is_file() and (root/'controller_exit.txt').read_text().strip()!='0':
         r['status']='FAIL';r['reason']='controller exited with error'
     results.append(r)
-summary=dict(target_speed_kmh=float(sys.argv[2]),results=results,all_lanes_pass=all(r['status']=='PASS' for r in results))
+summary=dict(straight_length_m=float(sys.argv[3]),target_speed_kmh=float(sys.argv[2]),results=results,all_lanes_pass=all(r['status']=='PASS' for r in results))
 (base/'summary.json').write_text(json.dumps(summary,indent=2))
 print(json.dumps(summary,indent=2));print('Evidence:',base)
 PY
