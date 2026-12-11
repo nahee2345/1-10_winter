@@ -256,6 +256,7 @@ class CameraFixture(Node):
             self.timing['cuda_components']=self.cuda_components
             self.timing['cuda_component_paired']=self.cuda_component_paired
             self.timing['cuda_component_batch']=self.cuda_component_batch
+            self.timing['cuda_component_joint']=self.cuda_component_joint
             self.timing['cuda_topology']=self.cuda_topology
             self.timing['cuda_paired_thinning']=self.cuda_paired_thinning
             self.timing['cuda_cropped_thinning']=self.cuda_cropped_thinning

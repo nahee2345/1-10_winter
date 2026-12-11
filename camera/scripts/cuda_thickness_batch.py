@@ -1,4 +1,4 @@
-"""Batched exact chamfer rank selection with one device sort per color."""
+"""Batched exact chamfer rank selection with one device sort per bounded group."""
 import numpy as np
 import cv2
 from stripe_detector import thickness_pixels
@@ -36,20 +36,23 @@ class BatchThickness:
         self.cp=cp;self.device=device;self.lock=lock;self.owner=owner
         self.kernel=cp.RawKernel(base+BATCH,'batch_chamfer')
     def __call__(self,footprints,threshold):
+        return self.mixed(footprints,[threshold]*len(footprints))
+    def mixed(self,footprints,thresholds):
+        if len(footprints)!=len(thresholds):raise ValueError('threshold count mismatch')
         if not footprints:return []
         # Bound each launch and sort's scratch memory. The same rank rule is
         # applied regardless of how many independent footprints are grouped.
-        groups=[];group=[];pixels=0
-        for a in footprints:
+        groups=[];group=[];limits=[];pixels=0
+        for a,t in zip(footprints,thresholds):
             if a.ndim!=2 or min(a.shape)<=0:raise ValueError('invalid footprint')
             if group and (pixels+a.size>2_000_000 or len(group)>=256):
-                groups.append(group);group=[];pixels=0
-            group.append(a);pixels+=a.size
-        if group:groups.append(group)
+                groups.append((group,limits));group=[];limits=[];pixels=0
+            group.append(a);limits.append(t);pixels+=a.size
+        if group:groups.append((group,limits))
         result=[]
-        for g in groups:result.extend(self.group(g,threshold))
+        for g,t in groups:result.extend(self.group(g,t))
         return result
-    def group(self,footprints,threshold):
+    def group(self,footprints,thresholds):
         cp=self.cp;meta=[];parts=[];indices=[];fractions=[];offset=0;maxsize=0
         for a in footprints:
             a=np.ascontiguousarray(a!=0,dtype=np.uint8)
@@ -73,7 +76,7 @@ class BatchThickness:
         np.testing.assert_array_equal(ids,np.repeat(np.arange(len(meta)),2))
         endpoints=(selected&np.uint64(0xffffffff)).astype(np.uint32).view(np.float32).astype(np.float64).reshape(-1,2)
         result=[];checks=0
-        for a,(lo,hi),frac in zip(footprints,endpoints,fractions):
+        for a,(lo,hi),frac,threshold in zip(footprints,endpoints,fractions,thresholds):
             value=float(lo+frac*(hi-lo))
             guard=.002+max(a.shape)*.00005
             if threshold is None or abs(value-threshold)<=guard:

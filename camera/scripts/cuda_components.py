@@ -51,7 +51,9 @@ extern "C" __global__ void chamfer(const unsigned char* m,float* out,int h,int w
 '''
 
 class CudaComponents:
-    def __init__(self,cp,batched=False,paired=False):
+    def __init__(self,cp,batched=False,paired=False,joint=False):
+        self.joint=bool(joint)
+        if self.joint and not (batched and paired):raise ValueError('joint thickness requires batched and paired components')
         self.paired=bool(paired)
         self.batched=bool(batched)
         from cupyx.scipy.ndimage import label
@@ -107,6 +109,9 @@ class CudaComponents:
         return components(mask,resolution,width,labeler=self.labels,thickness_fn=self.thickness,
                           thickness_batch=self.batch if self.batched else None)
     def finish(self,raw_center,raw_edge,gray8,good,resolution):
+        if self.joint:
+            from component_joint import finish_joint
+            return finish_joint(raw_center,raw_edge,gray8,good,resolution,self.labels,self.batch.mixed)
         if not self.paired:
             return finish(raw_center,raw_edge,gray8,good,resolution,component_filter=self)
         from component_packing import paired_labels
