@@ -76,6 +76,11 @@ class CameraFixture(Node):
         if self.native_tracker:
             from native_tracker import NativeTracker
             self.scale_worker=partial(self.scale_worker,tracker=NativeTracker())
+        self.cuda_components=self.declare_parameter('cuda_components',False).value
+        if self.cuda_components:
+            if not self.cuda_fused:raise ValueError('cuda_components requires fused CUDA')
+            from cuda_components import CudaComponents
+            self.scale_worker=partial(self.scale_worker,finisher=CudaComponents(self.cuda.cp).finish)
         self.debug_images=self.declare_parameter('debug_images',True).value
         self.debug_details=self.declare_parameter('debug_details',True).value
         self.mode=mode;self.size,self.K,self.D=calibration(profile)
@@ -245,6 +250,7 @@ class CameraFixture(Node):
             if self.cuda is not None:
                 self.send('image_raw',raw,'bgr8',msg.header);self.send('image_rect',rect,'bgr8',msg.header)
             self.timing['cuda_overlap']=self.cuda_overlap
+            self.timing['cuda_components']=self.cuda_components
             self.timing['cuda_topology']=self.cuda_topology
             self.timing['cuda_paired_thinning']=self.cuda_paired_thinning
             self.timing['cuda_cropped_thinning']=self.cuda_cropped_thinning

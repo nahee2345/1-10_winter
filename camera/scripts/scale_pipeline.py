@@ -8,14 +8,14 @@ from lane_topology import inspect_both,thin
 from lane_recovery import recover
 from local_lane_graph import observations
 
-def analyse_scale(scale,bev,rect,valid,polarity,thinner=thin,detector=detect,tracker=trace):
+def analyse_scale(scale,bev,rect,valid,polarity,thinner=thin,detector=detect,tracker=trace,finisher=finish):
     start=time.perf_counter()
     im,mask=bev.project(rect,valid);res=bev.resolution
     t0=time.perf_counter()
     timing=dict(bev_ms=(t0-start)*1000)
     cached=getattr(bev,'raw_candidates',None)
     if cached is None:result=detector(im,mask,res,polarity)
-    else:result=finish(*cached,mask==255,res)
+    else:result=finisher(*cached,mask==255,res)
     t1=time.perf_counter()
     paths=tracker(result['center'],mask,res)
     yellow_paths=tracker(result['yellow'],mask,res,expected_width=.05)

@@ -5,10 +5,18 @@ import numpy as np
 def odd(n):
     return max(3,int(round(n))|1)
 
-def components(mask,resolution,width):
+def component_labels(mask):
+    n,labels,stats,_=cv2.connectedComponentsWithStats(mask,8)
+    return n,labels,stats
+
+def thickness_pixels(footprint,threshold=None):
+    d=cv2.distanceTransform(cv2.copyMakeBorder(footprint,1,1,1,1,cv2.BORDER_CONSTANT,value=0),cv2.DIST_L2,5)
+    return np.percentile(d[d>0],90)
+
+def components(mask,resolution,width,labeler=component_labels,thickness_fn=thickness_pixels):
     # Conservative geometric proposals. Curves and junctions may be fragmented;
     # rejected pixels remain available in the unfiltered candidate image.
-    n,labels,stats,_=cv2.connectedComponentsWithStats(mask,8)
+    n,labels,stats=labeler(mask)
     out=np.zeros_like(mask)
     for i in range(1,n):
         x,y,w,h,area=stats[i]
@@ -34,8 +42,7 @@ def components(mask,resolution,width):
             contours,_=cv2.findContours(region,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
             footprint=region.copy()
             cv2.drawContours(footprint,contours,-1,1,cv2.FILLED)
-        d=cv2.distanceTransform(cv2.copyMakeBorder(footprint,1,1,1,1,cv2.BORDER_CONSTANT,value=0),cv2.DIST_L2,5)
-        thickness=2*np.percentile(d[d>0],90)*resolution
+        thickness=2*thickness_fn(footprint,width*2.1/(2*resolution))*resolution
         if thickness>width*2.1: continue
         out[y:y+h,x:x+w][region.astype(bool)]=255
     return out
@@ -67,8 +74,8 @@ def detect(image,valid,resolution,polarity="bright"):
     raw_center=center.astype(np.uint8)*255;raw_edge=edge.astype(np.uint8)*255
     return finish(raw_center,raw_edge,gray8,good,resolution)
 
-def finish(raw_center,raw_edge,gray8,good,resolution):
-    center=components(raw_center,resolution,.03);edge=components(raw_edge,resolution,.05)
+def finish(raw_center,raw_edge,gray8,good,resolution,component_filter=components):
+    center=component_filter(raw_center,resolution,.03);edge=component_filter(raw_edge,resolution,.05)
     # Exact 8-bit luminance histogram; no sort or partition of all valid pixels.
     count=int(np.count_nonzero(good))
     hist=cv2.calcHist([gray8],[0],good.astype(np.uint8),[256],[0,256]).ravel().astype(np.int64)
