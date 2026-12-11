@@ -30,6 +30,12 @@ jobs:
           sudo dpkg -i /tmp/ros2-apt-source.deb
           sudo apt-get update
           sudo apt-get install -y ros-jazzy-ros-base ros-jazzy-ros-gz xvfb xauth libgl1-mesa-dri g++ pkg-config ros-jazzy-tf2-ros
+          if [ '${{ matrix.model }}' = physics ]; then
+            sudo apt-get install -y ros-jazzy-gz-sim-vendor ros-jazzy-gz-plugin-vendor ros-jazzy-gz-transport-vendor ros-jazzy-gz-msgs-vendor
+            source /opt/ros/jazzy/setup.bash
+            pkg-config --exists gz-sim8 gz-plugin2 gz-transport13 gz-msgs10
+            pkg-config --modversion gz-sim8 gz-plugin2 gz-transport13 gz-msgs10
+          fi
       - name: Generate model and exercise bridge
         run: |
           source /opt/ros/jazzy/setup.bash
