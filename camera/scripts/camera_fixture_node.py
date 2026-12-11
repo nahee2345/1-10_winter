@@ -60,6 +60,10 @@ class CameraFixture(Node):
             if self.cuda is None:raise ValueError('cuda_segmentation requires compute_backend:=cuda')
             from cuda_segmentation import CudaDetector
             self.scale_worker=partial(self.scale_worker,detector=CudaDetector(self.cuda.cp))
+        self.native_tracker=self.declare_parameter('native_tracker',False).value
+        if self.native_tracker:
+            from native_tracker import NativeTracker
+            self.scale_worker=partial(self.scale_worker,tracker=NativeTracker())
         self.debug_images=self.declare_parameter('debug_images',True).value
         self.debug_details=self.declare_parameter('debug_details',True).value
         self.mode=mode;self.size,self.K,self.D=calibration(profile)
@@ -223,6 +227,7 @@ class CameraFixture(Node):
             outputs=self.processor.run(near_bev,wide_bev,rect,valid,self.polarity,worker=self.scale_worker)
             self.timing['cuda_topology']=self.cuda_topology
             self.timing['cuda_segmentation']=self.cuda_segmentation
+            self.timing['native_tracker']=self.native_tracker
             self.timing['compute_backend']=self.compute_backend
             self.timing['scale_wall_ms']=(time.perf_counter()-t0)*1000
             self.timing['parallel_scales']=self.parallel_scales

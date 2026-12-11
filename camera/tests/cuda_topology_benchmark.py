@@ -30,7 +30,7 @@ def stats(values):
     a=np.asarray(values,float)
     return dict(samples=len(a),mean_ms=float(a.mean()),p50_ms=float(np.median(a)),
                 p95_ms=float(np.percentile(a,95)),p99_ms=float(np.percentile(a,99)))
-def run(root,out,repeats,segmentation=False):
+def run(root,out,repeats,segmentation=False,tracking=False):
     frames=sorted(root.rglob('frame_*.ppm'))
     if not frames:raise ValueError('actual captured PPM files required')
     cv2.setNumThreads(1);cv2.cvtColor(np.zeros((8,8,3),np.uint8),cv2.COLOR_BGR2LAB)
@@ -39,7 +39,7 @@ def run(root,out,repeats,segmentation=False):
     size,K,_=calibration();lens=Lens('nominal',str(Path(__file__).resolve().parents[1]/'config/calibration_nominal_synthetic.json'))
     workers={'cpu_topology':analyse_scale,'cuda_topology':partial(analyse_scale,thinner=gpu)}
     detector_cases=0
-    if segmentation:
+    if segmentation or tracking:
         from cuda_segmentation import CudaDetector
         from cuda_segmentation_checks import stress_detector
         detector=CudaDetector(cuda.cp)
@@ -47,6 +47,11 @@ def run(root,out,repeats,segmentation=False):
         print('exact detector stress cases:',detector_cases,flush=True)
         workers={'cpu_segmentation':partial(analyse_scale,thinner=gpu),
                  'cuda_segmentation':partial(analyse_scale,thinner=gpu,detector=detector)}
+    if tracking:
+        from native_tracker import NativeTracker
+        native=NativeTracker()
+        workers={'python_tracker':partial(analyse_scale,thinner=gpu,detector=detector),
+                 'native_tracker':partial(analyse_scale,thinner=gpu,detector=detector,tracker=native)}
     processors={'near_only':ScaleProcessor(False),'both_parallel':ScaleProcessor(True)}
     rows=[]
     try:
@@ -92,12 +97,12 @@ def run(root,out,repeats,segmentation=False):
                 mean=(d['near_only']['total_ms']['mean_ms']+d['both_parallel']['total_ms']['mean_ms'])/2
                 d['alternating_estimate']=dict(mean_ms=mean,near_fps=1000/mean,wide_fps=500/mean)
                 summary['results'][mode][backend]=d
-        out.with_name('cuda_segmentation_summary.json' if segmentation else 'cuda_topology_summary.json').write_text(json.dumps(summary,indent=2))
+        out.with_name('native_tracker_summary.json' if tracking else ('cuda_segmentation_summary.json' if segmentation else 'cuda_topology_summary.json')).write_text(json.dumps(summary,indent=2))
         print(json.dumps(summary,indent=2))
     finally:
         for p in processors.values():p.close()
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('frames',type=Path);p.add_argument('output',type=Path)
-    p.add_argument('--repeats',type=int,default=2);p.add_argument('--segmentation',action='store_true');a=p.parse_args()
+    p.add_argument('--repeats',type=int,default=2);p.add_argument('--segmentation',action='store_true');p.add_argument('--tracking',action='store_true');a=p.parse_args()
     if a.repeats<1:raise ValueError('positive repeats required')
-    a.output.parent.mkdir(parents=True,exist_ok=True);run(a.frames,a.output,a.repeats,a.segmentation)
+    a.output.parent.mkdir(parents=True,exist_ok=True);run(a.frames,a.output,a.repeats,a.segmentation,a.tracking)
