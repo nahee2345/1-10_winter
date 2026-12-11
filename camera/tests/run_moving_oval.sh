@@ -12,7 +12,7 @@ git fetch origin production/hardware-integration
 if [[ ! -e "$hw" ]]; then git worktree add --detach "$hw" "$sha"; fi
 test "$(git -C "$hw" rev-parse HEAD)" = "$sha"
 python camera/scripts/build_moving_oval.py "$hw" "$out" --lane "$lane" --straight-m "${TT02_TEST_STRAIGHT_M:-4}" --inner-radius-m "${TT02_TEST_INNER_RADIUS_M:-.55}"
-# ROS vendor CMake discovery is for original hardware drive plugin only.
+# Source the Jazzy environment for both native CMake builds.
 set +u
 source /opt/ros/jazzy/setup.bash
 set -u
@@ -44,7 +44,7 @@ e.text='0.15';t.write(p,encoding='utf-8',xml_declaration=True)
 PY
 fi
 gz sdf -k "$out/moving_oval.sdf"
-g++ -std=c++17 -O2 -shared -fPIC -DTT02_TEST_MAX_SPEED_KMH="${TT02_TEST_SPEED_KMH:-3}" camera/tests/live_camera_bridge.cc -o "$out/live_bridge.so" $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+bash camera/tests/build_live_bridge.sh "$out" "${TT02_TEST_SPEED_KMH:-3}"
 if [[ "${TT02_ROS2:-0}" == 1 ]]; then
     ros2 run ros_gz_bridge parameter_bridge \
       '/camera/sim_ideal@sensor_msgs/msg/Image[gz.msgs.Image' \
