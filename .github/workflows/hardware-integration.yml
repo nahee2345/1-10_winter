@@ -70,7 +70,7 @@ jobs:
             g++ -std=c++17 -O2 scripts/measure_steering.cc -o /tmp/measure_steering $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
             /tmp/measure_steering &
             sleep 2
-            if [ '${{ matrix.turn }}' = physics-endurance ]; then python3 scripts/test_endurance.py; else python3 scripts/test_physics_drive.py; fi
+            if [ '${{ matrix.turn }}' = physics-endurance ]; then TT02_COMMAND_PERIOD=.1 python3 scripts/test_endurance.py; else python3 scripts/test_physics_drive.py; fi
             exit 0
           fi
           if [ '${{ matrix.turn }}' = torque ] || [ '${{ matrix.turn }}' = full ]; then

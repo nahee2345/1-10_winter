@@ -1,4 +1,4 @@
-import subprocess,time,csv,math,json
+import subprocess,time,csv,math,json,os
 from pathlib import Path
 p=Path('results/integration')
 def cmd(v,w):
@@ -6,7 +6,7 @@ def cmd(v,w):
 start=time.monotonic()
 try:
     while time.monotonic()-start<180:
-        cmd(.3,.3);time.sleep(.5)
+        cmd(.3,.3);time.sleep(float(os.environ.get('TT02_COMMAND_PERIOD','.5')))
 finally:
     cmd(0,0)
 with (p/'physical_pose.csv').open() as f: rows=list(csv.DictReader(f))
