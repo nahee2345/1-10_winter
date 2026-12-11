@@ -2,7 +2,7 @@
 set -eo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 profile="${1:-normal}"
-case "$profile" in normal|bright|backlight|dark|mixed) ;; *) echo "Use normal|bright|backlight|dark|mixed" >&2; exit 2;; esac
+case "$profile" in normal|bright|dark|mixed) ;; *) echo "Use normal|bright|dark|mixed" >&2; exit 2;; esac
 REPO="$(cd "${2:-$ROOT/..}" && pwd)"
 variant="${3:-fixed}"
 case "$variant" in fixed|native) ;; *) echo 'Use fixed or native.' >&2; exit 2;; esac

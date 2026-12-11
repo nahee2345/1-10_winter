@@ -4,7 +4,7 @@ import argparse, copy, xml.etree.ElementTree as ET
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 p=argparse.ArgumentParser()
-p.add_argument('profile',choices=['normal','bright','backlight','dark','mixed'])
+p.add_argument('profile',choices=['normal','bright','dark','mixed'])
 p.add_argument('source',type=Path)
 p.add_argument('output',type=Path)
 a=p.parse_args()
