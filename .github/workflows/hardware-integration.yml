@@ -71,6 +71,7 @@ jobs:
             /tmp/measure_steering &
             sleep 2
             if [ '${{ matrix.turn }}' = physics-endurance ]; then TT02_COMMAND_PERIOD=.1 python3 scripts/test_endurance.py; else python3 scripts/test_physics_drive.py; fi
+            python3 scripts/compare_wheel_odometry.py
             exit 0
           fi
           if [ '${{ matrix.turn }}' = torque ] || [ '${{ matrix.turn }}' = full ]; then
