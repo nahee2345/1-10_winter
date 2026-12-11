@@ -4,6 +4,8 @@ on:
     branches: [production/hardware-integration]
     paths:
       - 'scripts/build_contact_physics.py'
+      - 'scripts/generate_wishbone.py'
+      - 'config/wishbone_parameters.json'
       - 'scripts/wheel_geometry_audit.cc'
       - 'scripts/analyze_wheel_geometry_loads.py'
       - '.github/workflows/hardware-wheel-loads.yml'
@@ -16,6 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         model: [fixed, wishbone]
+        sign: [1, -1]
     steps:
       - uses: actions/checkout@v4
       - name: Install Harmonic and development tools
@@ -56,6 +59,7 @@ jobs:
       - name: Record static and maximum turn direct contact forces
         run: |
           export GZ_SIM_RESOURCE_PATH="$PWD/models" GZ_SIM_SYSTEM_PLUGIN_PATH=/tmp/tt02_plugins LIBGL_ALWAYS_SOFTWARE=1
+          export MODEL='${{ matrix.model }}' TURN_SIGN='${{ matrix.sign }}'
           export WINTER_RUN_ID="$GITHUB_RUN_ID-${{ matrix.model }}" WINTER_PHYSICS_AUDIT="$PWD/results/integration/physics_steps.log"
           export WINTER_FLUSH_EVERY_STEP=1
           xvfb-run -a gz sim -v 4 -s -r --physics-engine gz-physics-dartsim-plugin worlds/wheel_load_test.sdf > results/integration/sim.log 2>&1 &
@@ -67,7 +71,7 @@ jobs:
             sleep 1
           done
           awk -F, 'END{exit !($1>=3000000000)}' results/integration/wheel_geometry.csv
-          /tmp/tt02_cmd_sender .3 .620692 90 > results/integration/sender.log 2>&1 &
+          /tmp/tt02_cmd_sender .3 "$(python3 -c 'import math,os; print(int(os.environ["TURN_SIGN"])*.3*math.tan(math.radians(28))/.257)')" 90 > results/integration/sender.log 2>&1 &
           sender=$!
           start=$(awk -F, 'END{print $1}' results/integration/wheel_geometry.csv)
           for i in $(seq 1 85); do
@@ -92,7 +96,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: wheel-loads-${{ matrix.model }}-${{ github.sha }}
+          name: wheel-loads-${{ matrix.model }}-${{ matrix.sign }}-${{ github.sha }}
           path: |
             results/integration/
             results/contact_build/*.txt

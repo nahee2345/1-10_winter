@@ -38,7 +38,8 @@ class GeometryAudit : public gz::sim::System, public gz::sim::ISystemPostUpdate 
     auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(info.simTime).count();
     ecm.Each<gz::sim::components::Link,gz::sim::components::Name>(
       [&](const gz::sim::Entity &id,const auto *,const auto *n){
-        if(!wanted.count(n->Data()))return true;
+        const auto &name=n->Data();
+        if(!wanted.count(name) && name.find("_arm_support")==std::string::npos && name.find("_wishbone")==std::string::npos)return true;
         auto p=gz::sim::Link(id).WorldPose(ecm);
         if(p){auto a=p->Pos();auto q=p->Rot();
           poses<<ns<<','<<n->Data()<<','<<a.X()<<','<<a.Y()<<','<<a.Z()<<','<<q.X()<<','<<q.Y()<<','<<q.Z()<<','<<q.W()<<'\n';}

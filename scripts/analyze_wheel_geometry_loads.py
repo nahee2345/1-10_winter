@@ -14,6 +14,8 @@ def xyz(r):return tuple(float(r[k]) for k in ('x','y','z'))
 def quat(r):return tuple(float(r[k]) for k in ('qx','qy','qz','qw'))
 def summary(v):
     return dict(mean=statistics.mean(v),min=min(v),max=max(v),samples=len(v))
+def anchor(d,name,local):
+    a,q=d[name];return tuple(x+y for x,y in zip(a,rot(q,local)))
 def geometry():
     by={}
     for r in rows('wheel_geometry.csv'):
@@ -28,9 +30,11 @@ def geometry():
     assert start>2_000_000_000,'insufficient simulation duration'
     windows={'rest':(1_000_000_000,2_000_000_000),'turn':(start,end)}
     out={}
+    wishbone=os.environ.get('MODEL')=='wishbone'
     for name,(lo,hi) in windows.items():
         samples={n:{k:[] for k in ('x_m','y_m','z_m','heading_deg','camber_deg')} for n in W}
         dims={k:[] for k in ('front_track_m','rear_track_m','wheelbase_m')}
+        closure=[];travel=[]
         for t,d in full:
             if not lo<=t<=hi:continue
             a,q=d['base_link'];inverse=conj(q)
@@ -41,12 +45,25 @@ def geometry():
                 axis=rot(mul(inverse,r),(0.,1.,0.))
                 values=(*v,math.degrees(math.atan2(-axis[0],axis[1])),math.degrees(math.asin(max(-1.,min(1.,axis[2])))))
                 for k,value in zip(samples[n],values):samples[n][k].append(value)
+            if wishbone:
+                for n in W:
+                    prefix=n.removesuffix('_wheel');s=1 if 'left' in n else -1
+                    x=.257 if n.startswith('front') else 0.
+                    travel.append(abs(positions[n][2]))
+                    support=prefix+'_arm_support'
+                    for level,h in (('lower',-.012),('upper',.015)):
+                        arm=prefix+'_'+level+'_wishbone'
+                        closure.append(math.dist(anchor(d,arm,(0.,-s*.014,0.)),anchor(d,'base_link',(x,s*.023,h))))
+                        closure.append(math.dist(anchor(d,arm,(0.,s*.014,0.)),anchor(d,support,(0.,s*.014,h))))
             fl,fr,rl,rr=(positions[n] for n in W)
             dims['front_track_m'].append(fl[1]-fr[1]);dims['rear_track_m'].append(rl[1]-rr[1])
             dims['wheelbase_m'].append((fl[0]+fr[0]-rl[0]-rr[0])/2)
         assert len(dims['wheelbase_m'])>50,name
         out[name]={'wheel_geometry':{n:{k:summary(v) for k,v in d.items()} for n,d in samples.items()},
             'dimensions':{k:summary(v) for k,v in dims.items()}}
+        if wishbone:
+            out[name]['hinge_anchor_separation_m']=summary(closure)
+            out[name]['wheel_vertical_travel_abs_m']=summary(travel)
     return windows,out
 def contacts(windows):
     identity={int(r['id']):(r['model'],r['link'],r['collision']) for r in rows('contact_ids.csv')}
@@ -105,5 +122,28 @@ def contacts(windows):
 windows,g=geometry()
 c=contacts(windows)
 report={'windows_ns':windows,'geometry':g,'direct_contacts':c,'scope':'actual physics producer forces and wheel link poses; heading/camber relative to chassis; no claim of contact-point velocity or independent ECM/transport cross-check'}
+# Physical design gates (provisional, not official verification document changes).
+checks={}
+if os.environ.get('MODEL')=='wishbone':
+    for phase in ('rest','turn'):
+        a=g[phase];loads=c['windows'][phase]
+        checks[phase]={
+            'no_non_tire_ground_contact':loads['non_tire_ground_points']==0,
+            'closed_loop_anchors':a['hinge_anchor_separation_m']['max']<=.0005,
+            'bounded_compression':a['wheel_vertical_travel_abs_m']['max']<=.0055,
+            'camber_stable':all(max(abs(v['camber_deg']['min']),abs(v['camber_deg']['max']))<=3 for v in a['wheel_geometry'].values()),
+            'track_stable':all(max(abs(a['dimensions'][n]['min']-.162),abs(a['dimensions'][n]['max']-.162))<=.002 for n in ('front_track_m','rear_track_m')),
+            'wheelbase_stable':max(abs(a['dimensions']['wheelbase_m']['min']-.257),abs(a['dimensions']['wheelbase_m']['max']-.257))<=.001,
+            'mean_tire_support':abs(loads['total_tire_support_N']['mean']-29.4)<=1.47}
+    # Wheel-plane heading, not just the relative steering joint.
+    direction=int(os.environ.get('TURN_SIGN','1'))
+    w=g['turn']['wheel_geometry']
+    inner='front_left_wheel' if direction>0 else 'front_right_wheel'
+    outer='front_right_wheel' if direction>0 else 'front_left_wheel'
+    checks['turn']['true_inner_heading']=abs(direction*w[inner]['heading_deg']['mean']-32.5685)<=1.5
+    checks['turn']['true_outer_heading']=abs(direction*w[outer]['heading_deg']['mean']-24.4842)<=1.5
+report['physical_checks']=checks
 (P/'wheel_geometry_load_report.json').write_text(json.dumps(report,indent=2))
 print(json.dumps(report,indent=2),flush=True)
+
+assert all(all(v.values()) for v in checks.values()),checks
