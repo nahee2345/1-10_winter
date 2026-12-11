@@ -11,7 +11,9 @@ def progress(x,y,r=1.,straight=4.):
 def evaluate(root):
     meta=json.loads((root/'mount.json').read_text())
     lane=int(meta.get('lane',2));r=float(meta.get('lane_radius_m',1.))
-    if lane not in (1,2,3) or abs(r-(.55,1.,1.45)[lane-1])>1e-9:
+    radii=meta.get('track',{}).get('lane_center_radii_m',[.55,1.,1.45])
+    valid=any(len(radii)==3 and all(abs(x-y)<1e-9 for x,y in zip(radii,expected)) for expected in ([.55,1.,1.45],[.50,.95,1.40]))
+    if not valid or lane not in (1,2,3) or abs(r-radii[lane-1])>1e-9:
         raise ValueError('invalid target lane')
     length=float(meta.get('track',{}).get('straight_length_m',4.))
     if length not in (4.,15.):raise ValueError('unsupported track straight length')
@@ -71,7 +73,7 @@ def evaluate(root):
     target=run.get('target_speed_kmh')
     actual=first_lap_distance/first_lap_seconds*3.6 if first_lap_seconds else None
     adaptive=target is not None and target>8.
-    accuracy=run.get('profile')=='accuracy'
+    accuracy=run.get('profile') in ('accuracy','stage66','stage60_baseline')
     required_laps=3 if adaptive or accuracy else 1
     error_limit=.08 if accuracy else (.125 if adaptive else .225)
     def stats(values):
@@ -93,10 +95,11 @@ def evaluate(root):
     speed_status=('PASS' if straight and corner and straight['p95_kmh']>=9. and corner['p95_kmh']<=6.5 else 'FAIL') if adaptive else 'NOT_REQUIRED'
     # Same lane deviation and jump bounds as stage58; additionally reject
     # insufficient sampling or a start on the wrong lane.
-    status='PASS' if (first_lap_seconds is not None and travel>=required_laps*lap and max_error<=error_limit
+    geometry_ok=(first_lap_seconds is not None and travel>=required_laps*lap and max_error<=error_limit
         and max_step<=.20 and max_gap<=.25 and math.hypot(start[0],start[1]+r)<=.225
-        and run.get('end')=='TIME_LIMIT' and (not accuracy or precision_ok)) else 'FAIL'
-    return dict(status=status,profile=run.get('profile','legacy'),precision=precision,precision_status=('PASS' if precision_ok else 'FAIL') if accuracy else 'NOT_REQUIRED',lane=lane,radius_m=r,straight_length_m=length,pose_samples=len(rows),
+        and run.get('end')=='TIME_LIMIT')
+    status='PASS' if geometry_ok and (not accuracy or precision_ok) else 'FAIL'
+    return dict(status=status,geometry_status='PASS' if geometry_ok else 'FAIL',profile=run.get('profile','legacy'),precision=precision,precision_status=('PASS' if precision_ok else 'FAIL') if accuracy else 'NOT_REQUIRED',lane=lane,radius_m=r,straight_length_m=length,pose_samples=len(rows),
         target_speed_kmh=target,actual_first_lap_mean_kmh=actual,
         required_laps=required_laps,lane_error_limit_m=error_limit,straight_speed=straight,corner_speed=corner,speed_status=speed_status,
         actual_trial_mean_kmh=distance/duration*3.6,first_lap_seconds=first_lap_seconds,

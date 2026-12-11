@@ -5,7 +5,8 @@ import xml.etree.ElementTree as E
 from build_oval_camera_fixture import HARDWARE_SHA
 from build_vehicle_camera_fixture import ROOT,put
 
-def build(hw,out,lane=2,straight=4.):
+def build(hw,out,lane=2,straight=4.,inner_radius=.55):
+    if inner_radius not in (.50,.55):raise ValueError('inner radius must be .50 or .55 m')
     if straight not in (4.,15.):raise ValueError('straight must be 4 or 15 m')
     if lane not in (1,2,3):raise ValueError('invalid lane')
     sha=subprocess.check_output(['git','-C',str(hw),'rev-parse','HEAD'],text=True).strip()
@@ -14,7 +15,8 @@ def build(hw,out,lane=2,straight=4.):
                    'generate_full_hardware.py','generate_physics_drive.py','generate_level1_oval.py'):
         subprocess.run([sys.executable,str(hw/'scripts'/script)],cwd=hw,check=True)
     fixture=hw
-    if straight!=4.:
+    custom=straight!=4. or inner_radius!=.55
+    if custom:
         fixture=out/'track_fixture'
         (fixture/'worlds').mkdir(parents=True,exist_ok=True)
         shutil.copyfile(hw/'worlds/physics_fixed_arm_bench.sdf',fixture/'worlds/physics_fixed_arm_bench.sdf')
@@ -23,9 +25,16 @@ def build(hw,out,lane=2,straight=4.):
         generator.ROOT=fixture
         generator.STRAIGHT=straight
         generator.WIDTH+=straight-4.
+        generator.MID=inner_radius+generator.LANE
+        generator.CENTERS=tuple(round(inner_radius+i*generator.LANE,10) for i in range(3))
+        generator.INNER=generator.MID-1.5*generator.LANE
+        generator.OUTER=generator.MID+1.5*generator.LANE
+        generator.BANDS=[(generator.INNER-generator.YELLOW,generator.INNER,(255,225,0)),
+            *((r-generator.WHITE/2,r+generator.WHITE/2,(255,255,255)) for r in generator.CENTERS),
+            (generator.OUTER,generator.OUTER+generator.YELLOW,(255,225,0))]
         generator.generate('fixed')
     tree=E.parse(fixture/'worlds/level1_oval_3lane_fixed.sdf')
-    if straight!=4.:
+    if custom:
         ground=tree.find("world/model[@name='ground']")
         prefix='model://level1_oval_3lane/'
         for element in ground.iter():
@@ -34,7 +43,7 @@ def build(hw,out,lane=2,straight=4.):
     world=tree.find('world');vehicle=world.find("model[@name='tt02_bumperless']")
     track=json.loads((fixture/'results/track_level1/track_report.json').read_text())
     radii=track['lane_center_radii_m']
-    if radii!=[.55,1.,1.45] or track['straight_length_m']!=straight:raise ValueError('unexpected track')
+    if any(abs(r-(inner_radius+i*.45))>1e-9 for i,r in enumerate(radii)) or len(radii)!=3 or track['straight_length_m']!=straight:raise ValueError('unexpected track')
     radius=radii[lane-1]
     spawn=list(map(float,vehicle.findtext('pose').split()))
     if spawn!=[0.,-1.,.0355,0.,0.,0.]:raise ValueError('unexpected original spawn')
@@ -65,4 +74,5 @@ if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('hardware',type=Path);p.add_argument('out',type=Path)
     p.add_argument('--lane',type=int,choices=[1,2,3],default=2)
     p.add_argument('--straight-m',type=float,choices=[4.,15.],default=4.)
-    a=p.parse_args();build(a.hardware.resolve(),a.out.resolve(),a.lane,a.straight_m)
+    p.add_argument('--inner-radius-m',type=float,choices=[.50,.55],default=.55)
+    a=p.parse_args();build(a.hardware.resolve(),a.out.resolve(),a.lane,a.straight_m,a.inner_radius_m)

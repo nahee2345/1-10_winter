@@ -4,7 +4,7 @@ from evaluate_moving_oval import progress
 def run():
     for length in (4.,15.):
         h=length/2
-        for r in (.55,1.,1.45):
+        for r in (.50,.55,.95,1.,1.40,1.45):
             arc=math.pi*r;lap=2*length+2*arc
             for i in range(1001):
                 s=lap*i/1001

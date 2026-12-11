@@ -13,12 +13,20 @@ if [[ "$speed" == 10 ]]; then seconds=45; fi
 if [[ "$straight" == 15 ]]; then seconds=90; fi
 profile="${3:-legacy}"
 args=()
+export TT02_TEST_INNER_RADIUS_M=.55
 case "$profile" in
   legacy) ;;
   accuracy)
     [[ "$speed" == 6 && "$straight" == 15 ]] || { echo 'accuracy requires 6 km/h and 15 m' >&2;exit 2; }
     seconds=150;args+=(--accuracy);;
-  *) echo 'profile must be legacy or accuracy' >&2;exit 2;;
+  stage60)
+    [[ "$speed" == 6 && "$straight" == 15 ]] || { echo 'stage60 requires 6 km/h and 15 m' >&2;exit 2; }
+    seconds=120;args+=(--stage60-baseline);;
+  stage66)
+    [[ "$speed" == 8 && "$straight" == 15 ]] || { echo 'stage66 requires 8 km/h and 15 m' >&2;exit 2; }
+    export TT02_TEST_INNER_RADIUS_M=.50
+    seconds=120;args+=(--stage66);;
+  *) echo 'profile must be legacy, accuracy, stage60 or stage66' >&2;exit 2;;
 esac
 mkdir -p "$PWD/gpu_results"
 base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_${straight}m_${profile}_XXXXXXXX")"
