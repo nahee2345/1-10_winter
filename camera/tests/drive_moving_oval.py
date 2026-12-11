@@ -1,0 +1,84 @@
+"""Live camera-only drive trial with timestamp and command evidence."""
+import argparse,ctypes as C,csv,json,sys,time
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+import cv2,numpy as np
+from functools import partial
+from lens_pipeline import Lens
+from ground_bev import GroundBEV
+from cuda_projection import CudaProjection
+from cuda_segmentation import CudaDetector
+from cuda_components import CudaComponents
+from cuda_topology import CudaThinner
+from native_tracker import NativeTracker
+from scale_pipeline import ScaleProcessor,analyse_scale
+from directional_tracker import overlay
+from moving_camera_control import command
+ROOT=Path(__file__).resolve().parents[1]
+def run(root,seconds):
+    meta=json.loads((root/'mount.json').read_text())
+    if meta['mode']!='MOVING_EXPERIMENTAL':raise ValueError('not moving test world')
+    cv2.setNumThreads(1)
+    lens=Lens('nominal',str(ROOT/'config/calibration_nominal_synthetic.json'))
+    extent=tuple(meta['self_exclusion_m'])
+    near=GroundBEV(lens.K,lens.size,.30,39.,1.,.8,.0025,self_exclusion=extent)
+    wide=GroundBEV(lens.K,lens.size,.30,39.,3.,1.5,.005,self_exclusion=extent)
+    proj=CudaProjection();det=CudaDetector(proj.cp,rolling=True)
+    comp=CudaComponents(proj.cp,batched=True,paired=True,joint=True,rank_only=True)
+    worker=partial(analyse_scale,thinner=CudaThinner(proj.cp,paired=True,cropped=True),
+                   detector=det,tracker=NativeTracker(compact=True),finisher=comp.finish)
+    proc=ScaleProcessor(True)
+    lib=C.CDLL(str(root/'live_bridge.so'))
+    lib.bridge_open.argtypes=[C.c_char_p,C.c_char_p];lib.bridge_open.restype=C.c_void_p
+    lib.bridge_read.argtypes=[C.c_void_p,C.c_void_p,C.POINTER(C.c_int64),C.c_int64]
+    lib.bridge_command.argtypes=[C.c_void_p,C.c_double,C.c_double,C.c_int64,C.c_int64]
+    lib.bridge_close.argtypes=[C.c_void_p];lib.bridge_close.restype=None
+    handle=lib.bridge_open(str(root/'poses.csv').encode(),meta['world'].encode())
+    if not handle:raise RuntimeError('transport setup failed')
+    rgb=np.empty((1200,1920,3),np.uint8);info=(C.c_int64*4)()
+    last=0;start_stamp=None;started=time.monotonic();last_frame=started;count=0;good=0;loss=0
+    end='WALL_TIMEOUT';last_wide=None;log=root/'perception.csv'
+    try:
+        with log.open('w') as f:
+            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received'])
+            while time.monotonic()-started<120:
+                if not lib.bridge_read(handle,rgb.ctypes.data,info,last):
+                    if time.monotonic()-last_frame>.25:
+                        lib.bridge_command(handle,0.,0.,0,0)
+                        if count and time.monotonic()-last_frame>2:end='IMAGE_TIMEOUT';break
+                    time.sleep(.002);continue
+                received=time.monotonic_ns();seq,stamp,age,bad=info;last=seq;last_frame=time.monotonic()
+                if start_stamp is None:start_stamp=stamp
+                if (stamp-start_stamp)/1e9>=seconds:end='TIME_LIMIT';break
+                if age>150_000_000:lib.bridge_command(handle,0.,0.,seq,age);continue
+                im=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
+                do_wide=count%2==0
+                t=time.perf_counter()
+                scales,_,_,_=proc.run_projected(proj.frame,im,lens,lens.rect_valid,near,wide if do_wide else None,False,det,'bright',worker)
+                paths=scales[0]['paths']['paths']
+                if do_wide:last_wide=scales[1]
+                v,w,state=command(paths)
+                elapsed=(time.perf_counter()-t)*1000
+                age+=time.monotonic_ns()-received
+                if age>150_000_000:v=w=0.;state='STALE_FRAME'
+                if state=='TRACKING':good+=1;loss=0
+                else:loss+=1
+                if not lib.bridge_command(handle,v,w,seq,age):v=w=0.;state='COMMAND_REJECTED'
+                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad])
+                count+=1
+                if count%30==1:
+                    cv2.imwrite(str(root/'latest_camera.jpg'),im)
+                    cv2.imwrite(str(root/'latest_near.png'),overlay(scales[0]['im'],paths,near.resolution))
+                    if last_wide is not None:cv2.imwrite(str(root/'latest_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))
+                    f.flush();print('frame',count,'state',state,'speed',v,'paths',len(paths),flush=True)
+                if loss>=15:end='PERCEPTION_LOSS';break
+    finally:
+        for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
+        lib.bridge_close(handle);proc.close()
+    result=dict(end=end,processed=count,tracking=good,scope='camera_only_experimental_moving_trial',full_lap_verified=False)
+    (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('root',type=Path);p.add_argument('--seconds',type=float,default=65.)
+    a=p.parse_args()
+    if not 1<=a.seconds<=90:raise ValueError('invalid test duration')
+    run(a.root.resolve(),a.seconds)
