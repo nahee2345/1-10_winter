@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        turn: [left, right, dynamics, compliant]
+        turn: [left, right, dynamics, compliant, endurance, torque]
     steps:
       - uses: actions/checkout@v4
       - name: Install Harmonic
@@ -40,9 +40,18 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1
           world=integrated_bench
           if [ '${{ matrix.turn }}' = compliant ]; then world=compliant_bench; fi
+          if [ '${{ matrix.turn }}' = torque ]; then world=torque_bench; fi
           xvfb-run -a gz sim -v 4 -s -r worlds/$world.sdf > results/integration/sim.log 2>&1 &
           sim=$!
           trap 'kill "$sim" 2>/dev/null || true' EXIT
+          if [ '${{ matrix.turn }}' = torque ]; then
+            g++ -std=c++17 -O2 scripts/measure_steering.cc -o /tmp/measure_steering $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+            /tmp/measure_steering &
+            sleep 10
+            python3 scripts/torque_drive.py
+            python3 scripts/test_torque_motion.py
+            exit 0
+          fi
           for i in $(seq 1 60); do
             kill -0 "$sim"
             gz topic -l > results/integration/topics.txt
@@ -56,6 +65,7 @@ jobs:
           /tmp/measure_steering &
           collector=$!
           sleep 2
+          if [ '${{ matrix.turn }}' = endurance ]; then python3 scripts/test_endurance.py; exit 0; fi
           if [ '${{ matrix.turn }}' = dynamics ] || [ '${{ matrix.turn }}' = compliant ]; then
             python3 scripts/test_drive_dynamics.py
             if [ '${{ matrix.turn }}' = compliant ]; then python3 scripts/test_compliance.py; fi
