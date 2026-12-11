@@ -15,8 +15,12 @@ def speeds():
         if not v: raise RuntimeError('missing velocity '+n)
         out[n]=float(v[1])
     return [out[n] for n in names]
-def run(duty=.15,duration=5):
-    m=Motor();d=Drivetrain();end=time.monotonic()+duration
+def run(duty=.35,duration=8):
+    m=Motor();d=Drivetrain()
+    for n in names:
+        topic=f'/model/tt02_bumperless/joint/{n}/cmd_force'
+        print(subprocess.check_output(['gz','topic','-i','-t',topic],text=True,timeout=5),flush=True)
+    end=time.monotonic()+duration
     try:
         while time.monotonic()<end:
             v=speeds()
@@ -27,6 +31,7 @@ def run(duty=.15,duration=5):
             # Equal and opposite axle coupling; permits left/right differentiation.
             coupling=max(-.15,min(.15,.02*(front-rear)))
             torques=[f[2]-coupling/2,f[3]-coupling/2,r[2]+coupling/2,r[3]+coupling/2]
+            print('wheel_speed_rad_s',v,'command_torque_Nm',torques,flush=True)
             for n,x in zip(names,torques):publish(n,x)
     finally:
         for n in names:publish(n,0.)

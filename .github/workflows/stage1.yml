@@ -51,6 +51,10 @@ jobs:
           g++ -std=c++17 -O2 -shared -fPIC scripts/contact_audit.cc -o /tmp/libcontact_audit.so $(pkg-config --cflags --libs gz-sim8 gz-plugin2-register)
           python3 -c 'import xml.etree.ElementTree as E; p="worlds/bench.sdf"; t=E.parse(p); E.SubElement(t.getroot().find("world"), "plugin", filename="/tmp/libcontact_audit.so", name="winter::ContactAudit"); t.write(p,encoding="utf-8",xml_declaration=True)'
           python3 scripts/build_contact_physics.py
+          # Increase finite transport buffers to reduce dropped bursts; retain all evidence checks.
+          export GZ_TRANSPORT_RCVHWM=20000
+          export GZ_TRANSPORT_SNDHWM=20000
+          printf 'GZ_TRANSPORT_RCVHWM=%s\nGZ_TRANSPORT_SNDHWM=%s\n' "$GZ_TRANSPORT_RCVHWM" "$GZ_TRANSPORT_SNDHWM" > results/transport_buffer_config.txt
           export WINTER_REQUIRE_DIRECT=1
           export WINTER_RUN_ID="$GITHUB_RUN_ID-${{ matrix.mass }}-${{ matrix.collision }}-${{ matrix.repeat }}"
           export WINTER_PHYSICS_AUDIT="$PWD/results/physics_steps.log"

@@ -21,7 +21,7 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
   unsigned long serial=0, seen=0;
   std::chrono::steady_clock::duration last{};
   bool ready=false;
-  std::array<double,2> steerTarget{};
+  std::array<double,2> steerTarget{},steerIntegral{};
  public:
   void Configure(const gz::sim::Entity &e,const std::shared_ptr<const sdf::Element>&,
      gz::sim::EntityComponentManager &,gz::sim::EventManager &) override {
@@ -69,8 +69,19 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
     double current=std::clamp((7.2*duty-.004*ratio*mean)/.25,-20.,20.);
     double wheel=.004*current*ratio*.85/4;
     double coupling=std::clamp(.04*(front-rear),-.15,.15);
-    for(size_t i=0;i<4;++i) gz::sim::Joint(joints[i]).SetForce(ecm,{wheel+(i<2?-1:1)*coupling/2});
     double curvature=std::abs(v)>1e-5?std::clamp(w/v,-std::tan(28*M_PI/180)/L,std::tan(28*M_PI/180)/L):0.;
+    // Limited-slip approximation: redistribute available axle torque using
+    // expected inner/outer rolling speeds. No forced joint velocity.
+    for(size_t axle=0;axle<2;++axle){
+      size_t i=2*axle;
+      double left=1-T*curvature/2,right=1+T*curvature/2;
+      if(axle==0){left=std::hypot(left,L*curvature);right=std::hypot(right,L*curvature);}
+      const double axleTorque=2*wheel+(axle==0?-coupling:coupling);
+      const double differentialError=(v/radius)*(left-right)-(omega[i]-omega[i+1]);
+      const double bias=std::abs(v)>1e-5?std::clamp(.012*differentialError,-.45*std::abs(axleTorque),.45*std::abs(axleTorque)):0.;
+      gz::sim::Joint(joints[i]).SetForce(ecm,{axleTorque/2+bias});
+      gz::sim::Joint(joints[i+1]).SetForce(ecm,{axleTorque/2-bias});
+    }
     for(size_t i=4;i<6;++i){
       gz::sim::Joint j(joints[i]);auto pos=j.Position(ecm);
       if(!pos||pos->empty()) continue;
@@ -78,7 +89,12 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
       // Restore the last endurance-passing gains; slew target to avoid abrupt load reversals.
       double maxStep=1.5*std::max(0.,std::chrono::duration<double>(info.dt).count());
       steerTarget[i-4]+=std::clamp(target-steerTarget[i-4],-maxStep,maxStep);
-      double force=std::clamp(5*(steerTarget[i-4]-pos->at(0))-.1*omega[i],-1.,1.);
+      const double e=steerTarget[i-4]-pos->at(0);
+      const double dt=std::max(0.,std::chrono::duration<double>(info.dt).count());
+      if(!std::isfinite(e)){j.SetForce(ecm,{0.});continue;}
+      steerIntegral[i-4]=std::clamp(steerIntegral[i-4]+e*dt,-.20,.20);
+      if(std::abs(target)<1e-5 && std::abs(e)<.02)steerIntegral[i-4]=0.;
+      double force=std::clamp(7*e+2*steerIntegral[i-4]-.16*omega[i],-1.5,1.5);
       j.SetForce(ecm,{force});
     }
   }
