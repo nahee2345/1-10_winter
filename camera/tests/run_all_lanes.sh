@@ -46,8 +46,15 @@ case "$profile" in
     [[ "$speed" == 11 && "$straight" == 15 ]] || { echo 'stage71 requires 11 km/h and 15 m' >&2;exit 2; }
     export TT02_TEST_INNER_RADIUS_M=.50
     seconds=120;args+=(--stage71);;
-  *) echo 'profile must be legacy, accuracy, stage60, stage66, stage67, stage68, stage69, stage70 or stage71' >&2;exit 2;;
+  stage72)
+    [[ "$speed" == 11 && "$straight" == 15 ]] || { echo 'stage72 requires 11 km/h and 15 m' >&2;exit 2; }
+    export TT02_TEST_INNER_RADIUS_M=.50 TT02_ROS2=1 ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-72}"
+    set +u;source /opt/ros/jazzy/setup.bash;set -u
+    seconds=120;args+=(--stage71 --ros2)
+    if [[ "${TT02_CPU_CI:-0}" == 1 ]]; then args+=(--backend cpu);fi;;
+  *) echo 'unsupported profile' >&2;exit 2;;
 esac
+if [[ "$profile" != stage72 ]]; then unset TT02_ROS2 TT02_CPU_CI;fi
 mkdir -p "$PWD/gpu_results"
 base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_${straight}m_${profile}_XXXXXXXX")"
 pid=

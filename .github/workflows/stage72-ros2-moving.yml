@@ -1,0 +1,67 @@
+name: Stage72 ROS2 moving validation
+on:
+  push:
+    branches: ['validation/stage72-ros2', 'production/camera-v9.1']
+    paths: ['camera/**', '.github/workflows/stage72-ros2-moving.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pair contract and real ROS DDS faults
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 camera/tests/test_command_pair.py
+          python3 camera/tests/ros_stage72_guard_faults.py
+  moving:
+    runs-on: ubuntu-24.04
+    container:
+      image: ros:jazzy-ros-base
+      options: --shm-size=1g
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install actual Jazzy and Harmonic dependencies
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y ros-jazzy-ros-gz ros-jazzy-ros-gz-image ros-jazzy-cv-bridge ros-jazzy-nav-msgs ros-jazzy-visualization-msgs ros-jazzy-gz-sim-vendor ros-jazzy-gz-transport-vendor ros-jazzy-gz-msgs-vendor ros-jazzy-gz-plugin-vendor python3-opencv python3-numpy python3-scipy python3-shapely xvfb xauth libgl1-mesa-dri cmake g++ pkg-config procps
+      - name: Actual camera-only closed-loop moving test (CPU, paced simulator)
+        shell: bash
+        env:
+          TT02_CPU_CI: '1'
+          TT02_GUI: '0'
+          ROS_DOMAIN_ID: '72'
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 camera/tests/test_stage71_camera_control.py
+          python3 camera/tests/test_command_pair.py
+          xvfb-run -a bash camera/tests/run_all_lanes.sh 11 15 stage72 ${{ matrix.lane }}
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=next(Path('gpu_results').glob('moving_oval_*_stage72_*/summary.json'))
+          s=json.loads(p.read_text());r=s['results'][0]
+          print(json.dumps(r,indent=2))
+          assert s['tested_lanes_pass'] and r['geometry_status']=='PASS' and r['precision_status']=='PASS'
+          assert r['ros_evidence']['transport']=='ros2' and r['ros_evidence']['accepted_moving_pairs']>0
+          assert r['speed_status']=='PASS'
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage72-cpu-lane-${{ matrix.lane }}
+          path: gpu_results/

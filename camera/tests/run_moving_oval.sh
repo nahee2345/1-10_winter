@@ -32,8 +32,27 @@ case "${TT02_TEST_SPEED_KMH:-3}" in
 esac
 export GZ_SIM_RESOURCE_PATH="$hw/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
 export GZ_PARTITION="${TT02_PARTITION:-tt02-camera-moving-oval}"
+if [[ "${TT02_ROS2:-0}" == 1 && "${TT02_CPU_CI:-0}" == 1 ]]; then
+    # Only CI rendering pacing; no changes to time-step, vehicle or track geometry.
+    python3 - "$out/moving_oval.sdf" <<'PY'
+import sys,xml.etree.ElementTree as E
+p=sys.argv[1];t=E.parse(p);physics=t.find('world/physics')
+if physics is None:raise RuntimeError('missing physics')
+e=physics.find('real_time_factor')
+if e is None:e=E.SubElement(physics,'real_time_factor')
+e.text='0.15';t.write(p,encoding='utf-8',xml_declaration=True)
+PY
+fi
 gz sdf -k "$out/moving_oval.sdf"
 g++ -std=c++17 -O2 -shared -fPIC -DTT02_TEST_MAX_SPEED_KMH="${TT02_TEST_SPEED_KMH:-3}" camera/tests/live_camera_bridge.cc -o "$out/live_bridge.so" $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+if [[ "${TT02_ROS2:-0}" == 1 ]]; then
+    ros2 run ros_gz_bridge parameter_bridge \
+      '/camera/sim_ideal@sensor_msgs/msg/Image[gz.msgs.Image' \
+      '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' \
+      '/hardware/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist' \
+      --ros-args -r /camera/sim_ideal:=/camera/image_raw >"$out/ros_bridge.log" 2>&1 &
+    python3 camera/scripts/ros_drive_guard.py --log "$out/ros_guard.csv" >"$out/ros_guard.log" 2>&1 &
+fi
 if [[ "${TT02_GUI:-1}" == 0 ]]; then
     exec gz sim -s -r "$out/moving_oval.sdf"
 fi

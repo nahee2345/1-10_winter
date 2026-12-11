@@ -29,9 +29,10 @@ struct Bridge{
     void send(double speed,double yaw){
         gz::msgs::Twist t;t.mutable_linear()->set_x(speed);t.mutable_angular()->set_z(yaw);pub.Publish(t);
     }
-    bool start(const char* log,const char* world){
+    bool start(const char* log,const char* world,bool poseOnly=false){
         poses.open(log);if(!poses)return false;
         poses<<"arrival_ns,stamp_ns,x,y,z,qx,qy,qz,qw\n"<<std::setprecision(16);
+        if(!poseOnly){
         pub=node.Advertise<gz::msgs::Twist>("/hardware/cmd_vel");if(!pub)return false;
         std::function<void(const gz::msgs::Image&)> image=[this](const gz::msgs::Image& im){
             std::lock_guard<std::mutex> g(lock);
@@ -43,6 +44,7 @@ struct Bridge{
             stamp=ts;arrival=now_ns();++sequence;
         };
         if(!node.Subscribe("/camera/sim_ideal",image))return false;
+        }
         pose_topic=std::string("/world/")+world+"/pose/info";
         std::function<void(const gz::msgs::Pose_V&)> pose=[this](const gz::msgs::Pose_V& msg){
             // Evaluation only. No pose data is returned to Python controller.
@@ -54,7 +56,7 @@ struct Bridge{
             }
         };
         if(!node.Subscribe(pose_topic,pose))return false;
-        watchdog=std::thread([this]{
+        if(!poseOnly)watchdog=std::thread([this]{
             while(running){
                 {std::lock_guard<std::mutex> g(commands);
                  if(now_ns()-last_command>150000000LL)send(0,0);}
@@ -71,6 +73,9 @@ struct Bridge{
 };
 extern "C" void* bridge_open(const char* log,const char* world){
     try{auto b=new Bridge;if(!b->start(log,world)){delete b;return nullptr;}return b;}catch(...){return nullptr;}
+}
+extern "C" void* bridge_open_pose_only(const char* log,const char* world){
+    try{auto b=new Bridge;if(!b->start(log,world,true)){delete b;return nullptr;}return b;}catch(...){return nullptr;}
 }
 extern "C" int bridge_read(void* p,unsigned char* dst,int64_t* data,int64_t previous){
     auto& b=*static_cast<Bridge*>(p);std::lock_guard<std::mutex> g(b.lock);

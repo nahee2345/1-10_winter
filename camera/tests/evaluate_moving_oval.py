@@ -89,8 +89,8 @@ def evaluate(root):
     target=run.get('target_speed_kmh')
     actual=first_lap_distance/first_lap_seconds*3.6 if first_lap_seconds else None
     adaptive=target is not None and target>8.
-    stage67=run.get('profile') in ('stage67','stage68','stage69','stage70','stage71')
-    accuracy=run.get('profile') in ('accuracy','stage66','stage60_baseline','stage67','stage68','stage69','stage70','stage71')
+    stage67=run.get('profile') in ('stage67','stage68','stage69','stage70','stage71','stage72')
+    accuracy=run.get('profile') in ('accuracy','stage66','stage60_baseline','stage67','stage68','stage69','stage70','stage71','stage72')
     required_laps=3 if adaptive or accuracy else 1
     error_limit=.08 if accuracy else (.125 if adaptive else .225)
     def stats(values):
@@ -117,15 +117,23 @@ def evaluate(root):
             heading_p95_deg=angles[int(.95*(len(angles)-1))] if angles else None)
     corner_reference=min(7.,3.6*math.sqrt(r*(2. if r<=.55 else (2.+(r-.55)*.5/.40 if r<=.95 else 2.5+min(r-.95,.45)*.2/.45)))) if stage67 else None
     corner_threshold=corner_reference+.5 if stage67 else 6.5
-    straight_threshold=10. if run.get('profile') in ('stage69','stage70','stage71') else 9.
+    straight_threshold=10. if run.get('profile') in ('stage69','stage70','stage71','stage72') else 9.
     speed_status=('PASS' if straight and corner and straight['p95_kmh']>=straight_threshold and corner['p95_kmh']<=corner_threshold else 'FAIL') if adaptive else 'NOT_REQUIRED'
     # Same lane deviation and jump bounds as stage58; additionally reject
     # insufficient sampling or a start on the wrong lane.
     geometry_ok=(first_lap_seconds is not None and travel>=required_laps*lap and max_error<=error_limit
         and max_step<=.20 and max_gap<=.25 and math.hypot(start[0],start[1]+r)<=.225
         and run.get('end')=='TIME_LIMIT')
+    ros_evidence=None
+    if run.get('profile')=='stage72':
+        p=root/'ros_guard.csv'
+        guard=list(csv.DictReader(p.open())) if p.is_file() else []
+        accepted=[g for g in guard if g['event']=='ACCEPTED' and float(g['speed_mps'])>0.]
+        stamps=[int(g['stamp_ns']) for g in accepted]
+        ros_evidence=dict(accepted_moving_pairs=len(accepted),strictly_increasing=all(b>a for a,b in zip(stamps,stamps[1:])),watchdog_stops=sum(g['event']=='WATCHDOG' for g in guard),transport=run.get('transport'),backend=run.get('compute_backend'))
+        geometry_ok=geometry_ok and bool(accepted) and ros_evidence['strictly_increasing'] and run.get('transport')=='ros2'
     status='PASS' if geometry_ok and (not accuracy or precision_ok) else 'FAIL'
-    return dict(status=status,geometry_status='PASS' if geometry_ok else 'FAIL',profile=run.get('profile','legacy'),precision=precision,transition_precision=transition,control_modes=modes,control_mode_switches=mode_switches,precision_status=('PASS' if precision_ok else 'FAIL') if accuracy else 'NOT_REQUIRED',lane=lane,radius_m=r,straight_length_m=length,pose_samples=len(rows),
+    return dict(status=status,geometry_status='PASS' if geometry_ok else 'FAIL',profile=run.get('profile','legacy'),precision=precision,ros_evidence=ros_evidence,transition_precision=transition,control_modes=modes,control_mode_switches=mode_switches,precision_status=('PASS' if precision_ok else 'FAIL') if accuracy else 'NOT_REQUIRED',lane=lane,radius_m=r,straight_length_m=length,pose_samples=len(rows),
         target_speed_kmh=target,actual_first_lap_mean_kmh=actual,
         required_laps=required_laps,lane_error_limit_m=error_limit,straight_speed=straight,corner_speed=corner,straight_p95_target_kmh=straight_threshold if adaptive else None,corner_reference_kmh=corner_reference,corner_p95_limit_kmh=corner_threshold if adaptive else None,speed_status=speed_status,
         actual_trial_mean_kmh=distance/duration*3.6,first_lap_seconds=first_lap_seconds,
