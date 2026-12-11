@@ -49,6 +49,9 @@ jobs:
       - name: Camera-only rendered scenario suite
         if: always()
         run: timeout 900s python3 camera/tests/run_camera_scenarios.py evidence/scenarios
+      - name: Summarize measured camera processing rates
+        if: always()
+        run: python3 camera/tests/summarize_camera_fps.py evidence
       - uses: actions/upload-artifact@v4
         if: always()
         with:

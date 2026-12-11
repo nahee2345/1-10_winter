@@ -44,6 +44,9 @@ jobs:
           ros2 pkg prefix ros_gz_bridge
           python3 -c 'import rclpy,cv2,cv_bridge,scipy; print(cv2.__version__,scipy.__version__)'
           timeout 120s bash camera/tests/run_ros_live.sh
+      - name: Summarize measured live processing rates
+        if: always()
+        run: python3 camera/tests/summarize_camera_fps.py evidence
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -69,6 +72,9 @@ jobs:
           test "$(cat evidence/sha.txt)" = "$GITHUB_SHA"
           pkg-config --modversion gz-transport13 gz-msgs10
           timeout 90s bash camera/tests/run_native_image_rate.sh
+      - name: Summarize native capture rates
+        if: always()
+        run: python3 camera/tests/summarize_camera_fps.py evidence
       - uses: actions/upload-artifact@v4
         if: always()
         with:
