@@ -74,7 +74,8 @@ class Drive : public gz::sim::System, public gz::sim::ISystemConfigure, public g
       gz::sim::Joint j(joints[i]);auto pos=j.Position(ecm);
       if(!pos||pos->empty()) continue;
       double target=std::atan2(L*curvature,1-(i==4?1:-1)*T/2*curvature);
-      double force=std::clamp(5*(target-pos->at(0))-.1*omega[i],-1.,1.);
+      // Provisional servo tuning: improve tracking under suspension and tire load.
+      double force=std::clamp(12*(target-pos->at(0))-.35*omega[i],-2.,2.);
       j.SetForce(ecm,{force});
     }
   }

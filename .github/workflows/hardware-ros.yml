@@ -17,14 +17,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install simulation and bridge
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          mkdir -p results/ros_bridge
+          exec > >(tee results/ros_bridge/install.log) 2>&1
           for f in /etc/apt/sources.list.d/*; do
             if [ -f "$f" ] && grep -q 'packages.microsoft.com' "$f"; then sudo mv "$f" "$f.disabled"; fi
           done
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y curl software-properties-common
           sudo add-apt-repository -y universe
-          curl --retry 4 --retry-all-errors -fsSL https://api.github.com/repos/ros-infrastructure/ros-apt-source/releases/latest > /tmp/ros-release.json
+          curl --retry 4 --retry-all-errors -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/ros-infrastructure/ros-apt-source/releases/latest > /tmp/ros-release.json
           version=$(python3 -c 'import json; print(json.load(open("/tmp/ros-release.json"))["tag_name"])')
           curl --retry 4 --retry-all-errors -fsSL "https://github.com/ros-infrastructure/ros-apt-source/releases/download/$version/ros2-apt-source_${version}.noble_all.deb" -o /tmp/ros2-apt-source.deb
           sudo dpkg -i /tmp/ros2-apt-source.deb
@@ -33,8 +37,9 @@ jobs:
           if [ '${{ matrix.model }}' = physics ]; then
             sudo apt-get install -y ros-jazzy-gz-sim-vendor ros-jazzy-gz-plugin-vendor ros-jazzy-gz-transport-vendor ros-jazzy-gz-msgs-vendor
             source /opt/ros/jazzy/setup.bash
-            pkg-config --exists gz-sim8 gz-plugin2 gz-transport13 gz-msgs10
-            pkg-config --modversion gz-sim8 gz-plugin2 gz-transport13 gz-msgs10
+            find /opt/ros/jazzy -name 'gz-sim8-config.cmake' -o -name 'gz-sim8.pc'
+            cmake -S scripts/drive_build -B /tmp/tt02_build
+            cmake --build /tmp/tt02_build -j2
           fi
       - name: Generate model and exercise bridge
         run: |
@@ -54,7 +59,7 @@ jobs:
             python3 scripts/generate_physics_drive.py
             python3 scripts/wheel_odometry.py
             mkdir -p /tmp/tt02_plugins
-            g++ -std=c++17 -O2 -shared -fPIC scripts/tt02_drive_system.cc -o /tmp/tt02_plugins/libtt02_drive.so $(pkg-config --cflags --libs gz-sim8 gz-plugin2 gz-transport13 gz-msgs10) -pthread
+            cp /tmp/tt02_build/libtt02_drive.so /tmp/tt02_plugins/
             export GZ_SIM_SYSTEM_PLUGIN_PATH=/tmp/tt02_plugins
             world=physics_drive_bench
             config=physics_bridge
