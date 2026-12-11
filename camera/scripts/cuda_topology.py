@@ -36,7 +36,9 @@ extern "C" __global__ void thin_phase(
 '''
 
 class CudaThinner:
-    def __init__(self,cp,paired=False):
+    def __init__(self,cp,paired=False,cropped=False):
+        self.cropped=bool(cropped)
+        if self.cropped and not paired:raise ValueError('cropped thinning requires pairing')
         self.paired=bool(paired)
         self.cp=cp;self.device=cp.cuda.Device().id
         self.kernel=cp.RawKernel(KERNEL,'thin_phase')
@@ -49,6 +51,9 @@ class CudaThinner:
     def pair(self,first,second):
         if first.ndim!=2 or first.shape!=second.shape or min(first.shape)<=0:
             raise ValueError('invalid paired thinning masks')
+        if self.cropped:
+            from topology_packing import cropped_pair
+            return cropped_pair(first,second,self._run)
         h,w=first.shape
         # A permanent zero row separates both independent 8-neighbour images.
         # Deletion cannot create a connection across the separator.

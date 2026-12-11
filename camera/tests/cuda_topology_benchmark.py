@@ -30,7 +30,8 @@ def stats(values):
     a=np.asarray(values,float)
     return dict(samples=len(a),mean_ms=float(a.mean()),p50_ms=float(np.median(a)),
                 p95_ms=float(np.percentile(a,95)),p99_ms=float(np.percentile(a,99)))
-def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=False,paired_thinning=False):
+def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=False,paired_thinning=False,cropped_thinning=False):
+    if cropped_thinning:paired_thinning=True
     if paired_thinning:rolling=True
     if rolling:fused=True
     frames=sorted(root.rglob('frame_*.ppm'))
@@ -72,6 +73,12 @@ def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=F
         workers={'separate_thinning':partial(analyse_scale,thinner=gpu,detector=roll_detector,tracker=native),
                  'paired_thinning':partial(analyse_scale,thinner=pair_gpu,detector=roll_detector,tracker=native)}
     else:pair_cases=0
+    if cropped_thinning:
+        crop_gpu=CudaThinner(cuda.cp,paired=True,cropped=True)
+        crop_cases=compare_pairs(gpu,crop_gpu)
+        print('exact cropped thinning cases:',crop_cases,flush=True)
+        workers['cropped_thinning']=partial(analyse_scale,thinner=crop_gpu,detector=roll_detector,tracker=native)
+    else:crop_cases=0
     processors={'near_only':ScaleProcessor(False),'both_parallel':ScaleProcessor(True)}
     rows=[]
     try:
@@ -93,7 +100,7 @@ def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=F
                     dual=wide if case=='both_parallel' else None
                     for rep in range(repeats):
                         measured={}
-                        for backend in (list(workers) if rep%2==0 else list(reversed(workers))):
+                        for backend in (list(workers)[rep%len(workers):]+list(workers)[:rep%len(workers)]):
                             start=time.perf_counter()
                             a,b,_,_=cuda.frame(im,active,valid,near,dual,False,detector=roll_detector if paired_thinning else (roll_detector if backend=='rolling_window' else detector) if rolling else detector if fused and backend=='fused' else None,polarity=polarity)
                             projected=time.perf_counter()
@@ -107,7 +114,7 @@ def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=F
                 out.write_text(json.dumps(rows,indent=2,allow_nan=False))
         summary=dict(sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
                      device=str(cuda.cp.cuda.runtime.getDeviceProperties(cuda.cp.cuda.Device().id)['name']),
-                     exact_skeleton_cases=stress_count,exact_detector_cases=detector_cases,exact_window_cases=window_cases,exact_paired_thinning_cases=pair_cases,paired_cases=len(rows),exact_output_parity=True,results={})
+                     exact_skeleton_cases=stress_count,exact_detector_cases=detector_cases,exact_window_cases=window_cases,exact_paired_thinning_cases=pair_cases,exact_cropped_thinning_cases=crop_cases,paired_cases=len(rows),exact_output_parity=True,results={})
         for mode in ('IDEAL','CALIBRATED'):
             summary['results'][mode]={}
             for backend in workers:
@@ -118,12 +125,12 @@ def run(root,out,repeats,segmentation=False,tracking=False,fused=False,rolling=F
                 mean=(d['near_only']['total_ms']['mean_ms']+d['both_parallel']['total_ms']['mean_ms'])/2
                 d['alternating_estimate']=dict(mean_ms=mean,near_fps=1000/mean,wide_fps=500/mean)
                 summary['results'][mode][backend]=d
-        out.with_name('cuda_paired_thinning_summary.json' if paired_thinning else 'cuda_rolling_summary.json' if rolling else ('cuda_fused_summary.json' if fused else ('native_tracker_summary.json' if tracking else ('cuda_segmentation_summary.json' if segmentation else 'cuda_topology_summary.json')))).write_text(json.dumps(summary,indent=2))
+        out.with_name('cuda_cropped_thinning_summary.json' if cropped_thinning else 'cuda_paired_thinning_summary.json' if paired_thinning else 'cuda_rolling_summary.json' if rolling else ('cuda_fused_summary.json' if fused else ('native_tracker_summary.json' if tracking else ('cuda_segmentation_summary.json' if segmentation else 'cuda_topology_summary.json')))).write_text(json.dumps(summary,indent=2))
         print(json.dumps(summary,indent=2))
     finally:
         for p in processors.values():p.close()
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('frames',type=Path);p.add_argument('output',type=Path)
-    p.add_argument('--repeats',type=int,default=2);p.add_argument('--segmentation',action='store_true');p.add_argument('--tracking',action='store_true');p.add_argument('--fused',action='store_true');p.add_argument('--rolling',action='store_true');p.add_argument('--paired-thinning',action='store_true');a=p.parse_args()
+    p.add_argument('--repeats',type=int,default=2);p.add_argument('--segmentation',action='store_true');p.add_argument('--tracking',action='store_true');p.add_argument('--fused',action='store_true');p.add_argument('--rolling',action='store_true');p.add_argument('--paired-thinning',action='store_true');p.add_argument('--cropped-thinning',action='store_true');a=p.parse_args()
     if a.repeats<1:raise ValueError('positive repeats required')
-    a.output.parent.mkdir(parents=True,exist_ok=True);run(a.frames,a.output,a.repeats,a.segmentation,a.tracking,a.fused,a.rolling,a.paired_thinning)
+    a.output.parent.mkdir(parents=True,exist_ok=True);run(a.frames,a.output,a.repeats,a.segmentation,a.tracking,a.fused,a.rolling,a.paired_thinning,a.cropped_thinning)
