@@ -48,7 +48,7 @@ void WinterWrite(){
      <<winter.supported<<" "<<winter.acquired<<" "<<winter.completed<<" "
      <<winter.raw<<" "<<winter.mapped<<" "<<winter.processed<<" "<<winter.status<<"\\n"
      <<winter.points.str()<<"END_STEP\\n";
-  if(winter.iteration%100==0)out.flush();
+  if(winter.iteration%100==0 || std::getenv("WINTER_FLUSH_EVERY_STEP"))out.flush();
   if(!out)gzerr << "Physics audit write failed\\n";
 }
 }

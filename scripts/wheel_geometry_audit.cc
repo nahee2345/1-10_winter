@@ -44,7 +44,7 @@ class GeometryAudit : public gz::sim::System, public gz::sim::ISystemPostUpdate 
           poses<<ns<<','<<n->Data()<<','<<a.X()<<','<<a.Y()<<','<<a.Z()<<','<<q.X()<<','<<q.Y()<<','<<q.Z()<<','<<q.W()<<'\n';}
         return true;
       });
-    if(info.iterations%100==0)poses.flush();
+    poses.flush();
   }
 };
 }

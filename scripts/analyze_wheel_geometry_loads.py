@@ -54,7 +54,7 @@ def contacts(windows):
     ground=[k for k,v in identity.items() if v==('ground','ground_link','floor_collision')]
     assert len(ground)==1;ground=ground[0]
     data={name:{'loads':{n:[] for n in W},'points':{n:0 for n in W},'non_tire_ground_points':0,'other_ground_links':{},'total':[]} for name in windows}
-    active=None;last=None;complete=0
+    active=None;last=None;complete=0;first_ns=None
     with (P/'physics_steps.log').open() as f:
         for line in f:
             p=line.split()
@@ -87,12 +87,17 @@ def contacts(windows):
                         d['total'].append(sum(loads.values()))
                         d['non_tire_ground_points']+=sum(other.values())
                         for k,v in other.items():d['other_ground_links'][k]=d['other_ground_links'].get(k,0)+v
+                if first_ns is None:first_ns=t
                 last=(i,t);active=None;complete+=1
             else:raise ValueError('unknown producer record')
     assert active is None,'incomplete final producer frame'
+    assert first_ns is not None and last is not None,'no complete producer frames'
+    assert first_ns<=min(lo for lo,hi in windows.values()) and last[1]>=max(hi for lo,hi in windows.values()),'producer does not cover geometry windows'
     out={}
     for name,d in data.items():
-        assert len(d['total'])>=800 and all(d['points'][n]>0 for n in W),name
+        lo,hi=windows[name]
+        expected=hi//1000000-(lo+999999)//1000000+1
+        assert len(d['total'])==expected and expected>=800 and all(d['points'][n]>0 for n in W),(name,len(d['total']),expected)
         out[name]={'wheel_vertical_force_N':{n:summary(v) for n,v in d['loads'].items()},
             'total_tire_support_N':summary(d['total']),'wheel_contact_points':d['points'],
             'non_tire_ground_points':d['non_tire_ground_points'],'other_ground_links':d['other_ground_links']}

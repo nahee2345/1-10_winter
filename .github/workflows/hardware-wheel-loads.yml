@@ -3,6 +3,7 @@ on:
   push:
     branches: [production/hardware-integration]
     paths:
+      - 'scripts/build_contact_physics.py'
       - 'scripts/wheel_geometry_audit.cc'
       - 'scripts/analyze_wheel_geometry_loads.py'
       - '.github/workflows/hardware-wheel-loads.yml'
@@ -56,6 +57,7 @@ jobs:
         run: |
           export GZ_SIM_RESOURCE_PATH="$PWD/models" GZ_SIM_SYSTEM_PLUGIN_PATH=/tmp/tt02_plugins LIBGL_ALWAYS_SOFTWARE=1
           export WINTER_RUN_ID="$GITHUB_RUN_ID-${{ matrix.model }}" WINTER_PHYSICS_AUDIT="$PWD/results/integration/physics_steps.log"
+          export WINTER_FLUSH_EVERY_STEP=1
           xvfb-run -a gz sim -v 4 -s -r --physics-engine gz-physics-dartsim-plugin worlds/wheel_load_test.sdf > results/integration/sim.log 2>&1 &
           sim=$!
           trap 'kill "$sim" ${sender:-} 2>/dev/null || true' EXIT
@@ -78,6 +80,11 @@ jobs:
           grep -Eq 'data: true' results/integration/pause.log
           kill "$sender" || true
           sleep 1
+          # Require frozen, complete producer evidence before parsing. Never discard a partial frame.
+          test "$(tail -n 1 results/integration/physics_steps.log)" = END_STEP
+          sha256sum results/integration/physics_steps.log results/integration/wheel_geometry.csv > results/integration/measurement_hashes.txt
+          sleep 1
+          sha256sum -c results/integration/measurement_hashes.txt
           ps -eo pid,ppid,args > results/integration/processes.txt
           grep -l 'libwinter-contact-physics.so' /proc/[0-9]*/maps 2>/dev/null > results/integration/physics_loaded.txt || true
           test -s results/integration/physics_loaded.txt
