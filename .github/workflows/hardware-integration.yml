@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        turn: [left, right, dynamics, compliant, endurance, torque]
+        turn: [left, right, dynamics, compliant, endurance, torque, wishbone]
     steps:
       - uses: actions/checkout@v4
       - name: Install Harmonic
@@ -32,6 +32,8 @@ jobs:
           python3 scripts/generate_hardware_variants.py
           gz sdf -k worlds/compliant_bench.sdf
           gz sdf -k worlds/torque_bench.sdf
+          python3 scripts/generate_wishbone.py
+          gz sdf -k worlds/wishbone_bench.sdf
           python3 -m py_compile scripts/torque_drive.py
       - name: Observe actual sensor and drive messages
         run: |
@@ -41,6 +43,7 @@ jobs:
           world=integrated_bench
           if [ '${{ matrix.turn }}' = compliant ]; then world=compliant_bench; fi
           if [ '${{ matrix.turn }}' = torque ]; then world=torque_bench; fi
+          if [ '${{ matrix.turn }}' = wishbone ]; then world=wishbone_bench; fi
           xvfb-run -a gz sim -v 4 -s -r worlds/$world.sdf > results/integration/sim.log 2>&1 &
           sim=$!
           trap 'kill "$sim" 2>/dev/null || true' EXIT
@@ -66,7 +69,7 @@ jobs:
           collector=$!
           sleep 2
           if [ '${{ matrix.turn }}' = endurance ]; then python3 scripts/test_endurance.py; exit 0; fi
-          if [ '${{ matrix.turn }}' = dynamics ] || [ '${{ matrix.turn }}' = compliant ]; then
+          if [ '${{ matrix.turn }}' = dynamics ] || [ '${{ matrix.turn }}' = compliant ] || [ '${{ matrix.turn }}' = wishbone ]; then
             python3 scripts/test_drive_dynamics.py
             if [ '${{ matrix.turn }}' = compliant ]; then python3 scripts/test_compliance.py; fi
             exit 0
