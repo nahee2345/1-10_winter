@@ -22,13 +22,13 @@ case "${TT02_TEST_SPEED_KMH:-3}" in
     cmake --build "$hw/build/tt02_drive" -j2
     export GZ_SIM_SYSTEM_PLUGIN_PATH="$hw/build/tt02_drive${GZ_SIM_SYSTEM_PLUGIN_PATH:+:$GZ_SIM_SYSTEM_PLUGIN_PATH}"
     ;;
-  6|8)
+  6|8|10)
     python camera/scripts/prepare_fast_drive.py "$hw" "$out" --speed-kmh "$TT02_TEST_SPEED_KMH"
     cmake -S "$out/experimental_drive" -B "$out/experimental_drive/build"
     cmake --build "$out/experimental_drive/build" -j2
     test -s "$out/experimental_drive/build/libtt02_drive.so"
     ;;
-  *) echo 'test speed must be 3, 6 or 8 km/h' >&2;exit 2;;
+  *) echo 'test speed must be 3, 6, 8 or 10 km/h' >&2;exit 2;;
 esac
 export GZ_SIM_RESOURCE_PATH="$hw/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
 export GZ_PARTITION="${TT02_PARTITION:-tt02-camera-moving-oval}"

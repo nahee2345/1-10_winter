@@ -24,6 +24,7 @@ def evaluate(root):
     travel=distance=max_error=max_step=max_gap=0.;prev=None;last=None;start=None
     first_stamp=int(rows[0]['stamp_ns']);last_stamp=first_stamp
     first_lap_seconds=first_lap_distance=None
+    straight_speeds=[];corner_speeds=[]
     for p in rows:
         x,y=float(p['x']),float(p['y']);ts=int(p['stamp_ns'])
         if not math.isfinite(x+y):return dict(status='FAIL',lane=lane,reason='nonfinite pose')
@@ -37,6 +38,9 @@ def evaluate(root):
                 fraction=(lap-travel)/dq
                 first_lap_seconds=(last_stamp-first_stamp)/1e9+dt*fraction
                 first_lap_distance=distance+step*fraction
+            mid_x=(x+last[0])/2
+            if abs(mid_x)<1.:straight_speeds.append(step/dt*3.6)
+            elif abs(mid_x)>2.15:corner_speeds.append(step/dt*3.6)
             travel+=dq;distance+=step
             max_step=max(max_step,step);max_gap=max(max_gap,dt)
         else:start=(x,y)
@@ -45,20 +49,30 @@ def evaluate(root):
     duration=(last_stamp-first_stamp)/1e9
     target=run.get('target_speed_kmh')
     actual=first_lap_distance/first_lap_seconds*3.6 if first_lap_seconds else None
+    adaptive=target is not None and target>8.
+    required_laps=3 if adaptive else 1
+    error_limit=.125 if adaptive else .225
+    def stats(values):
+        if not values:return None
+        a=sorted(values)
+        return dict(samples=len(a),mean_kmh=sum(a)/len(a),peak_kmh=a[-1],p95_kmh=a[int(.95*(len(a)-1))])
+    straight=stats(straight_speeds);corner=stats(corner_speeds)
+    speed_status=('PASS' if straight and corner and straight['p95_kmh']>=9. and corner['p95_kmh']<=6.5 else 'FAIL') if adaptive else 'NOT_REQUIRED'
     # Same lane deviation and jump bounds as stage58; additionally reject
     # insufficient sampling or a start on the wrong lane.
-    status='PASS' if (first_lap_seconds is not None and travel>=lap and max_error<=.225
+    status='PASS' if (first_lap_seconds is not None and travel>=required_laps*lap and max_error<=error_limit
         and max_step<=.20 and max_gap<=.25 and math.hypot(start[0],start[1]+r)<=.225
         and run.get('end')=='TIME_LIMIT') else 'FAIL'
     return dict(status=status,lane=lane,radius_m=r,pose_samples=len(rows),
         target_speed_kmh=target,actual_first_lap_mean_kmh=actual,
+        required_laps=required_laps,lane_error_limit_m=error_limit,straight_speed=straight,corner_speed=corner,speed_status=speed_status,
         actual_trial_mean_kmh=distance/duration*3.6,first_lap_seconds=first_lap_seconds,
         progress_m=travel,lap_target_m=lap,completed_laps=max(0,int(travel/lap)),
         path_distance_m=distance,max_center_error_m=max_error,max_pose_step_m=max_step,
         max_pose_gap_s=max_gap,start_xy=start,end_xy=last,termination=run.get('end'),
         processed_frames=run.get('processed'),tracking_frames=run.get('tracking'),
-        criterion='forward lap, target lane error <= .225m, pose step <= .20m, gap <= .25s, time-limit termination',
-        speed_note='Measured speed reported separately; no speed-tolerance PASS threshold specified.')
+        criterion=f'{required_laps} forward laps, lane center error <= {error_limit}m, pose step <= .20m, gap <= .25s, time-limit termination',
+        speed_note='10 profile: independent p95 straight >=9 and corner <=6.5 km/h (provisional tolerances); not a lane geometry PASS criterion. Pose-based speed and center error do not prove footprint clearance.')
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('root',type=Path);a=p.parse_args()
     report=evaluate(a.root);(a.root/'lap_evaluation.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))

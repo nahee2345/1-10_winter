@@ -13,7 +13,7 @@ from cuda_topology import CudaThinner
 from native_tracker import NativeTracker
 from scale_pipeline import ScaleProcessor,analyse_scale
 from directional_tracker import overlay
-from moving_camera_control import command,MAX_SPEED
+from moving_camera_control import CameraController,MAX_SPEED
 ROOT=Path(__file__).resolve().parents[1]
 def run(root,seconds,speed=.30):
     if not 0<speed<=MAX_SPEED:raise ValueError('invalid target speed')
@@ -30,7 +30,7 @@ def run(root,seconds,speed=.30):
     comp=CudaComponents(proj.cp,batched=True,paired=True,joint=True,rank_only=True)
     worker=partial(analyse_scale,thinner=CudaThinner(proj.cp,paired=True,cropped=True),
                    detector=det,tracker=NativeTracker(compact=True),finisher=comp.finish)
-    proc=ScaleProcessor(True)
+    proc=ScaleProcessor(True);controller=CameraController()
     lib=C.CDLL(str(root/'live_bridge.so'))
     lib.bridge_open.argtypes=[C.c_char_p,C.c_char_p];lib.bridge_open.restype=C.c_void_p
     lib.bridge_read.argtypes=[C.c_void_p,C.c_void_p,C.POINTER(C.c_int64),C.c_int64]
@@ -55,16 +55,16 @@ def run(root,seconds,speed=.30):
                 if (stamp-start_stamp)/1e9>=seconds:end='TIME_LIMIT';break
                 if age>150_000_000:lib.bridge_command(handle,0.,0.,seq,age);continue
                 im=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
-                do_wide=count%2==0
+                do_wide=speed>8./3.6+1e-9 or count%2==0
                 t=time.perf_counter()
                 scales,_,_,_=proc.run_projected(proj.frame,im,lens,lens.rect_valid,near,wide if do_wide else None,False,det,'bright',worker)
                 paths=scales[0]['paths']['paths']
                 if do_wide:last_wide=scales[1]
-                v,w,state=command(paths,speed)
+                v,w,state=controller.update(paths,speed,scales[1]['paths']['paths'] if do_wide else [],stamp)
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
-                if age>150_000_000:v=w=0.;state='STALE_FRAME'
-                if not lib.bridge_command(handle,v,w,seq,age):v=w=0.;state='COMMAND_REJECTED'
+                if age>150_000_000:v=w=0.;state='STALE_FRAME';controller.speed=0.
+                if not lib.bridge_command(handle,v,w,seq,age):v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
                 if state=='TRACKING':good+=1;loss=0
                 else:loss+=1
                 writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad])
@@ -78,7 +78,7 @@ def run(root,seconds,speed=.30):
     finally:
         for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
         lib.bridge_close(handle);proc.close()
-    result=dict(end=end,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,scope='camera_only_experimental_moving_trial',full_lap_verified=False)
+    result=dict(end=end,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,corner_target_kmh=6. if speed>8./3.6+1e-9 else None,scope='camera_only_experimental_moving_trial',full_lap_verified=False)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('root',type=Path);p.add_argument('--seconds',type=float,default=65.)

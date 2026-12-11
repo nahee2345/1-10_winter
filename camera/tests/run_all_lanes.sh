@@ -3,8 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 speed="${1:-3}"
-case "$speed" in 3|6|8) ;; *) echo 'speed must be 3, 6 or 8 km/h' >&2;exit 2;; esac
+case "$speed" in 3|6|8|10) ;; *) echo 'speed must be 3, 6, 8 or 10 km/h' >&2;exit 2;; esac
 export TT02_TEST_SPEED_KMH="$speed"
+seconds=30
+if [[ "$speed" == 10 ]]; then seconds=45; fi
 mkdir -p "$PWD/gpu_results"
 base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_XXXXXXXX")"
 pid=
@@ -41,7 +43,7 @@ for lane in 1 2 3; do
     if [[ "$ready" == 1 ]]; then
         # Record failure without skipping remaining independent lanes.
         set +e
-        python camera/tests/drive_moving_oval.py "$out" --speed-kmh "$speed" --seconds 30 2>&1 | tee "$out/controller.log"
+        python camera/tests/drive_moving_oval.py "$out" --speed-kmh "$speed" --seconds "$seconds" 2>&1 | tee "$out/controller.log"
         rc=${PIPESTATUS[0]}
         set -e
         printf '%s\n' "$rc" >"$out/controller_exit.txt"

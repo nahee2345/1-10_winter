@@ -7,7 +7,7 @@ SHA='dd78a690162a3a9d5c4615c1078171af5c755e3e'
 OLD='std::clamp(msg.linear().x(),-1.,1.)'
 NEW='std::clamp(msg.linear().x(),-6./3.6,6./3.6)'
 def clamp_for(speed):
-    if speed not in (6,8):raise ValueError('speed must be 6 or 8 km/h')
+    if speed not in (6,8,10):raise ValueError('speed must be 6, 8 or 10 km/h')
     return f'std::clamp(msg.linear().x(),-{speed}./3.6,{speed}./3.6)'
 
 def modify(source,speed=6):
@@ -41,5 +41,5 @@ def prepare(hw,out,speed=6):
     meta_path.write_text(json.dumps(meta,indent=2))
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('hardware',type=Path);p.add_argument('out',type=Path)
-    p.add_argument('--speed-kmh',type=int,choices=(6,8),default=6)
+    p.add_argument('--speed-kmh',type=int,choices=(6,8,10),default=6)
     a=p.parse_args();prepare(a.hardware.resolve(),a.out.resolve(),a.speed_kmh)
