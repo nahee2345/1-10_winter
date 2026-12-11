@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        turn: [left, right, dynamics, compliant, endurance, torque, wishbone, full]
+        turn: [left, right, dynamics, compliant, endurance, torque, wishbone, full, physics, physics-endurance]
     steps:
       - uses: actions/checkout@v4
       - name: Install Harmonic
@@ -23,7 +23,7 @@ jobs:
           sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
           sudo apt-get update
-          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri libgz-transport13-dev libgz-msgs10-dev g++ pkg-config
+          sudo apt-get install -y gz-harmonic xvfb libgl1-mesa-dri libgz-transport13-dev libgz-msgs10-dev libgz-sim8-dev libgz-plugin2-dev g++ pkg-config
       - name: Generate and validate
         run: |
           python3 scripts/drivetrain_reference.py
@@ -39,7 +39,13 @@ jobs:
           gz sdf -k worlds/wishbone_bench.sdf
           python3 scripts/generate_full_hardware.py
           gz sdf -k worlds/full_hardware_bench.sdf
-          python3 -m py_compile scripts/torque_drive.py
+          python3 -m py_compile scripts/torque_drive.py scripts/test_physics_drive.py
+          python3 scripts/generate_physics_drive.py
+          gz sdf -k worlds/physics_drive_bench.sdf
+          if [[ '${{ matrix.turn }}' == physics* ]]; then
+            mkdir -p /tmp/tt02_plugins
+            g++ -std=c++17 -O2 -shared -fPIC scripts/tt02_drive_system.cc -o /tmp/tt02_plugins/libtt02_drive.so $(pkg-config --cflags --libs gz-sim8 gz-plugin2 gz-transport13 gz-msgs10) -pthread
+          fi
       - name: Observe actual sensor and drive messages
         run: |
           mkdir -p results/integration
@@ -50,9 +56,23 @@ jobs:
           if [ '${{ matrix.turn }}' = torque ]; then world=torque_bench; fi
           if [ '${{ matrix.turn }}' = wishbone ]; then world=wishbone_bench; fi
           if [ '${{ matrix.turn }}' = full ]; then world=full_hardware_bench; fi
+          if [[ '${{ matrix.turn }}' == physics* ]]; then
+            world=physics_drive_bench
+            export GZ_SIM_SYSTEM_PLUGIN_PATH=/tmp/tt02_plugins
+          fi
           xvfb-run -a gz sim -v 4 -s -r worlds/$world.sdf > results/integration/sim.log 2>&1 &
           sim=$!
           trap 'kill "$sim" 2>/dev/null || true' EXIT
+          if [[ '${{ matrix.turn }}' == physics* ]]; then
+            for topic in camera/image scan encoders; do
+              timeout 45s gz topic -e -n 1 -t "/hardware/$topic" > "results/integration/${topic//\//_}.txt"
+            done
+            g++ -std=c++17 -O2 scripts/measure_steering.cc -o /tmp/measure_steering $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+            /tmp/measure_steering &
+            sleep 2
+            if [ '${{ matrix.turn }}' = physics-endurance ]; then python3 scripts/test_endurance.py; else python3 scripts/test_physics_drive.py; fi
+            exit 0
+          fi
           if [ '${{ matrix.turn }}' = torque ] || [ '${{ matrix.turn }}' = full ]; then
             g++ -std=c++17 -O2 scripts/measure_steering.cc -o /tmp/measure_steering $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
             /tmp/measure_steering &
