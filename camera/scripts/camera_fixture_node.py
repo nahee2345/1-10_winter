@@ -55,11 +55,15 @@ class CameraFixture(Node):
             if self.cuda is None:raise ValueError('cuda_topology requires compute_backend:=cuda')
             from cuda_topology import CudaThinner
             self.scale_worker=partial(analyse_scale,thinner=CudaThinner(self.cuda.cp))
+        self.detector=None
+        self.cuda_fused=self.declare_parameter('cuda_fused',False).value
         self.cuda_segmentation=self.declare_parameter('cuda_segmentation',False).value
         if self.cuda_segmentation:
             if self.cuda is None:raise ValueError('cuda_segmentation requires compute_backend:=cuda')
             from cuda_segmentation import CudaDetector
-            self.scale_worker=partial(self.scale_worker,detector=CudaDetector(self.cuda.cp))
+            self.detector=CudaDetector(self.cuda.cp)
+            self.scale_worker=partial(self.scale_worker,detector=self.detector)
+        if self.cuda_fused and self.detector is None:raise ValueError('cuda_fused requires cuda_segmentation')
         self.native_tracker=self.declare_parameter('native_tracker',False).value
         if self.native_tracker:
             from native_tracker import NativeTracker
@@ -221,12 +225,13 @@ class CameraFixture(Node):
             t0=time.perf_counter()
             near_bev=self.near;wide_bev=self.wide if due else None
             if self.cuda is not None:
-                near_bev,wide_bev,raw,rect=self.cuda.frame(im,self.lens,valid,near_bev,wide_bev,self.debug_images)
+                near_bev,wide_bev,raw,rect=self.cuda.frame(im,self.lens,valid,near_bev,wide_bev,self.debug_images,detector=self.detector if self.cuda_fused else None,polarity=self.polarity)
                 self.timing['cuda_projection_ms']=(time.perf_counter()-t0)*1000
                 self.send('image_raw',raw,'bgr8',msg.header);self.send('image_rect',rect,'bgr8',msg.header)
             outputs=self.processor.run(near_bev,wide_bev,rect,valid,self.polarity,worker=self.scale_worker)
             self.timing['cuda_topology']=self.cuda_topology
             self.timing['cuda_segmentation']=self.cuda_segmentation
+            self.timing['cuda_fused']=self.cuda_fused
             self.timing['native_tracker']=self.native_tracker
             self.timing['compute_backend']=self.compute_backend
             self.timing['scale_wall_ms']=(time.perf_counter()-t0)*1000

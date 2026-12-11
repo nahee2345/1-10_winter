@@ -21,8 +21,9 @@ extern "C" __global__ void remap_fixed(
 '''
 
 class PreparedBEV:
-    def __init__(self,resolution,im,mask):
+    def __init__(self,resolution,im,mask,raw_candidates=None):
         self.resolution=resolution;self.im=im;self.mask=mask
+        self.raw_candidates=raw_candidates
     def project(self,image,valid):
         return self.im,self.mask
 
@@ -57,7 +58,7 @@ class CudaProjection:
         n=rows*cols
         self.kernel(((n+255)//256,),(256,),(src,xy,frac,out,np.int32(w),np.int32(h),np.int32(ch),np.int32(n)))
         return out
-    def frame(self,image,lens,valid,near,wide,debug=False):
+    def frame(self,image,lens,valid,near,wide,debug=False,detector=None,polarity='bright'):
         cp=self.cp
         if image.dtype!=np.uint8 or image.ndim!=3 or image.shape[2]!=3 or valid.shape!=image.shape[:2]:
             raise ValueError('invalid CUDA frame input')
@@ -77,7 +78,14 @@ class CudaProjection:
             if name not in self.support:self.support[name]=cp.asarray(bev.geometric)
             mask=(self.support[name]&(self.remap(dvalid,maps)==255)).astype(cp.uint8)*255
             out[mask==0]=0
-            outputs.append((bev.resolution,out,mask))
-        prepared=[PreparedBEV(res,cp.asnumpy(im),cp.asnumpy(mask)) if item is not None else None
-                  for item in outputs for res,im,mask in ([item] if item is not None else [(None,None,None)])]
+            candidates=None if detector is None else detector.raw_device(out,mask,bev.resolution,polarity)
+            outputs.append((bev.resolution,out,mask,candidates))
+        prepared=[]
+        for item in outputs:
+            if item is None:prepared.append(None);continue
+            res,im,mask,candidates=item
+            # Keep the exact host BEV output contract; only omit the redundant
+            # host-to-device upload before color classification.
+            host_candidates=None if candidates is None else tuple(cp.asnumpy(x) for x in candidates)
+            prepared.append(PreparedBEV(res,cp.asnumpy(im),cp.asnumpy(mask),host_candidates))
         return prepared[0],prepared[1],cp.asnumpy(raw) if debug else None,cp.asnumpy(rect) if debug else None

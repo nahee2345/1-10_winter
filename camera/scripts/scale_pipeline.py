@@ -1,7 +1,7 @@
 """Pure frame-local scale processing; no ROS, shared graph or temporal state."""
 from concurrent.futures import ThreadPoolExecutor,wait
 import time
-from stripe_detector import detect
+from stripe_detector import detect,finish
 from directional_tracker import trace
 from curve_geometry import analyse_paths
 from lane_topology import inspect_both,thin
@@ -13,7 +13,9 @@ def analyse_scale(scale,bev,rect,valid,polarity,thinner=thin,detector=detect,tra
     im,mask=bev.project(rect,valid);res=bev.resolution
     t0=time.perf_counter()
     timing=dict(bev_ms=(t0-start)*1000)
-    result=detector(im,mask,res,polarity)
+    cached=getattr(bev,'raw_candidates',None)
+    if cached is None:result=detector(im,mask,res,polarity)
+    else:result=finish(*cached,mask==255,res)
     t1=time.perf_counter()
     paths=tracker(result['center'],mask,res)
     yellow_paths=tracker(result['yellow'],mask,res,expected_width=.05)

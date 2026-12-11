@@ -83,17 +83,32 @@ class CudaDetector:
             raise ValueError('invalid BEV input')
         if image.dtype!=np.uint8 or valid.dtype!=np.uint8:raise ValueError('expected uint8 input')
         if polarity not in ('bright','dark'):raise ValueError('explicit floor polarity required')
-        cp=self.cp;h,w=valid.shape;n=h*w;k=odd(.15/resolution);rad=k//2
-        if 255*k*k>np.iinfo(np.int32).max:raise ValueError('local window too large')
-        grid=((n+255)//256,);block=(256,);dims=(np.int32(h),np.int32(w),np.int32(rad))
+        cp=self.cp
         with cp.cuda.Device(self.device),cp.cuda.Stream(non_blocking=True):
             im=cp.asarray(np.ascontiguousarray(image));mask=cp.asarray(np.ascontiguousarray(valid))
-            color=cp.empty(n,cp.uint32);sums=cp.empty((n,3),cp.int32)
-            gray=cp.empty((h,w),cp.uint8);center=cp.empty_like(gray);edge=cp.empty_like(gray)
-            self.kernels[0](grid,block,(im,mask,self.lut,color,np.int32(n)))
-            self.kernels[1](grid,block,(color,sums,*dims))
-            self.kernels[2](grid,block,(color,sums,gray,center,edge,*dims,np.int32(polarity=='bright'),np.float64(1./(k*k))))
-            return cp.asnumpy(center),cp.asnumpy(edge),cp.asnumpy(gray)
+            return tuple(cp.asnumpy(x) for x in self.raw_device(im,mask,resolution,polarity))
+    def raw_device(self,im,mask,resolution,polarity):
+        """Consume device arrays in the caller's current stream; no host round trip."""
+        cp=self.cp
+        if not isinstance(im,cp.ndarray) or not isinstance(mask,cp.ndarray):
+            raise TypeError('device arrays required')
+        if im.device.id!=self.device or mask.device.id!=self.device:
+            raise ValueError('CUDA device mismatch')
+        if im.dtype!=cp.uint8 or mask.dtype!=cp.uint8 or im.shape!=mask.shape+(3,) or mask.ndim!=2:
+            raise ValueError('invalid device image')
+        if not im.flags.c_contiguous or not mask.flags.c_contiguous:
+            raise ValueError('contiguous CUDA input required')
+        if min(mask.shape)<=0 or resolution<=0 or polarity not in ('bright','dark'):
+            raise ValueError('invalid segmentation geometry or polarity')
+        h,w=mask.shape;n=h*w;k=odd(.15/resolution);rad=k//2
+        if 255*k*k>np.iinfo(np.int32).max:raise ValueError('local window too large')
+        grid=((n+255)//256,);block=(256,);dims=(np.int32(h),np.int32(w),np.int32(rad))
+        color=cp.empty(n,cp.uint32);sums=cp.empty((n,3),cp.int32)
+        gray=cp.empty((h,w),cp.uint8);center=cp.empty_like(gray);edge=cp.empty_like(gray)
+        self.kernels[0](grid,block,(im,mask,self.lut,color,np.int32(n)))
+        self.kernels[1](grid,block,(color,sums,*dims))
+        self.kernels[2](grid,block,(color,sums,gray,center,edge,*dims,np.int32(polarity=='bright'),np.float64(1./(k*k))))
+        return center,edge,gray
     def __call__(self,image,valid,resolution,polarity='bright'):
         center,edge,gray=self.raw(image,valid,resolution,polarity)
         return finish(center,edge,gray,valid==255,resolution)
