@@ -62,6 +62,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           command -v python
           python camera/tests/test_stage71_camera_control.py
+          python camera/tests/test_control_scale.py | tee gpu_results/preflight/control_scale_parity.log
           python3 camera/tests/test_command_pair.py
           xvfb-run -a bash camera/tests/run_all_lanes.sh 11 15 stage72 ${{ matrix.lane }}
           python3 - <<'PY'

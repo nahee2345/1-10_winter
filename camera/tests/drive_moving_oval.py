@@ -13,6 +13,7 @@ from cuda_components import CudaComponents
 from cuda_topology import CudaThinner
 from native_tracker import NativeTracker
 from scale_pipeline import ScaleProcessor,analyse_scale
+from control_scale import analyse_control_scale
 from directional_tracker import overlay
 from moving_camera_control import CameraController,MAX_SPEED
 from accuracy_camera_control import AccuracyController,STRAIGHT_SPEED
@@ -33,6 +34,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if speed>float(meta.get('drive_speed_limit_mps',1.))+1e-9:
         raise ValueError('requested speed exceeds compiled drive limit; rebuild matching test world')
     cv2.setNumThreads(1)
+    cv2.cvtColor(np.zeros((8,8,3),np.uint8),cv2.COLOR_BGR2LAB)
     lens=Lens('nominal',str(ROOT/'config/calibration_nominal_synthetic.json'))
     extent=tuple(meta['self_exclusion_m'])
     near=GroundBEV(lens.K,lens.size,.30,39.,1.,.8,.0025,self_exclusion=extent)
@@ -41,10 +43,11 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if backend=='cuda':
         proj=CudaProjection();det=CudaDetector(proj.cp,rolling=True)
         comp=CudaComponents(proj.cp,batched=True,paired=True,joint=True,rank_only=True)
-        worker=partial(analyse_scale,thinner=CudaThinner(proj.cp,paired=True,cropped=True),
-                       detector=det,tracker=NativeTracker(compact=True),finisher=comp.finish)
+        tracker=NativeTracker(compact=True)
+        if ros2:worker=partial(analyse_control_scale,detector=det,tracker=tracker,finisher=comp.finish)
+        else:worker=partial(analyse_scale,thinner=CudaThinner(proj.cp,paired=True,cropped=True),detector=det,tracker=tracker,finisher=comp.finish)
     else:
-        worker=partial(analyse_scale,tracker=NativeTracker(compact=True))
+        worker=partial(analyse_control_scale,tracker=NativeTracker(compact=True))
     proc=ScaleProcessor(True);controller=Stage71Controller() if stage71 else Stage70Controller() if stage70 else Stage68Controller(fast=stage69) if stage68 or stage69 else (Stage67Controller() if stage67 else (Stage66Controller(baseline=baseline) if stage66 or baseline else (AccuracyController() if accuracy else CameraController())))
     if ros2:
         from ros_moving_io import RosMovingIO
@@ -63,7 +66,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
-            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m'])
+            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','command_reason','near_bev_ms','near_segmentation_ms','near_trace_ms','wide_bev_ms','wide_segmentation_ms','wide_trace_ms'])
             while time.monotonic()-started<(1500 if backend=='cpu' else 450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
                 if not lib.bridge_read(handle,rgb.ctypes.data,info,last):
                     if time.monotonic()-last_frame>.25:
@@ -73,7 +76,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 received=time.monotonic_ns();seq,stamp,age,bad=info;last=seq;last_frame=time.monotonic()
                 if start_stamp is None:start_stamp=stamp
                 if (stamp-start_stamp)/1e9>=seconds:end='TIME_LIMIT';break
-                if age>150_000_000:lib.bridge_command(handle,0.,0.,seq,age);continue
+                if age>150_000_000:
+                    lib.bridge_command(handle,0.,0.,0,0);controller.speed=0.
+                    if ros2:lib.record_drop(seq,stamp,age,'STALE_BEFORE_PROCESSING')
+                    continue
                 im=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
                 do_wide=accuracy or stage66 or stage67 or stage68 or stage69 or stage70 or stage71 or speed>8./3.6+1e-9 or count%2==0
                 t=time.perf_counter()
@@ -87,20 +93,26 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 v,w,state=controller.update(paths,speed,scales[1]['paths']['paths'] if do_wide else [],stamp)
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
-                if age>150_000_000:v=w=0.;state='STALE_FRAME';controller.speed=0.
-                if not lib.bridge_command(handle,v,w,seq,age):v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
+                if age>150_000_000:
+                    v=w=0.;state='STALE_FRAME';controller.speed=0.
+                    lib.bridge_command(handle,0.,0.,0,0)
+                    reason='PROCESSING_DEADLINE'
+                elif not lib.bridge_command(handle,v,w,seq,age):
+                    v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
+                    reason=getattr(lib,'last_reason','NATIVE_REJECTED')
+                else:reason=getattr(lib,'last_reason','PUBLISHED')
                 if state in ('TRACKING','RECOVERING_WIDE'):good+=1;loss=0
                 else:loss+=1
-                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None)])
+                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),reason,*[scales[i]['timing'].get(name+'_'+key+'_ms') if i<len(scales) else None for i,name in enumerate(('near','wide')) for key in ('bev','segmentation','trace')]])
                 if ros2:lib.debug(scales,paths,scales[1]['paths']['paths'],near.resolution,wide.resolution,state=='TRACKING')
                 count+=1
-                if count%30==1:
+                if count%(120 if ros2 else 30)==1:
                     if proj is not None:mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
                     cv2.imwrite(str(root/'latest_camera.jpg'),im)
                     cv2.imwrite(str(root/'latest_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                     if last_wide is not None:cv2.imwrite(str(root/'latest_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))
                     f.flush();print('frame',count,'state',state,'speed',v,'paths',len(paths),flush=True)
-                if loss in (1,15):
+                if loss in ((15,) if ros2 else (1,15)):
                     cv2.imwrite(str(root/f'loss_{loss}_camera.jpg'),im)
                     cv2.imwrite(str(root/f'loss_{loss}_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                     if last_wide is not None:cv2.imwrite(str(root/f'loss_{loss}_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))

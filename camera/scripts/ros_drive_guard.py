@@ -34,6 +34,8 @@ class DriveGuard(Node):
         value=m.vector.x if m.vector.y==0. and m.vector.z==0. else float('nan')
         pair,reason=self.gate.receive(kind,stamp,m.header.frame_id,value,time.monotonic_ns(),self.get_clock().now().nanoseconds)
         if pair is not None:self.send(pair,reason,stamp)
+        elif self.writer and reason!='WAIT_PAIR':
+            self.writer.writerow([time.monotonic_ns(),stamp,reason,0.,0.]);self.file.flush()
     def stop(self,_msg=None):
         self.gate.stop(self.get_clock().now().nanoseconds);self.send((0.,0.),'STOP')
     def tick(self):

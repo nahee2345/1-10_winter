@@ -1,6 +1,6 @@
 """ROS2 transport for the existing moving-camera loop, no pose feedback."""
 import ctypes as C
-import math,threading,time
+import math,threading,time,csv
 import numpy as np
 import rclpy
 from rclpy.node import Node
@@ -22,7 +22,9 @@ class RosMovingIO:
         rclpy.init()
         self.node=Node('stage72_camera_control',parameter_overrides=[Parameter('use_sim_time',value=True)])
         self.lock=threading.Lock();self.msg=None;self.seq=0;self.bad=0;self.stamp=0
-        self.read_stamp=0;self.read_seq=0;self.last_debug=0.;self.cv=CvBridge()
+        self.read_stamp=0;self.read_seq=0;self.last_debug=0.;self.cv=CvBridge();self.last_reason='START'
+        self.drop_file=(root/'ros_input_drops.csv').open('w');self.drop_writer=csv.writer(self.drop_file)
+        self.drop_writer.writerow(['sequence','stamp_ns','age_ms','reason','clock_ns'])
         images=QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT)
         commands=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE)
         self.sub=self.node.create_subscription(Image,'/camera/image_raw',self.on_image,images)
@@ -53,19 +55,27 @@ class RosMovingIO:
         rgb=np.ascontiguousarray(self.cv.imgmsg_to_cv2(m,desired_encoding='rgb8'))
         C.memmove(dst,rgb.ctypes.data,rgb.nbytes)
         age=time.monotonic_ns()-arrival
-        if not fresh(stamp,self.node.get_clock().now().nanoseconds):age=AGE_NS+1
+        # Keep wall age and simulator clock age distinct; check both at command publication.
         info[0],info[1],info[2],info[3]=seq,stamp,age,bad
         self.read_seq=seq;self.read_stamp=stamp
         return 1
+    def record_drop(self,seq,stamp,age,reason):
+        self.drop_writer.writerow([seq,stamp,age/1e6,reason,self.node.get_clock().now().nanoseconds]);self.drop_file.flush()
     def header(self,msg,frame=FRAME):
         msg.header.frame_id=frame;msg.header.stamp.sec=self.read_stamp//1_000_000_000;msg.header.stamp.nanosec=self.read_stamp%1_000_000_000
     def bridge_command(self,_handle,v,w,seq,age):
         if seq==0:
-            self.stop.publish(Empty());return int(v==0. and w==0.)
+            self.last_reason='STOP';self.stop.publish(Empty());return int(v==0. and w==0.)
         angle=math.atan(WHEELBASE*w/v) if v>0 else 0.
-        valid=(seq==self.read_seq and 0<=age<=AGE_NS and fresh(self.read_stamp,self.node.get_clock().now().nanoseconds)
-            and math.isfinite(v) and math.isfinite(w) and 0<=v<=MAX_SPEED+1e-9 and abs(angle)<=MAX_STEER+1e-9 and (v>0 or w==0.))
-        if not valid:self.stop.publish(Empty());return 0
+        now=self.node.get_clock().now().nanoseconds
+        if seq!=self.read_seq:self.last_reason='SEQUENCE_MISMATCH'
+        elif not 0<=age<=AGE_NS:self.last_reason='WALL_AGE'
+        elif not fresh(self.read_stamp,now):self.last_reason='CLOCK_FUTURE' if self.read_stamp>now else 'CLOCK_STALE'
+        elif not (math.isfinite(v) and math.isfinite(w) and 0<=v<=MAX_SPEED+1e-9 and abs(angle)<=MAX_STEER+1e-9 and (v>0 or w==0.)):self.last_reason='COMMAND_RANGE'
+        else:self.last_reason='PUBLISHED'
+        if self.last_reason!='PUBLISHED':
+            self.record_drop(seq,self.read_stamp,age,self.last_reason)
+            self.stop.publish(Empty());return 0
         a=Vector3Stamped();b=Vector3Stamped();self.header(a);self.header(b)
         a.vector.x=float(v);b.vector.x=float(angle)
         self.speed.publish(a);self.steer.publish(b)
@@ -78,6 +88,7 @@ class RosMovingIO:
             if pub.get_subscription_count():
                 msg=self.cv.cv2_to_imgmsg(overlay(scale['im'],scale['paths']['paths'],res),encoding='bgr8')
                 self.header(msg,'camera_ground_projection');pub.publish(msg)
+        if not (self.target.get_subscription_count() or self.lanes.get_subscription_count()):return
         target=Path();self.header(target)
         pool=[a for a in candidates(paths) if abs(a[0,1])<=.20] if valid else []
         if len(pool)==1:
@@ -85,7 +96,8 @@ class RosMovingIO:
             for x,y in pool[0]:
                 p=PoseStamped();p.header=target.header;p.pose.position.x=float(x+CAMERA_X);p.pose.position.y=float(y)
                 p.pose.orientation.w=1.;target.poses.append(p)
-        self.target.publish(target)
+        if self.target.get_subscription_count():self.target.publish(target)
+        if not self.lanes.get_subscription_count():return
         markers=MarkerArray();clear=Marker();self.header(clear);clear.action=Marker.DELETEALL;markers.markers.append(clear)
         if valid:
             for i,a in enumerate(candidates(paths)+candidates(wide_paths)):
@@ -96,5 +108,5 @@ class RosMovingIO:
         self.lanes.publish(markers)
     def bridge_close(self,_handle):
         self.stop.publish(Empty());self.executor.shutdown();self.thread.join(timeout=2.)
-        self.evidence.bridge_close(self.pose_handle);self.node.destroy_node()
+        self.evidence.bridge_close(self.pose_handle);self.drop_file.close();self.node.destroy_node()
         if rclpy.ok():rclpy.shutdown()

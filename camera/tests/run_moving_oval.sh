@@ -40,7 +40,7 @@ p=sys.argv[1];t=E.parse(p);physics=t.find('world/physics')
 if physics is None:raise RuntimeError('missing physics')
 e=physics.find('real_time_factor')
 if e is None:e=E.SubElement(physics,'real_time_factor')
-e.text='0.15';t.write(p,encoding='utf-8',xml_declaration=True)
+e.text='0.35';t.write(p,encoding='utf-8',xml_declaration=True)
 PY
 fi
 gz sdf -k "$out/moving_oval.sdf"
