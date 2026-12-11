@@ -81,7 +81,10 @@ extern "C" int bridge_read(void* p,unsigned char* dst,int64_t* data,int64_t prev
 extern "C" int bridge_command(void* p,double v,double w,int64_t seq,int64_t age_ns){
     auto& b=*static_cast<Bridge*>(p);std::lock_guard<std::mutex> g(b.commands);
     // The age supplied by caller is measured from transport receipt, not simulated time.
-    bool ok=std::isfinite(v)&&std::isfinite(w)&&v>=0&&v<=.300001&&std::abs(w)<=.63
+    constexpr double maxSpeed=3./3.6;
+    const double maxCurvature=std::tan(28.*std::acos(-1.)/180.)/.257;
+    bool ok=std::isfinite(v)&&std::isfinite(w)&&v>=0&&v<=maxSpeed+1e-9
+        &&std::abs(w)<=v*maxCurvature+1e-9
         &&(v==0||(seq>0&&age_ns>=0&&age_ns<=150000000LL));
     b.send(ok?v:0,ok?w:0);b.last_command=now_ns();return ok?1:0;
 }

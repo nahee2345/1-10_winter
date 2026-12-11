@@ -13,9 +13,10 @@ from cuda_topology import CudaThinner
 from native_tracker import NativeTracker
 from scale_pipeline import ScaleProcessor,analyse_scale
 from directional_tracker import overlay
-from moving_camera_control import command
+from moving_camera_control import command,MAX_SPEED
 ROOT=Path(__file__).resolve().parents[1]
-def run(root,seconds):
+def run(root,seconds,speed=.30):
+    if not 0<speed<=MAX_SPEED:raise ValueError('invalid target speed')
     meta=json.loads((root/'mount.json').read_text())
     if meta['mode']!='MOVING_EXPERIMENTAL':raise ValueError('not moving test world')
     cv2.setNumThreads(1)
@@ -57,13 +58,13 @@ def run(root,seconds):
                 scales,_,_,_=proc.run_projected(proj.frame,im,lens,lens.rect_valid,near,wide if do_wide else None,False,det,'bright',worker)
                 paths=scales[0]['paths']['paths']
                 if do_wide:last_wide=scales[1]
-                v,w,state=command(paths)
+                v,w,state=command(paths,speed)
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
                 if age>150_000_000:v=w=0.;state='STALE_FRAME'
+                if not lib.bridge_command(handle,v,w,seq,age):v=w=0.;state='COMMAND_REJECTED'
                 if state=='TRACKING':good+=1;loss=0
                 else:loss+=1
-                if not lib.bridge_command(handle,v,w,seq,age):v=w=0.;state='COMMAND_REJECTED'
                 writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad])
                 count+=1
                 if count%30==1:
@@ -75,10 +76,11 @@ def run(root,seconds):
     finally:
         for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
         lib.bridge_close(handle);proc.close()
-    result=dict(end=end,processed=count,tracking=good,scope='camera_only_experimental_moving_trial',full_lap_verified=False)
+    result=dict(end=end,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,scope='camera_only_experimental_moving_trial',full_lap_verified=False)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('root',type=Path);p.add_argument('--seconds',type=float,default=65.)
+    p.add_argument('--speed-kmh',type=float,default=1.08)
     a=p.parse_args()
     if not 1<=a.seconds<=90:raise ValueError('invalid test duration')
-    run(a.root.resolve(),a.seconds)
+    run(a.root.resolve(),a.seconds,a.speed_kmh/3.6)
