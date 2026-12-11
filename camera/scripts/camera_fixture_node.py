@@ -42,6 +42,12 @@ class CameraFixture(Node):
         cv2.cvtColor(np.zeros((8,8,3),np.uint8),cv2.COLOR_BGR2LAB)
         self.parallel_scales=self.declare_parameter('parallel_scales',False).value
         self.processor=ScaleProcessor(self.parallel_scales)
+        self.compute_backend=self.declare_parameter('compute_backend','cpu').value
+        if self.compute_backend not in ('cpu','cuda'):raise ValueError('invalid compute backend')
+        self.cuda=None
+        if self.compute_backend=='cuda':
+            from cuda_projection import CudaProjection
+            self.cuda=CudaProjection()
         self.debug_images=self.declare_parameter('debug_images',True).value
         self.debug_details=self.declare_parameter('debug_details',True).value
         self.mode=mode;self.size,self.K,self.D=calibration(profile)
@@ -180,21 +186,30 @@ class CameraFixture(Node):
         try:
             im=self.bridge.imgmsg_to_cv2(msg,desired_encoding='bgr8')
             if im.shape[:2]!=self.size[::-1]: raise ValueError('resolution mismatch')
-            raw=im if self.lens is None else self.lens.inject(im)
-            self.send('image_raw',raw,'bgr8',msg.header)
+            raw=None
+            if self.cuda is None or self.mode=='DISTORTED':
+                raw=im if self.lens is None else self.lens.inject(im)
+                self.send('image_raw',raw,'bgr8',msg.header)
             self.info.publish(self.camera_info(msg.header,np.zeros(5) if self.lens is None else self.lens.D))
             if self.mode=='DISTORTED':
                 self.invalidate(stamp,'DISTORTED_DIAGNOSTIC_ONLY');return
-            rect=raw if self.lens is None else self.lens.rectify(raw)
+            rect=None if self.cuda is not None else (raw if self.lens is None else self.lens.rectify(raw))
             valid=self.valid if self.lens is None else self.lens.rect_valid
-            self.send('image_rect',rect,'bgr8',msg.header);self.send('rect_valid_mask',valid,'mono8',msg.header)
+            if self.cuda is None:self.send('image_rect',rect,'bgr8',msg.header)
+            self.send('rect_valid_mask',valid,'mono8',msg.header)
             self.rectinfo.publish(self.camera_info(msg.header,np.zeros(5)))
             pose,frame=self.snapshot(msg.header,stamp)
             self.timing['prepare_ms']=(time.perf_counter()-started)*1000
             status=String();status.data=json.dumps(dict(stamp_ns=stamp,state='FIXTURE_STATIC' if frame=='fixture_static' else 'MEASURED_TF',frame=frame));self.pose_status.publish(status)
             due=self.wide_stamp is None or stamp-self.wide_stamp>=33000000
             t0=time.perf_counter()
-            outputs=self.processor.run(self.near,self.wide if due else None,rect,valid,self.polarity)
+            near_bev=self.near;wide_bev=self.wide if due else None
+            if self.cuda is not None:
+                near_bev,wide_bev,raw,rect=self.cuda.frame(im,self.lens,valid,near_bev,wide_bev,self.debug_images)
+                self.timing['cuda_projection_ms']=(time.perf_counter()-t0)*1000
+                self.send('image_raw',raw,'bgr8',msg.header);self.send('image_rect',rect,'bgr8',msg.header)
+            outputs=self.processor.run(near_bev,wide_bev,rect,valid,self.polarity)
+            self.timing['compute_backend']=self.compute_backend
             self.timing['scale_wall_ms']=(time.perf_counter()-t0)*1000
             self.timing['parallel_scales']=self.parallel_scales
             self.timing['wide_ms']=0.
