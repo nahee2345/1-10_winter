@@ -56,8 +56,12 @@ def neighbours(p,pixels):
 
 def inspect(mask,valid,resolution,thinner=thin):
     if mask.shape!=valid.shape or mask.ndim!=2 or resolution<=0:raise ValueError("invalid geometry")
-    h,w=mask.shape
     sk=thinner((mask>0)&(valid==255))
+    return inspect_skeleton(sk,valid,resolution)
+
+def inspect_skeleton(sk,valid,resolution):
+    if sk.shape!=valid.shape or sk.ndim!=2 or resolution<=0:raise ValueError('invalid skeleton geometry')
+    h,w=sk.shape
     coords=np.argwhere(sk)
     rr,cc=coords.T+1
     padded=np.pad(sk,1)
@@ -115,5 +119,12 @@ def inspect(mask,valid,resolution,thinner=thin):
             "free_space":"UNKNOWN"}
 
 def inspect_both(center,yellow,valid,resolution,thinner=thin):
-    a=inspect(center,valid,resolution,thinner);b=inspect(yellow,valid,resolution,thinner)
+    if getattr(thinner,'paired',False):
+        if center.shape!=valid.shape or yellow.shape!=valid.shape or valid.ndim!=2 or resolution<=0:
+            raise ValueError('invalid geometry')
+        good=valid==255
+        sk1,sk2=thinner.pair((center>0)&good,(yellow>0)&good)
+        a=inspect_skeleton(sk1,valid,resolution);b=inspect_skeleton(sk2,valid,resolution)
+    else:
+        a=inspect(center,valid,resolution,thinner);b=inspect(yellow,valid,resolution,thinner)
     return {"center":a,"boundary":b,"state":"TRANSITION_SUSPECTED" if a["junctions"] or b["junctions"] else "UNKNOWN"}

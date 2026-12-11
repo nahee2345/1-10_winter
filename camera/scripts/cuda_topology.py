@@ -36,7 +36,8 @@ extern "C" __global__ void thin_phase(
 '''
 
 class CudaThinner:
-    def __init__(self,cp):
+    def __init__(self,cp,paired=False):
+        self.paired=bool(paired)
         self.cp=cp;self.device=cp.cuda.Device().id
         self.kernel=cp.RawKernel(KERNEL,'thin_phase')
         self.luts=tuple(cp.asarray(x) for x in _DELETE_LUT)
@@ -44,11 +45,24 @@ class CudaThinner:
         self(np.zeros((3,3),np.uint8))
     def __call__(self,mask):
         if mask.ndim!=2 or min(mask.shape)<=0:raise ValueError('invalid thinning mask')
+        return self._run(mask,max(mask.shape))
+    def pair(self,first,second):
+        if first.ndim!=2 or first.shape!=second.shape or min(first.shape)<=0:
+            raise ValueError('invalid paired thinning masks')
+        h,w=first.shape
+        # A permanent zero row separates both independent 8-neighbour images.
+        # Deletion cannot create a connection across the separator.
+        joined=np.zeros((2*h+1,w),np.uint8)
+        joined[:h]=first>0;joined[h+1:]=second>0
+        out=self._run(joined,max(h,w))
+        if np.any(out[h]):raise RuntimeError('thinning separator changed')
+        return out[:h],out[h+1:]
+    def _run(self,mask,limit):
         cp=self.cp;h,w=mask.shape
         # Explicit thread-local stream and scratch; scale workers share no buffers.
         with cp.cuda.Device(self.device),cp.cuda.Stream(non_blocking=True) as stream:
             a=cp.asarray(np.ascontiguousarray(mask>0,dtype=np.uint8))
-            b=cp.empty_like(a);limit=max(h,w);grid=((h*w+255)//256,)
+            b=cp.empty_like(a);grid=((h*w+255)//256,)
             # Four complete iterations per host convergence check. Once stable,
             # later phases are identical; the original iteration limit is retained.
             for start in range(0,limit,4):

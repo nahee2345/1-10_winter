@@ -50,11 +50,13 @@ class CameraFixture(Node):
             from cuda_projection import CudaProjection
             self.cuda=CudaProjection()
         self.scale_worker=analyse_scale
+        self.cuda_paired_thinning=self.declare_parameter('cuda_paired_thinning',False).value
         self.cuda_topology=self.declare_parameter('cuda_topology',False).value
+        if self.cuda_paired_thinning and not self.cuda_topology:raise ValueError('paired thinning requires cuda_topology')
         if self.cuda_topology:
             if self.cuda is None:raise ValueError('cuda_topology requires compute_backend:=cuda')
             from cuda_topology import CudaThinner
-            self.scale_worker=partial(analyse_scale,thinner=CudaThinner(self.cuda.cp))
+            self.scale_worker=partial(analyse_scale,thinner=CudaThinner(self.cuda.cp,paired=self.cuda_paired_thinning))
         self.detector=None
         self.cuda_fused=self.declare_parameter('cuda_fused',False).value
         self.cuda_rolling=self.declare_parameter('cuda_rolling',False).value
@@ -232,6 +234,7 @@ class CameraFixture(Node):
                 self.send('image_raw',raw,'bgr8',msg.header);self.send('image_rect',rect,'bgr8',msg.header)
             outputs=self.processor.run(near_bev,wide_bev,rect,valid,self.polarity,worker=self.scale_worker)
             self.timing['cuda_topology']=self.cuda_topology
+            self.timing['cuda_paired_thinning']=self.cuda_paired_thinning
             self.timing['cuda_segmentation']=self.cuda_segmentation
             self.timing['cuda_fused']=self.cuda_fused
             self.timing['cuda_rolling']=self.cuda_rolling
