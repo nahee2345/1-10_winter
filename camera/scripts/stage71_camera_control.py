@@ -1,0 +1,127 @@
+"""Current-frame straight/curve transition blending; unchanged Stage60 corner steering."""
+import math
+import numpy as np
+from stage60_camera_control import command,MAX_SPEED as BASE_SPEED,MAX_K,L
+from moving_camera_control import candidates,curve_limits,matched_wide,CAMERA_X
+from stage67_camera_control import plan,ACCEL
+from stage68_camera_control import straight_fit
+MAX_SPEED=11./3.6
+NORMAL_SPEED=10./3.6
+FALLBACK=8./3.6
+FAST_PREVIEW=(MAX_SPEED**2-1.)/3.+.25
+STEER_RATE=math.radians(45.)
+HOLD_TIME=.12
+ENTRY_START=1.25
+ENTRY_END=.55
+EXIT_BLEND_S=.25
+
+def smoothstep(x):
+    x=float(np.clip(x,0.,1.))
+    return x*x*(3.-2.*x)
+
+def near_fit(a):
+    b=a.copy();b[:,0]+=CAMERA_X
+    b=b[(b[:,0]>=.30)&(b[:,0]<=1.10)]
+    if len(b)<6 or np.ptp(b[:,0])<.35 or np.any(np.diff(b[:,0])<-.005):return None
+    x,idx=np.unique(b[:,0],return_index=True);y=b[idx,1]
+    t=np.linspace(x[0],x[-1],11);z=np.interp(t,x,y)
+    slope,offset=np.polyfit(t,z,1);res=z-(offset+slope*t)
+    if np.max(np.abs(res))>.018 or abs(offset)>.10 or abs(math.atan(slope))>.20:return None
+    return float(offset),math.atan(slope)
+
+class Stage71Controller:
+    def __init__(self):
+        self.anchor=None;self.recovery=0;self.speed=0.;self.stamp=None
+        self.clear_frames=0;self.straight_frames=0;self.stable_time=0.;self.fast_stable_time=0.
+        self.straight=False;self.normal=False;self.fast=False;self.hold_s=0.;self.delta=0.;self.last_fit=None
+        self.offset=None;self.heading=None;self.mode='STOP';self.lookahead_m=.55
+        self.preview_m=0.;self.speed_limit_mps=0.;self.raw_k=0.;self.mode_reason='START'
+        self.blend=0.;self.curve_distance_m=None
+    def reset_straight(self):
+        self.straight=False;self.normal=False;self.fast=False;self.straight_frames=0;self.stable_time=0.
+        self.fast_stable_time=0.;self.hold_s=0.;self.last_fit=None;self.blend=0.
+    def update(self,paths,speed,wide_paths,stamp_ns):
+        if not math.isfinite(speed) or not 0<speed<=MAX_SPEED+1e-9:raise ValueError('invalid stage71 speed')
+        elapsed=.03 if self.stamp is None else (stamp_ns-self.stamp)/1e9
+        dt=max(0.,min(.15,elapsed));self.stamp=stamp_ns
+        self.offset=None;self.heading=None;self.lookahead_m=.55;self.curve_distance_m=None
+        if elapsed<=0. or elapsed>.15:self.reset_straight()
+        v,w,state=command(paths,min(speed,BASE_SPEED))
+        if state!='TRACKING':
+            self.reset_straight();self.clear_frames=0;self.speed=0.;self.delta=0.;self.raw_k=0.
+            self.mode='STOP';self.mode_reason=state;self.preview_m=0.;self.speed_limit_mps=0.
+            return 0.,0.,state
+        base_k=w/v;self.raw_k=base_k
+        a=next(a for a in candidates(paths) if abs(a[0,1])<=.20)
+        self.anchor=float(a[0,1]);wide=matched_wide(a,wide_paths)
+        near_curves=curve_limits(a)
+        far_curves=curve_limits(wide) if wide is not None else []
+        distance=min((d for d,_ in far_curves),default=math.inf)
+        self.curve_distance_m=distance if math.isfinite(distance) else None
+        bend=bool(near_curves or distance<=ENTRY_END)
+        entry=not bend and distance<=ENTRY_START
+        fit=None if bend or entry else straight_fit(a,wide)
+        relaxed=False
+        if bend:
+            self.reset_straight()
+        elif entry:
+            # A fresh, matching straight near prefix permits a distance-based
+            # handoff before the curve reaches the normal 55cm target.
+            n=near_fit(a)
+            if self.straight and wide is not None and n is not None and self.last_fit is not None and abs(n[0]-self.last_fit[0])<=.035 and abs(n[1]-self.last_fit[1])<=math.radians(5):
+                fit=n;self.blend=min(self.blend,smoothstep((distance-ENTRY_END)/(ENTRY_START-ENTRY_END)))
+                self.hold_s=0.
+            else:self.reset_straight()
+        elif fit is not None:
+            self.straight_frames+=1;self.hold_s=0.
+            if self.straight_frames>=3:
+                self.straight=True;self.blend=min(1.,self.blend+dt/EXIT_BLEND_S)
+        elif self.straight and self.hold_s+dt<=HOLD_TIME+1e-9:
+            n=near_fit(a)
+            if n is not None and self.last_fit is not None and abs(n[0]-self.last_fit[0])<=.035 and abs(n[1]-self.last_fit[1])<=math.radians(5):
+                fit=n;relaxed=True;self.hold_s+=dt
+            else:self.reset_straight()
+        else:self.reset_straight()
+        k=base_k
+        transition=self.straight and fit is not None and (entry or self.blend<1.)
+        if self.straight and fit is not None:
+            self.offset,self.heading=fit;self.last_fit=fit
+            self.lookahead_m=float(np.interp(self.speed,[0.,FALLBACK,NORMAL_SPEED,MAX_SPEED],[.85,1.,1.25,1.50]))
+            e=math.copysign(max(0.,abs(self.offset)-.003),self.offset)
+            k0=float(np.clip(1.6*e/self.lookahead_m**2+1.8*math.sin(self.heading)/self.lookahead_m,-MAX_K,MAX_K))
+            goal=math.atan(L*k0)
+            if transition:
+                # Blend two CURRENT commands, not the previous corner angle.
+                # In particular the straight slew limiter must not retain turn-in.
+                base_delta=math.atan(L*base_k)
+                self.delta=(1.-self.blend)*base_delta+self.blend*goal
+            else:self.delta+=float(np.clip(goal-self.delta,-STEER_RATE*dt,STEER_RATE*dt))
+            k=math.tan(self.delta)/L
+        else:self.delta=math.atan(L*base_k)
+        cap,known,self.mode,self.preview_m=plan(a,wide_paths,k,max_speed=MAX_SPEED)
+        if entry:
+            # Do not weaken the existing corner preview speed restriction.
+            cap=min(cap,plan(a,wide_paths,base_k,max_speed=MAX_SPEED)[0])
+        self.clear_frames=self.clear_frames+1 if known else 0
+        if self.clear_frames<3:cap=min(cap,BASE_SPEED)
+        if self.straight and fit is not None:
+            self.mode='CORNER_ENTRY' if entry else ('CORNER_EXIT_BLEND' if transition else ('STRAIGHT_HOLD' if relaxed else 'STRAIGHT_STABILIZED'))
+            self.mode_reason='ENTRY_BLEND' if entry else ('EXIT_BLEND' if transition else ('NEAR_CONFIRMED' if relaxed else 'WIDE_CONFIRMED'))
+            stable=not relaxed and not transition and abs(self.offset)<=.025 and abs(self.heading)<=math.radians(3)
+            self.stable_time=self.stable_time+dt if stable else 0.
+            if self.stable_time>=.5:self.normal=True
+            if relaxed or transition or abs(self.offset)>.035 or abs(self.heading)>math.radians(4):self.normal=False
+            if not self.normal:cap=min(cap,FALLBACK)
+            if abs(self.offset)>.07 or abs(self.heading)>math.radians(8):cap=min(cap,BASE_SPEED)
+            # Entry/exit hysteresis for 11; no relaxation of preview or brake guard.
+            fast_ok=not relaxed and not transition and known and self.preview_m>=FAST_PREVIEW and abs(self.offset)<=.020 and abs(self.heading)<=math.radians(2.5)
+            self.fast_stable_time=self.fast_stable_time+dt if fast_ok else 0.
+            if self.fast_stable_time>=.7:self.fast=True
+            if relaxed or transition or not known or self.preview_m<FAST_PREVIEW or abs(self.offset)>.025 or abs(self.heading)>math.radians(3):self.fast=False
+            if not self.fast:cap=min(cap,NORMAL_SPEED)
+        else:
+            self.mode_reason='BEND' if bend else 'STRAIGHT_UNCONFIRMED'
+            cap=min(cap,FALLBACK)
+        self.speed_limit_mps=min(speed,cap)
+        self.speed=min(self.speed_limit_mps,self.speed+ACCEL*dt)
+        return self.speed,self.speed*k,state

@@ -37,12 +37,22 @@ def evaluate(root):
     first_stamp=int(rows[0]['stamp_ns']);last_stamp=first_stamp
     first_lap_seconds=first_lap_distance=None
     straight_speeds=[];corner_speeds=[]
+    transition_errors={'entry':[],'exit':[]};transition_headings={'entry':[],'exit':[]}
     straight_errors=[];heading_errors=[];crossings=0;last_side=0;straight_distance=0.;prev_straight=False
     for p in rows:
         x,y=float(p['x']),float(p['y']);ts=int(p['stamp_ns'])
         if not math.isfinite(x+y):return dict(status='FAIL',lane=lane,reason='nonfinite pose')
         q=progress(x,y,r,length)%lap
         is_straight=abs(x)<half-1.
+        # Pose-only transition windows: 1 m of straight immediately before/after each tangent.
+        zone=None
+        if half-1.<=abs(x)<=half:
+            zone='entry' if (x>0)==(y<0) else 'exit'
+            transition_errors[zone].append(abs(abs(y)-r))
+            if all(p.get(k) not in (None,'') for k in ('qx','qy','qz','qw')):
+                qx,qy,qz,qw=(float(p[k]) for k in ('qx','qy','qz','qw'))
+                yaw=math.atan2(2*(qw*qz+qx*qy),1-2*(qy*qy+qz*qz));goal=0. if y<0 else math.pi
+                transition_headings[zone].append(abs(math.degrees(math.atan2(math.sin(yaw-goal),math.cos(yaw-goal)))))
         if is_straight:
             signed=y+r if y<0 else r-y
             straight_errors.append(signed)
@@ -79,8 +89,8 @@ def evaluate(root):
     target=run.get('target_speed_kmh')
     actual=first_lap_distance/first_lap_seconds*3.6 if first_lap_seconds else None
     adaptive=target is not None and target>8.
-    stage67=run.get('profile') in ('stage67','stage68','stage69','stage70')
-    accuracy=run.get('profile') in ('accuracy','stage66','stage60_baseline','stage67','stage68','stage69','stage70')
+    stage67=run.get('profile') in ('stage67','stage68','stage69','stage70','stage71')
+    accuracy=run.get('profile') in ('accuracy','stage66','stage60_baseline','stage67','stage68','stage69','stage70','stage71')
     required_laps=3 if adaptive or accuracy else 1
     error_limit=.08 if accuracy else (.125 if adaptive else .225)
     def stats(values):
@@ -99,9 +109,15 @@ def evaluate(root):
     precision_ok=bool(abs_errors and len(heading_errors)==len(abs_errors) and straight_distance>10 and
         precision['straight_max_m']<=.05 and precision['straight_rms_m']<=.02 and
         precision['straight_heading_p95_deg']<=3. and precision['crossings_per_10m']<=2.)
+    transition={}
+    for zone,errs in transition_errors.items():
+        angles=sorted(transition_headings[zone])
+        transition[zone]=dict(samples=len(errs),max_error_m=max(errs) if errs else None,
+            rms_error_m=math.sqrt(sum(x*x for x in errs)/len(errs)) if errs else None,
+            heading_p95_deg=angles[int(.95*(len(angles)-1))] if angles else None)
     corner_reference=min(7.,3.6*math.sqrt(r*(2. if r<=.55 else (2.+(r-.55)*.5/.40 if r<=.95 else 2.5+min(r-.95,.45)*.2/.45)))) if stage67 else None
     corner_threshold=corner_reference+.5 if stage67 else 6.5
-    straight_threshold=10. if run.get('profile') in ('stage69','stage70') else 9.
+    straight_threshold=10. if run.get('profile') in ('stage69','stage70','stage71') else 9.
     speed_status=('PASS' if straight and corner and straight['p95_kmh']>=straight_threshold and corner['p95_kmh']<=corner_threshold else 'FAIL') if adaptive else 'NOT_REQUIRED'
     # Same lane deviation and jump bounds as stage58; additionally reject
     # insufficient sampling or a start on the wrong lane.
@@ -109,7 +125,7 @@ def evaluate(root):
         and max_step<=.20 and max_gap<=.25 and math.hypot(start[0],start[1]+r)<=.225
         and run.get('end')=='TIME_LIMIT')
     status='PASS' if geometry_ok and (not accuracy or precision_ok) else 'FAIL'
-    return dict(status=status,geometry_status='PASS' if geometry_ok else 'FAIL',profile=run.get('profile','legacy'),precision=precision,control_modes=modes,control_mode_switches=mode_switches,precision_status=('PASS' if precision_ok else 'FAIL') if accuracy else 'NOT_REQUIRED',lane=lane,radius_m=r,straight_length_m=length,pose_samples=len(rows),
+    return dict(status=status,geometry_status='PASS' if geometry_ok else 'FAIL',profile=run.get('profile','legacy'),precision=precision,transition_precision=transition,control_modes=modes,control_mode_switches=mode_switches,precision_status=('PASS' if precision_ok else 'FAIL') if accuracy else 'NOT_REQUIRED',lane=lane,radius_m=r,straight_length_m=length,pose_samples=len(rows),
         target_speed_kmh=target,actual_first_lap_mean_kmh=actual,
         required_laps=required_laps,lane_error_limit_m=error_limit,straight_speed=straight,corner_speed=corner,straight_p95_target_kmh=straight_threshold if adaptive else None,corner_reference_kmh=corner_reference,corner_p95_limit_kmh=corner_threshold if adaptive else None,speed_status=speed_status,
         actual_trial_mean_kmh=distance/duration*3.6,first_lap_seconds=first_lap_seconds,
@@ -119,7 +135,7 @@ def evaluate(root):
         processed_frames=run.get('processed'),tracking_frames=run.get('tracking'),
         criterion=f'{required_laps} forward laps, lane center error <= {error_limit}m, pose step <= .20m, gap <= .25s, time-limit termination',
         accuracy_note='Accuracy profile: 3 laps, global error <=8cm; straight max <=5cm, RMS <=2cm, heading p95 <=3deg, deadband center crossings <=2 per 10m; speed diagnostic only.' if accuracy else None,
-        speed_note=f'Stage67/68/69/70: diagnostic straight p95 >={straight_threshold} and corner p95 <= radius-specific theoretical reference +0.5 km/h; not a geometry PASS criterion.' if stage67 else '10 profile: independent p95 straight >=9 and corner <=6.5 km/h (provisional tolerances); not a lane geometry PASS criterion. Pose-based speed and center error do not prove footprint clearance.')
+        speed_note=f'Stage67/68/69/70/71: diagnostic straight p95 >={straight_threshold} and corner p95 <= radius-specific theoretical reference +0.5 km/h; not a geometry PASS criterion.' if stage67 else '10 profile: independent p95 straight >=9 and corner <=6.5 km/h (provisional tolerances); not a lane geometry PASS criterion. Pose-based speed and center error do not prove footprint clearance.')
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('root',type=Path);a=p.parse_args()
     report=evaluate(a.root);(a.root/'lap_evaluation.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
