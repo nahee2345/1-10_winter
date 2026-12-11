@@ -29,10 +29,26 @@ def evaluate(root):
     first_stamp=int(rows[0]['stamp_ns']);last_stamp=first_stamp
     first_lap_seconds=first_lap_distance=None
     straight_speeds=[];corner_speeds=[]
+    straight_errors=[];heading_errors=[];crossings=0;last_side=0;straight_distance=0.;prev_straight=False
     for p in rows:
         x,y=float(p['x']),float(p['y']);ts=int(p['stamp_ns'])
         if not math.isfinite(x+y):return dict(status='FAIL',lane=lane,reason='nonfinite pose')
         q=progress(x,y,r,length)%lap
+        is_straight=abs(x)<half-1.
+        if is_straight:
+            signed=y+r if y<0 else r-y
+            straight_errors.append(signed)
+            if all(p.get(k) not in (None,'') for k in ('qx','qy','qz','qw')):
+                qx,qy,qz,qw=(float(p[k]) for k in ('qx','qy','qz','qw'))
+                yaw=math.atan2(2*(qw*qz+qx*qy),1-2*(qy*qy+qz*qz))
+                goal=0. if y<0 else math.pi
+                heading_errors.append(abs(math.degrees(math.atan2(math.sin(yaw-goal),math.cos(yaw-goal)))))
+            side=1 if signed>.01 else (-1 if signed<-.01 else 0)
+            if not prev_straight:last_side=0
+            if side:
+                if last_side and side!=last_side:crossings+=1
+                last_side=side
+        else:last_side=0
         if prev is not None:
             dt=(ts-last_stamp)/1e9
             if dt<=0:return dict(status='FAIL',lane=lane,reason='nonmonotonic pose time')
@@ -45,29 +61,42 @@ def evaluate(root):
             mid_x=(x+last[0])/2
             if abs(mid_x)<half-1.:straight_speeds.append(step/dt*3.6)
             elif abs(mid_x)>half+.15:corner_speeds.append(step/dt*3.6)
+            if is_straight and prev_straight:straight_distance+=step
             travel+=dq;distance+=step
             max_step=max(max_step,step);max_gap=max(max_gap,dt)
         else:start=(x,y)
-        prev=q;last=(x,y);last_stamp=ts
+        prev=q;last=(x,y);last_stamp=ts;prev_straight=is_straight
         max_error=max(max_error,abs(math.hypot(max(abs(x)-half,0),y)-r))
     duration=(last_stamp-first_stamp)/1e9
     target=run.get('target_speed_kmh')
     actual=first_lap_distance/first_lap_seconds*3.6 if first_lap_seconds else None
     adaptive=target is not None and target>8.
-    required_laps=3 if adaptive else 1
-    error_limit=.125 if adaptive else .225
+    accuracy=run.get('profile')=='accuracy'
+    required_laps=3 if adaptive or accuracy else 1
+    error_limit=.08 if accuracy else (.125 if adaptive else .225)
     def stats(values):
         if not values:return None
         a=sorted(values)
         return dict(samples=len(a),mean_kmh=sum(a)/len(a),peak_kmh=a[-1],p95_kmh=a[int(.95*(len(a)-1))])
     straight=stats(straight_speeds);corner=stats(corner_speeds)
+    abs_errors=sorted(map(abs,straight_errors))
+    heading_errors.sort()
+    precision=dict(straight_samples=len(abs_errors),straight_max_m=max(abs_errors) if abs_errors else None,
+        straight_rms_m=math.sqrt(sum(e*e for e in abs_errors)/len(abs_errors)) if abs_errors else None,
+        straight_p95_m=abs_errors[int(.95*(len(abs_errors)-1))] if abs_errors else None,
+        straight_heading_p95_deg=heading_errors[int(.95*(len(heading_errors)-1))] if heading_errors else None,
+        straight_distance_m=straight_distance,center_crossings=crossings,
+        crossings_per_10m=crossings*10/straight_distance if straight_distance>0 else None)
+    precision_ok=bool(abs_errors and len(heading_errors)==len(abs_errors) and straight_distance>10 and
+        precision['straight_max_m']<=.05 and precision['straight_rms_m']<=.02 and
+        precision['straight_heading_p95_deg']<=3. and precision['crossings_per_10m']<=2.)
     speed_status=('PASS' if straight and corner and straight['p95_kmh']>=9. and corner['p95_kmh']<=6.5 else 'FAIL') if adaptive else 'NOT_REQUIRED'
     # Same lane deviation and jump bounds as stage58; additionally reject
     # insufficient sampling or a start on the wrong lane.
     status='PASS' if (first_lap_seconds is not None and travel>=required_laps*lap and max_error<=error_limit
         and max_step<=.20 and max_gap<=.25 and math.hypot(start[0],start[1]+r)<=.225
-        and run.get('end')=='TIME_LIMIT') else 'FAIL'
-    return dict(status=status,lane=lane,radius_m=r,straight_length_m=length,pose_samples=len(rows),
+        and run.get('end')=='TIME_LIMIT' and (not accuracy or precision_ok)) else 'FAIL'
+    return dict(status=status,profile=run.get('profile','legacy'),precision=precision,precision_status=('PASS' if precision_ok else 'FAIL') if accuracy else 'NOT_REQUIRED',lane=lane,radius_m=r,straight_length_m=length,pose_samples=len(rows),
         target_speed_kmh=target,actual_first_lap_mean_kmh=actual,
         required_laps=required_laps,lane_error_limit_m=error_limit,straight_speed=straight,corner_speed=corner,speed_status=speed_status,
         actual_trial_mean_kmh=distance/duration*3.6,first_lap_seconds=first_lap_seconds,
@@ -76,6 +105,7 @@ def evaluate(root):
         max_pose_gap_s=max_gap,start_xy=start,end_xy=last,termination=run.get('end'),error=run.get('error'),
         processed_frames=run.get('processed'),tracking_frames=run.get('tracking'),
         criterion=f'{required_laps} forward laps, lane center error <= {error_limit}m, pose step <= .20m, gap <= .25s, time-limit termination',
+        accuracy_note='Accuracy profile: 3 laps, global error <=8cm; straight max <=5cm, RMS <=2cm, heading p95 <=3deg, deadband center crossings <=2 per 10m; speed diagnostic only.' if accuracy else None,
         speed_note='10 profile: independent p95 straight >=9 and corner <=6.5 km/h (provisional tolerances); not a lane geometry PASS criterion. Pose-based speed and center error do not prove footprint clearance.')
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('root',type=Path);a=p.parse_args()

@@ -11,8 +11,17 @@ export TT02_TEST_STRAIGHT_M="$straight"
 seconds=30
 if [[ "$speed" == 10 ]]; then seconds=45; fi
 if [[ "$straight" == 15 ]]; then seconds=90; fi
+profile="${3:-legacy}"
+args=()
+case "$profile" in
+  legacy) ;;
+  accuracy)
+    [[ "$speed" == 6 && "$straight" == 15 ]] || { echo 'accuracy requires 6 km/h and 15 m' >&2;exit 2; }
+    seconds=150;args+=(--accuracy);;
+  *) echo 'profile must be legacy or accuracy' >&2;exit 2;;
+esac
 mkdir -p "$PWD/gpu_results"
-base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_${straight}m_XXXXXXXX")"
+base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_${straight}m_${profile}_XXXXXXXX")"
 pid=
 cleanup(){
     if [[ -n "$pid" ]]; then
@@ -47,7 +56,7 @@ for lane in 1 2 3; do
     if [[ "$ready" == 1 ]]; then
         # Record failure without skipping remaining independent lanes.
         set +e
-        python camera/tests/drive_moving_oval.py "$out" --speed-kmh "$speed" --seconds "$seconds" 2>&1 | tee "$out/controller.log"
+        python camera/tests/drive_moving_oval.py "$out" --speed-kmh "$speed" --seconds "$seconds" "${args[@]}" 2>&1 | tee "$out/controller.log"
         rc=${PIPESTATUS[0]}
         set -e
         printf '%s\n' "$rc" >"$out/controller_exit.txt"
@@ -60,7 +69,7 @@ for lane in 1 2 3; do
     fi
     cleanup
 done
-python - "$base" "$speed" "$straight" <<'PY'
+python - "$base" "$speed" "$straight" "$profile" <<'PY'
 import json,sys
 from pathlib import Path
 base=Path(sys.argv[1]);results=[]
@@ -70,7 +79,7 @@ for i in (1,2,3):
     if (root/'controller_exit.txt').is_file() and (root/'controller_exit.txt').read_text().strip()!='0':
         r['status']='FAIL';r['reason']=r.get('error') or 'controller exited with error'
     results.append(r)
-summary=dict(straight_length_m=float(sys.argv[3]),target_speed_kmh=float(sys.argv[2]),results=results,all_lanes_pass=all(r['status']=='PASS' for r in results),all_speed_pass=all(r.get('speed_status')=='PASS' for r in results) if float(sys.argv[2])>8 else None)
+summary=dict(profile=sys.argv[4],straight_length_m=float(sys.argv[3]),target_speed_kmh=float(sys.argv[2]),results=results,all_lanes_pass=all(r['status']=='PASS' for r in results),all_speed_pass=all(r.get('speed_status')=='PASS' for r in results) if float(sys.argv[2])>8 else None)
 (base/'summary.json').write_text(json.dumps(summary,indent=2))
 print(json.dumps(summary,indent=2));print('Evidence:',base)
 PY
