@@ -7,7 +7,7 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.qos import QoSProfile,ReliabilityPolicy
-from cv_bridge import CvBridge
+from ros_image_codec import decode_rgb,encode_bgr
 from sensor_msgs.msg import Image
 from geometry_msgs.msg import Vector3Stamped,PoseStamped,Point
 from nav_msgs.msg import Path
@@ -22,7 +22,7 @@ class RosMovingIO:
         rclpy.init()
         self.node=Node('stage72_camera_control',parameter_overrides=[Parameter('use_sim_time',value=True)])
         self.lock=threading.Lock();self.msg=None;self.seq=0;self.bad=0;self.stamp=0
-        self.read_stamp=0;self.read_seq=0;self.last_debug=0.;self.cv=CvBridge();self.last_reason='START'
+        self.read_stamp=0;self.read_seq=0;self.last_debug=0.;self.last_reason='START'
         self.drop_file=(root/'ros_input_drops.csv').open('w');self.drop_writer=csv.writer(self.drop_file)
         self.drop_writer.writerow(['sequence','stamp_ns','age_ms','reason','clock_ns'])
         images=QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -52,7 +52,7 @@ class RosMovingIO:
         with self.lock:
             if self.msg is None or self.seq<=last:return 0
             m,seq,stamp,arrival,bad=self.msg,self.seq,self.stamp,self.arrival,self.bad
-        rgb=np.ascontiguousarray(self.cv.imgmsg_to_cv2(m,desired_encoding='rgb8'))
+        rgb=decode_rgb(m)
         C.memmove(dst,rgb.ctypes.data,rgb.nbytes)
         age=time.monotonic_ns()-arrival
         # Keep wall age and simulator clock age distinct; check both at command publication.
@@ -86,7 +86,7 @@ class RosMovingIO:
         self.last_debug=now
         for pub,scale,res in ((self.near,scales[0],near_res),(self.wide,scales[1],wide_res)):
             if pub.get_subscription_count():
-                msg=self.cv.cv2_to_imgmsg(overlay(scale['im'],scale['paths']['paths'],res),encoding='bgr8')
+                msg=encode_bgr(overlay(scale['im'],scale['paths']['paths'],res),Image())
                 self.header(msg,'camera_ground_projection');pub.publish(msg)
         if not (self.target.get_subscription_count() or self.lanes.get_subscription_count()):return
         target=Path();self.header(target)
