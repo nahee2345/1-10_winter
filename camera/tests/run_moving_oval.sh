@@ -42,6 +42,16 @@ case "${TT02_TEST_SPEED_KMH:-3}" in
 esac
 export GZ_SIM_RESOURCE_PATH="$hw/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
 export GZ_PARTITION="${TT02_PARTITION:-tt02-camera-moving-oval}"
+if [[ "${TT02_CPU_CI:-0}" == 1 ]]; then
+    python - "$out/moving_oval.sdf" <<'PY'
+import sys,xml.etree.ElementTree as E
+p=sys.argv[1];t=E.parse(p);physics=t.find("world/physics")
+if physics is None:raise RuntimeError("missing physics")
+e=physics.find("real_time_factor")
+if e is None:e=E.SubElement(physics,"real_time_factor")
+e.text="0.35";t.write(p,encoding="utf-8",xml_declaration=True)
+PY
+fi
 gz sdf -k "$out/moving_oval.sdf"
 bash camera/tests/build_live_bridge.sh "$out" "${TT02_TEST_SPEED_KMH:-3}"
 if [[ "${TT02_ROS2:-0}" == 1 ]]; then

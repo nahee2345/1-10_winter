@@ -1,0 +1,53 @@
+name: Stage76 actual CPU Gazebo trial
+on:
+  workflow_call:
+    inputs:
+      lighting:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  moving:
+    runs-on: ubuntu-24.04
+    container:
+      image: ros:jazzy-ros-base
+      options: --shm-size=1g
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Dependencies
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y ros-jazzy-ros-gz ros-jazzy-rclcpp ros-jazzy-sensor-msgs ros-jazzy-nav-msgs ros-jazzy-visualization-msgs ros-jazzy-diagnostic-msgs ros-jazzy-gz-sim-vendor ros-jazzy-gz-transport-vendor ros-jazzy-gz-msgs-vendor ros-jazzy-gz-plugin-vendor python-is-python3 python3-opencv python3-numpy python3-scipy python3-shapely xvfb xauth libgl1-mesa-dri cmake g++ pkg-config procps
+      - name: Actual closed-loop ROS2 trial, CPU only
+        shell: bash
+        env:
+          TT02_CPU_CI: '1'
+          TT02_GUI: '0'
+          TT02_ROS_IMAGE_BACKEND: intra
+          ROS_DOMAIN_ID: '76'
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          LIGHTING: ${{ inputs.lighting }}
+        run: |
+          set -eo pipefail
+          source /opt/ros/jazzy/setup.bash
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p gpu_results
+          xvfb-run -a bash camera/tests/run_stage76_ros2.sh "$LIGHTING" 2>&1 | tee gpu_results/ci-console.log
+          python camera/tests/check_stage76_ci.py gpu_results "$LIGHTING"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage76-cpu-${{ inputs.lighting }}
+          path: |
+            gpu_results/**/*.json
+            gpu_results/**/*.csv
+            gpu_results/**/*.log
+            gpu_results/**/*.png
+            gpu_results/**/*.jpg
+            gpu_results/**/controller_exit.txt

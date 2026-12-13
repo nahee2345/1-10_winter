@@ -1,0 +1,77 @@
+name: Stage76 ROS2 stability
+on:
+  push:
+    branches: ['validation/stage76-ros2']
+    paths: ['camera/**', '.github/workflows/stage76-ros2-stability.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: stage76-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y ros-jazzy-ros-gz ros-jazzy-rclcpp ros-jazzy-sensor-msgs ros-jazzy-nav-msgs ros-jazzy-visualization-msgs ros-jazzy-diagnostic-msgs ros-jazzy-gz-transport-vendor ros-jazzy-gz-msgs-vendor python-is-python3 python3-opencv python3-numpy python3-scipy python3-shapely cmake g++ pkg-config
+      - name: Compile and test actual ROS messages and controller contracts
+        shell: bash
+        env:
+          TT02_ROS2: '1'
+          TT02_ROS_IMAGE_BACKEND: intra
+          ROS_DOMAIN_ID: '76'
+        run: |
+          set -eo pipefail
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p gpu_results/preflight
+          bash camera/tests/build_live_bridge.sh gpu_results/preflight 15 2>&1 | tee gpu_results/preflight/build.log
+          python camera/tests/test_ros_image_codec.py --ros
+          python camera/tests/test_ros76_debug_serialization.py
+          python camera/tests/test_command_pair.py
+          python camera/tests/test_ros76_cap.py
+          python camera/tests/test_ros76_safety.py
+          python camera/tests/test_control_scale.py
+          python camera/tests/test_variable_branch_control.py
+          python camera/tests/test_yellow_envelope_control.py
+          python camera/tests/test_corridor_control.py
+          python camera/tests/test_stage75_geometry.py
+          python camera/tests/test_stage77_curve.py
+          python camera/tests/ros_stage72_guard_faults.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage76-preflight
+          path: gpu_results/preflight/
+  normal:
+    needs: preflight
+    uses: ./.github/workflows/stage76-ros2-cpu.yml
+    with:
+      lighting: normal
+  other-maps:
+    needs: normal
+    strategy:
+      fail-fast: false
+      matrix:
+        lighting: [bright, dark, mixed]
+    uses: ./.github/workflows/stage76-ros2-cpu.yml
+    with:
+      lighting: ${{ matrix.lighting }}
+  cpu-qualified:
+    needs: [preflight, normal, other-maps]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Record tested SHA
+        run: |
+          echo "CPU ROS2 integration qualified: $GITHUB_SHA" | tee cpu-qualified.txt
+          echo "CUDA 50FPS and average 10km/h still require local validation." >> cpu-qualified.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-qualified-commit
+          path: cpu-qualified.txt

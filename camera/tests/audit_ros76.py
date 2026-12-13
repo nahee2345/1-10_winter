@@ -14,7 +14,7 @@ else:
     fps=actual/wall if wall>0 else 0.
     ratio=actual/len(sent) if sent else 0.
     ok=fps>=50 and ratio>=.99
-    r.update(transport='ros2',ros_transport_status='PASS' if ok else 'FAIL',ros_guard_accepted_moving=actual,
+    r.update(perception_backend=run.get('perception_backend','unknown'),transport='ros2',ros_transport_status='PASS' if ok else 'FAIL',ros_guard_accepted_moving=actual,
              ros_guard_acceptance_ratio=ratio,ros_guard_output_fps_wall=fps,
              publisher_output_fps_wall=r.get('output_fps_wall'),output_fps_wall=fps,
              fps_status='PASS' if fps>=50 else 'FAIL')

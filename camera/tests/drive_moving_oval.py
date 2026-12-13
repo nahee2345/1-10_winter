@@ -42,10 +42,18 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     wide_range=float(os.environ.get('TT02_WIDE_RANGE','6.0')) if stage75 else (3.5 if stage69 or stage70 or stage71 else 3.)
     if wide_range not in (3.,3.5,6.):raise ValueError('unsupported wide range')
     wide=GroundBEV(lens.K,lens.size,.30,39.,wide_range,1.5,.0075 if wide_range==6. else .005,self_exclusion=extent)
-    proj=CudaProjection();det=CudaDetector(proj.cp,rolling=True)
-    comp=CudaComponents(proj.cp,batched=True,paired=True,joint=True,rank_only=True)
+    cpu_ci=os.environ.get('TT02_CPU_CI')=='1'
+    if cpu_ci and os.environ.get('TT02_ROS2')!='1':raise ValueError('CPU CI requires ROS2')
+    proj=None;det=None
+    if not cpu_ci:
+        proj=CudaProjection();det=CudaDetector(proj.cp,rolling=True)
+        comp=CudaComponents(proj.cp,batched=True,paired=True,joint=True,rank_only=True)
     fast_path=os.environ.get('TT02_CONTROL_ONLY')=='1'
-    if fast_path:
+    if cpu_ci:
+        if not fast_path or not stage71:raise ValueError('CPU CI requires control-only Stage71')
+        from control_scale import analyse_control_scale
+        worker=partial(analyse_control_scale,tracker=NativeTracker(compact=True))
+    elif fast_path:
         if not stage71:raise ValueError('control-only mode requires Stage71')
         from control_scale import analyse_control_scale
         worker=partial(analyse_control_scale,detector=det,tracker=NativeTracker(compact=True),finisher=comp.finish)
@@ -111,7 +119,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
             writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason','frame_period_ms','ros_safety_reason','curve_arc_horizon_m','curve_arc_error_m'])
-            while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
+            while time.monotonic()-started<(1500 if cpu_ci else 450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
                 if monitor is not None:
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
                     if ready and 0<=pose_times[1]<=150_000_000:
@@ -151,7 +159,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 im=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
                 do_wide=accuracy or stage66 or stage67 or stage68 or stage69 or stage70 or stage71 or speed>8./3.6+1e-9 or count%2==0
                 t=time.perf_counter()
-                scales,_,_,_=proc.run_projected(proj.frame,im,lens,lens.rect_valid,near,wide if do_wide else None,False,det,'bright',worker)
+                if cpu_ci:
+                    rect=lens.rectify(lens.inject(im))
+                    scales=proc.run(near,wide if do_wide else None,rect,lens.rect_valid,'bright',worker)
+                else:scales,_,_,_=proc.run_projected(proj.frame,im,lens,lens.rect_valid,near,wide if do_wide else None,False,det,'bright',worker)
                 paths=scales[0]['paths']['paths']
                 if do_wide:last_wide=scales[1]
                 wp=scales[1]['paths']['paths'] if do_wide else []
@@ -208,7 +219,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     display_pose=(float(pose[0]),float(pose[1]),int(pose_times[0])) if monitor is not None else None
                     ros_io.debug(scales,near.resolution,wide.resolution,v,w,state,elapsed,age,count,moving_outputs,(time.monotonic_ns()-output_start)/1e9,display_pose)
                 if count%(120 if fast_path else 30)==1:
-                    mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
+                    if not cpu_ci:mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
                     cv2.imwrite(str(root/'latest_camera.jpg'),im)
                     cv2.imwrite(str(root/'latest_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                     if last_wide is not None:cv2.imwrite(str(root/'latest_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))
@@ -227,7 +238,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 if loss>=15 and monitor is None:end='PERCEPTION_LOSS';break
     except Exception as exc:
         error=f'{type(exc).__name__}: {exc}'
-        oom=isinstance(exc,proj.cp.cuda.memory.OutOfMemoryError) or (isinstance(exc,proj.cp.cuda.runtime.CUDARuntimeError) and getattr(exc,'status',None)==2)
+        oom=proj is not None and (isinstance(exc,proj.cp.cuda.memory.OutOfMemoryError) or (isinstance(exc,proj.cp.cuda.runtime.CUDARuntimeError) and getattr(exc,'status',None)==2))
         end='GPU_OOM' if oom else 'CONTROLLER_ERROR'
         print(error,file=sys.stderr,flush=True)
     finally:
@@ -245,6 +256,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                   command_fps_wall=accepted/wall if wall and wall>0 else None,
                   processed_fps_sim=(count-1)/sim if sim and sim>0 else None,
                   fps_target=50.,fps_status='PASS' if fps is not None and fps>=50. else 'FAIL')
+    result['perception_backend']='cpu_ci' if cpu_ci else 'cuda'
     if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True)
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded)
     if yellow_guard is not None:result.update(yellow_guard.evidence())

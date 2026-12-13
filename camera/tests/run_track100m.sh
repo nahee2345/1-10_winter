@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-unset TT02_CPU_CI
+if [[ "${TT02_CPU_CI:-0}" == 1 && "${TT02_ROS2:-0}" != 1 ]]; then echo 'CPU CI requires ROS2' >&2;exit 2;fi
 export TT02_TRACK100M=1
 export TT02_TRACK_LIGHTING="${1:-normal}"
 case "$TT02_TRACK_LIGHTING" in normal|bright|dark|mixed) ;; *) echo 'Use normal|bright|dark|mixed' >&2;exit 2;; esac
