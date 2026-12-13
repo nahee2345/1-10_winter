@@ -15,6 +15,7 @@ for lighting in ('normal','bright','dark','mixed'):
         rms_error_cm=r['rms_center_error_m']*100 if r.get('rms_center_error_m') is not None else None,
         straight_max_cm=p['straight_max_m']*100 if p.get('straight_max_m') is not None else None,
         fps=r.get('output_fps_wall'),fps_status=r.get('fps_status'),mean_kmh=r.get('actual_trial_mean_kmh'),
+        ros_transport_status=r.get('ros_transport_status'),ros_guard_acceptance_ratio=r.get('ros_guard_acceptance_ratio'),publisher_fps=r.get('publisher_output_fps_wall'),
         peak_kmh=r.get('actual_peak_kmh'),mean_speed_goal_kmh=10.,mean_speed_status=r.get('mean_speed_status'),
         corridor_frames=r.get('corridor_frames'),corridor_fallback_frames=r.get('corridor_fallback_frames'),
         current_pair_recovery_frames=r.get('current_pair_recovery_frames'),long_preview_fast_frames=r.get('long_preview_fast_frames'),wide_range_m=r.get('wide_range_m'),

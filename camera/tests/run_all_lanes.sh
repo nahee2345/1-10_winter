@@ -103,6 +103,7 @@ for lane in "${selected[@]}"; do
         printf '%s\n' "$rc" >"$out/controller_exit.txt"
         if [[ -f "$out/run_summary.json" ]]; then
             python "$evaluator" "$out" | tee "$out/evaluation.log" || true
+            if [[ "${TT02_ROS2:-0}" == 1 ]]; then python camera/tests/audit_ros76.py "$out" | tee "$out/ros_audit.log";fi
         fi
     else
         echo "Lane $lane startup BLOCKED; see $out/gazebo.log"

@@ -43,7 +43,16 @@ esac
 export GZ_SIM_RESOURCE_PATH="$hw/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
 export GZ_PARTITION="${TT02_PARTITION:-tt02-camera-moving-oval}"
 gz sdf -k "$out/moving_oval.sdf"
-g++ -std=c++17 -O2 -shared -fPIC -DTT02_TEST_MAX_SPEED_KMH="${TT02_TEST_SPEED_KMH:-3}" camera/tests/live_camera_bridge.cc -o "$out/live_bridge.so" $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+bash camera/tests/build_live_bridge.sh "$out" "${TT02_TEST_SPEED_KMH:-3}"
+if [[ "${TT02_ROS2:-0}" == 1 ]]; then
+    world="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["world"])' "$out/mount.json")"
+    ros2 run ros_gz_bridge parameter_bridge \
+      '/camera/sim_ideal@sensor_msgs/msg/Image[gz.msgs.Image' \
+      "/world/$world/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock" \
+      '/hardware/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist' \
+      --ros-args -r /camera/sim_ideal:=/camera/image_raw -r "/world/$world/clock:=/clock" >"$out/ros_bridge.log" 2>&1 &
+    /usr/bin/python3 camera/scripts/ros_drive_guard.py --speed-kmh "${TT02_TEST_SPEED_KMH:-3}" --log "$out/ros_guard.csv" >"$out/ros_guard.log" 2>&1 &
+fi
 if [[ "${TT02_GUI:-1}" == 0 ]]; then
     exec gz sim -s -r "$out/moving_oval.sdf"
 fi

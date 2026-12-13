@@ -59,8 +59,19 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     lib.bridge_read.argtypes=[C.c_void_p,C.c_void_p,C.POINTER(C.c_int64),C.c_int64]
     lib.bridge_command.argtypes=[C.c_void_p,C.c_double,C.c_double,C.c_int64,C.c_int64]
     lib.bridge_close.argtypes=[C.c_void_p];lib.bridge_close.restype=None
-    handle=lib.bridge_open(str(root/'poses.csv').encode(),meta['world'].encode())
+    ros_io=None
+    if os.environ.get('TT02_ROS2')=='1':
+        from ros76_io import RosIO
+        lib.bridge_open_pose_only.argtypes=[C.c_char_p,C.c_char_p];lib.bridge_open_pose_only.restype=C.c_void_p
+        handle=lib.bridge_open_pose_only(str(root/'poses.csv').encode(),meta['world'].encode())
+        if not handle:raise RuntimeError('pose-only evidence setup failed')
+        ros_io=RosIO(root,speed)
+        if not ros_io.ready():
+            ros_io.close();lib.bridge_close(handle);proc.close();raise RuntimeError('ROS2 startup: image, clock or guard unavailable')
+    else:handle=lib.bridge_open(str(root/'poses.csv').encode(),meta['world'].encode())
     if not handle:raise RuntimeError('transport setup failed')
+    read_frame=ros_io.read if ros_io is not None else lib.bridge_read
+    send_command=ros_io.command if ros_io is not None else lib.bridge_command
     monitor=None;recovery_frames=0;last_anchor=None;branch_control=None;yellow_guard=None;corridor=None
     boundary_mode=os.environ.get('TT02_BOUNDARY_CONTROL')=='1'
     if boundary_mode:
@@ -99,7 +110,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     if ready and 0<=pose_times[1]<=150_000_000:
                         stop=monitor.update(*pose,pose_times[0])
                         if stop:
-                            end=stop;lib.bridge_command(handle,0.,0.,0,0)
+                            end=stop;send_command(handle,0.,0.,0,0)
                             if count and stop=='YELLOW_BOUNDARY_ENVELOPE':
                                 cv2.imwrite(str(root/'boundary_camera.jpg'),im)
                                 cv2.imwrite(str(root/'boundary_near.png'),overlay(scales[0]['im'],paths,near.resolution))
@@ -109,19 +120,19 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                 (root/'boundary_paths.json').write_text(json.dumps(dict(near=paths,wide=scales[1]['paths']['paths'],pose=list(pose),stamp=stamp,yellow_guard_reason=yellow_guard.reason if yellow_guard is not None else None,yellow_predicted_clearance_m=yellow_guard.clearance if yellow_guard is not None else None),indent=2))
                             break
                     else:
-                        lib.bridge_command(handle,0.,0.,0,0)
+                        send_command(handle,0.,0.,0,0)
                         if count:end='SUPERVISOR_POSE_TIMEOUT';break
                         time.sleep(.002);continue
-                if not lib.bridge_read(handle,rgb.ctypes.data,info,last):
+                if not read_frame(handle,rgb.ctypes.data,info,last):
                     if time.monotonic()-last_frame>.25:
-                        lib.bridge_command(handle,0.,0.,0,0)
+                        send_command(handle,0.,0.,0,0)
                         if count and time.monotonic()-last_frame>2:end='IMAGE_TIMEOUT';break
                     time.sleep(.002);continue
                 received=time.monotonic_ns();seq,stamp,age,bad=info;last=seq;last_frame=time.monotonic()
                 if start_stamp is None:start_stamp=stamp
                 if (stamp-start_stamp)/1e9>=seconds:end='TIME_LIMIT';break
                 if age>150_000_000:
-                    lib.bridge_command(handle,0.,0.,seq,age);controller.speed=0.
+                    send_command(handle,0.,0.,seq,age);controller.speed=0.
                     if branch_control is not None:branch_control.v=0.;branch_control.stamp=None
                     if corridor is not None:corridor.reset()
                     continue
@@ -158,7 +169,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 if age>150_000_000:v=w=0.;state='STALE_FRAME';controller.speed=0.
                 if state=='STALE_FRAME' and branch_control is not None:branch_control.v=0.;branch_control.stamp=None
                 if state=='STALE_FRAME' and corridor is not None:corridor.reset()
-                command_ok=lib.bridge_command(handle,v,w,seq,age)
+                command_ok=send_command(handle,v,w,seq,age)
                 if not command_ok:v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
                 if not command_ok and branch_control is not None:branch_control.v=0.;branch_control.stamp=None
                 if not command_ok and corridor is not None:corridor.reset()
@@ -172,6 +183,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     if loss_start is None:loss_start=stamp
                 writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),yellow_guard.clearance if yellow_guard is not None else None,yellow_guard.reason if yellow_guard is not None else None])
                 count+=1
+                if ros_io is not None:
+                    display_pose=(float(pose[0]),float(pose[1]),int(pose_times[0])) if monitor is not None else None
+                    ros_io.debug(scales,near.resolution,wide.resolution,v,w,state,elapsed,age,count,moving_outputs,(time.monotonic_ns()-output_start)/1e9,display_pose)
                 if count%(120 if fast_path else 30)==1:
                     mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
                     cv2.imwrite(str(root/'latest_camera.jpg'),im)
@@ -184,7 +198,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     if last_wide is not None:cv2.imwrite(str(root/f'loss_{loss}_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))
                     (root/f'loss_{loss}_paths.json').write_text(json.dumps(dict(sequence=seq,stamp_ns=stamp,state=state,anchor=controller.anchor,near=paths,wide=last_wide['paths']['paths'] if do_wide else []),indent=2))
                 if stage75 and loss_start is not None and stamp-loss_start>=2_000_000_000:
-                    end='PERCEPTION_LOSS';lib.bridge_command(handle,0.,0.,seq,age)
+                    end='PERCEPTION_LOSS';send_command(handle,0.,0.,seq,age)
                     (root/'terminal_loss_paths.json').write_text(json.dumps(dict(sequence=seq,stamp_ns=stamp,state=state,near=paths,wide=wp),indent=2));break
                 if loss>=15 and monitor is None:end='PERCEPTION_LOSS';break
     except Exception as exc:
@@ -194,7 +208,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         print(error,file=sys.stderr,flush=True)
     finally:
         output_end=time.monotonic_ns()
-        for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
+        for _ in range(5):send_command(handle,0.,0.,0,0);time.sleep(.05)
+        if ros_io is not None:ros_io.close()
         lib.bridge_close(handle);proc.close()
     result=dict(end=end,error=error,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage71' if stage71 else 'stage70' if stage70 else 'stage69' if stage69 else 'stage68' if stage68 else ('stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')))),corner_target_kmh=7. if stage67 or stage68 or stage69 or stage70 or stage71 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_only_experimental_moving_trial',full_lap_verified=False)
     wall=(output_end-output_start)/1e9 if output_start is not None else None
@@ -211,6 +226,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if yellow_guard is not None:result.update(yellow_guard.evidence())
     if corridor is not None:result.update(corridor.evidence(),mean_speed_goal_kmh=10.)
     if stage75:result.update(controller_revision='stage75',wide_range_m=wide_range,wide_resolution_m=wide.resolution)
+    if ros_io is not None:result.update(transport='ros2',command_count_basis='publisher only; guard audited separately',ros_debug_errors=ros_io.debug_errors)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
 if __name__=='__main__':
