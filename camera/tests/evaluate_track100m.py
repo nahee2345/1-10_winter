@@ -100,6 +100,15 @@ def evaluate(root):
     complete=(run.get('end')=='TWO_LAPS' and run.get('supervisor_progress_m',0)>=2*ref.lap-1e-6 and progress[-1]>=2*ref.lap-.20 and run.get('min_yellow_clearance_m',0)>0) if two else (progress[-1]>=ref.lap and run['end']=='TIME_LIMIT')
     geometry_ok=bool(complete and e.max()<=.08 and steps.max()<=.20 and dt.max()<=.25 and np.linalg.norm(xy[0]-np.asarray(meta['spawn_pose'][:2]))<=.225 )
     straight_speed=stats(speed[mask]);corner_speed=stats(speed[~mask])
+    transitions={}
+    if variable:
+        for name,(a,b) in zip(('3_to_2','2_to_1','1_to_3'),meta['track']['transitions_m']):
+            active=(s[:-1]>=a)&(s[:-1]<=b)
+            if active.any():
+                transitions[name]=dict(samples=int(active.sum()),elapsed_s=float(dt[active].sum()),
+                    mean_kmh=float(steps[active].sum()/dt[active].sum()*3.6),
+                    rms_error_m=float(np.sqrt(np.mean(e[:-1][active]**2))),max_error_m=float(e[:-1][active].max()))
+            else:transitions[name]=None
     age=np.array([float(f['age_ms']) for f in frames]);processing=np.array([float(f['processing_ms']) for f in frames])
     return dict(status='PASS' if geometry_ok and precision_ok else 'FAIL',geometry_status='PASS' if geometry_ok else 'FAIL',precision_status='PASS' if precision_ok else 'FAIL',
         track='track_3lane_100m',lighting=lighting,lane=1,profile=run['profile'],required_laps=required_laps,
@@ -112,7 +121,7 @@ def evaluate(root):
         max_pose_step_m=float(steps.max()),max_pose_gap_s=float(dt.max()),precision=precision,
         straight_speed=straight_speed,nonstraight_speed=corner_speed,
         straight_speed_status='PASS' if straight_speed and straight_speed['p95_kmh']>=10 else 'FAIL',
-        actual_trial_mean_kmh=float(steps.sum()/dt.sum()*3.6),processed_frames=run['processed'],tracking_frames=run['tracking'],
+        transition_metrics=transitions,actual_trial_mean_kmh=float(steps.sum()/dt.sum()*3.6),processed_frames=run['processed'],tracking_frames=run['tracking'],
         **{k:run.get(k) for k in ('control_only','output_wall_seconds','accepted_frame_commands','moving_tracking_outputs','output_fps_wall','processed_fps_wall','command_fps_wall','processed_fps_sim','fps_target','fps_status')},
         **{k:run.get(k) for k in ('branch_selected_frames','branch_recovery_frames','tight_guard_frames')},
         processing_ms_p50=float(np.median(processing)),processing_ms_p95=float(np.percentile(processing,95)),

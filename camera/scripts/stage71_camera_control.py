@@ -44,7 +44,7 @@ class Stage71Controller:
         if not math.isfinite(speed) or not 0<speed<=MAX_SPEED+1e-9:raise ValueError('invalid stage71 speed')
         elapsed=.03 if self.stamp is None else (stamp_ns-self.stamp)/1e9
         dt=max(0.,min(.15,elapsed));self.stamp=stamp_ns
-        self.offset=None;self.heading=None;self.lookahead_m=.55;self.curve_distance_m=None
+        self.offset=None;self.heading=None;self.lookahead_m=.55;self.curve_distance_m=None;self.tight_preview=False
         if elapsed<=0. or elapsed>.15:self.reset_straight()
         v,w,state=command(paths,min(speed,BASE_SPEED))
         if state!='TRACKING':
@@ -56,6 +56,7 @@ class Stage71Controller:
         self.anchor=float(a[0,1]);wide=matched_wide(a,wide_paths)
         near_curves=curve_limits(a)
         far_curves=curve_limits(wide) if wide is not None else []
+        self.tight_preview=any(k>=1.2 and d<=.65 for d,k in near_curves+far_curves)
         distance=min((d for d,_ in far_curves),default=math.inf)
         self.curve_distance_m=distance if math.isfinite(distance) else None
         bend=bool(near_curves or distance<=ENTRY_END)

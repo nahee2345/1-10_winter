@@ -2,7 +2,7 @@
 import math
 import numpy as np
 from stage60_camera_control import command,MAX_SPEED as BASE_SPEED
-from moving_camera_control import candidates,curve_limits,matched_wide
+from moving_camera_control import candidates,matched_wide
 from stage67_camera_control import plan,ACCEL
 
 def arrays(paths):
@@ -55,17 +55,14 @@ class BranchControl:
             if matched is not None:
                 wide_in=[matched];self.reason='BRANCH_CONTINUITY'
         v,w,state=self.base.update(near_in,speed,wide_in,stamp)
-        if state=='TRACKING':
+        if state=='TRACKING' and v>0:
             self.anchor=self.base.anchor
             # Preserve normal Stage71 unless a branch was disambiguated.
             if self.reason=='BRANCH_CONTINUITY':
                 cap=min(v,1.25);w=w*cap/v;v=cap
             # Slow ahead of a strong curve, including an approach to a taper.
-            if chosen is not None:
-                a=chosen[1];b=matched_wide(a,wide_in)
-                curves=curve_limits(a)+(curve_limits(b) if b is not None else [])
-                if any(k>=1.2 and d<=.65 for d,k in curves):
-                    cap=min(v,1.10);w=w*cap/v;v=cap;self.guarded+=1
+            if self.base.tight_preview:
+                cap=min(v,1.10);w=w*cap/v;v=cap;self.guarded+=1
         elif fresh and self.anchor is not None and state in ('CENTRAL_PATH_UNCERTAIN','LOOKAHEAD_NOT_OBSERVED'):
             pool=[]
             for p,a in arrays(wide):
