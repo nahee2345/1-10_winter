@@ -114,6 +114,7 @@ def evaluate(root):
         straight_speed_status='PASS' if straight_speed and straight_speed['p95_kmh']>=10 else 'FAIL',
         actual_trial_mean_kmh=float(steps.sum()/dt.sum()*3.6),processed_frames=run['processed'],tracking_frames=run['tracking'],
         **{k:run.get(k) for k in ('control_only','output_wall_seconds','accepted_frame_commands','moving_tracking_outputs','output_fps_wall','processed_fps_wall','command_fps_wall','processed_fps_sim','fps_target','fps_status')},
+        **{k:run.get(k) for k in ('branch_selected_frames','branch_recovery_frames','tight_guard_frames')},
         processing_ms_p50=float(np.median(processing)),processing_ms_p95=float(np.percentile(processing,95)),
         frame_age_ms_p95=float(np.percentile(age,95)),frame_age_ms_max=float(age.max()),
         termination=run['end'],error=run['error'],two_lap_trial=two,supervisor_progress_m=run.get('supervisor_progress_m'),min_yellow_clearance_m=run.get('min_yellow_clearance_m'),wide_recovery_frames=run.get('wide_recovery_frames'),yellow_invasion_test=run.get('yellow_invasion_test'),start_xy=xy[0].tolist(),end_xy=xy[-1].tolist(),

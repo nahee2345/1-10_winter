@@ -1,5 +1,6 @@
 """Live camera-only drive trial with timestamp and command evidence."""
-import argparse,ctypes as C,csv,json,sys,time,os
+import argparse,ctypes as C,csv,json,sys,time,os,faulthandler
+faulthandler.enable()
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import cv2,numpy as np
@@ -55,7 +56,11 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     lib.bridge_close.argtypes=[C.c_void_p];lib.bridge_close.restype=None
     handle=lib.bridge_open(str(root/'poses.csv').encode(),meta['world'].encode())
     if not handle:raise RuntimeError('transport setup failed')
-    monitor=None;recovery_frames=0;last_anchor=None
+    monitor=None;recovery_frames=0;last_anchor=None;branch_control=None
+    if os.environ.get('TT02_VARIABLE_BRANCH')=='1':
+        if not stage71 or meta.get('track',{}).get('model')!='track_variable_100m':raise ValueError('branch mode requires variable track Stage71')
+        from variable_branch_control import BranchControl
+        branch_control=BranchControl(controller)
     if os.environ.get('TT02_TWO_LAP_TRIAL')=='1':
         if not stage71 or meta.get('track',{}).get('name')!='track_3lane_100m':raise ValueError('two-lap supervisor requires 100m Stage71')
         sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -75,7 +80,14 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
                     if ready and 0<=pose_times[1]<=150_000_000:
                         stop=monitor.update(*pose,pose_times[0])
-                        if stop:end=stop;lib.bridge_command(handle,0.,0.,0,0);break
+                        if stop:
+                            end=stop;lib.bridge_command(handle,0.,0.,0,0)
+                            if count and stop=='YELLOW_BOUNDARY_ENVELOPE':
+                                cv2.imwrite(str(root/'boundary_camera.jpg'),im)
+                                cv2.imwrite(str(root/'boundary_near.png'),overlay(scales[0]['im'],paths,near.resolution))
+                                cv2.imwrite(str(root/'boundary_wide.png'),overlay(scales[1]['im'],scales[1]['paths']['paths'],wide.resolution))
+                                (root/'boundary_paths.json').write_text(json.dumps(dict(near=paths,wide=scales[1]['paths']['paths'],pose=list(pose),stamp=stamp),indent=2))
+                            break
                     else:
                         lib.bridge_command(handle,0.,0.,0,0)
                         if count:end='SUPERVISOR_POSE_TIMEOUT';break
@@ -96,8 +108,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 scales,_,_,_=proc.run_projected(proj.frame,im,lens,lens.rect_valid,near,wide if do_wide else None,False,det,'bright',worker)
                 paths=scales[0]['paths']['paths']
                 if do_wide:last_wide=scales[1]
-                v,w,state=controller.update(paths,speed,scales[1]['paths']['paths'] if do_wide else [],stamp)
-                if monitor is not None:
+                v,w,state=(branch_control or controller).update(paths,speed,scales[1]['paths']['paths'] if do_wide else [],stamp)
+                if branch_control is not None:
+                    if state=='RECOVERING_WIDE':recovery_frames+=1
+                elif monitor is not None:
                     if state=='TRACKING':last_anchor=controller.anchor
                     elif state=='CENTRAL_PATH_UNCERTAIN':
                         recovered=recover_current_wide(scales[1]['paths']['paths'],last_anchor,speed)
@@ -107,9 +121,11 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
                 if age>150_000_000:v=w=0.;state='STALE_FRAME';controller.speed=0.
+                if state=='STALE_FRAME' and branch_control is not None:branch_control.v=0.;branch_control.stamp=None
                 command_ok=lib.bridge_command(handle,v,w,seq,age)
                 if not command_ok:v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
-                else:
+                if not command_ok and branch_control is not None:branch_control.v=0.;branch_control.stamp=None
+                if command_ok:
                     accepted+=1
                     if v>0 and state in ('TRACKING','RECOVERING_WIDE'):moving_outputs+=1
                 last_output_stamp=stamp
@@ -149,6 +165,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                   processed_fps_sim=(count-1)/sim if sim and sim>0 else None,
                   fps_target=50.,fps_status='PASS' if fps is not None and fps>=50. else 'FAIL')
     if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True)
+    if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
 if __name__=='__main__':

@@ -14,9 +14,13 @@
 #include <vector>
 #include <string>
 #include <functional>
+#include <memory>
 using Clock=std::chrono::steady_clock;
 static int64_t now_ns(){return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();}
+struct Bridge;
+struct CallbackGate{std::mutex lock;Bridge* owner=nullptr;};
 struct Bridge{
+    std::shared_ptr<CallbackGate> gate=std::make_shared<CallbackGate>();
     std::mutex lock,commands,loglock;
     std::vector<unsigned char> frame=std::vector<unsigned char>(6912000);
     int64_t stamp=0,arrival=0,last_command=0,sequence=0,bad=0;
@@ -34,25 +38,28 @@ struct Bridge{
         poses.open(log);if(!poses)return false;
         poses<<"arrival_ns,stamp_ns,x,y,z,qx,qy,qz,qw\n"<<std::setprecision(16);
         pub=node.Advertise<gz::msgs::Twist>("/hardware/cmd_vel");if(!pub)return false;
-        std::function<void(const gz::msgs::Image&)> image=[this](const gz::msgs::Image& im){
-            std::lock_guard<std::mutex> g(lock);
+        gate->owner=this;
+        std::function<void(const gz::msgs::Image&)> image=[gate=gate](const gz::msgs::Image& im){
+            std::lock_guard<std::mutex> life(gate->lock);auto b=gate->owner;if(!b)return;
+            std::lock_guard<std::mutex> g(b->lock);
             if(!im.has_header()||!im.header().has_stamp()||im.width()!=1920||im.height()!=1200||
-               im.step()!=5760||im.data().size()!=frame.size()||im.pixel_format_type()!=gz::msgs::PixelFormatType::RGB_INT8){++bad;return;}
+               im.step()!=5760||im.data().size()!=b->frame.size()||im.pixel_format_type()!=gz::msgs::PixelFormatType::RGB_INT8){++b->bad;return;}
             int64_t ts=int64_t(im.header().stamp().sec())*1000000000LL+im.header().stamp().nsec();
-            if(ts<=stamp){++bad;return;}
-            std::memcpy(frame.data(),im.data().data(),frame.size());
-            stamp=ts;arrival=now_ns();++sequence;
+            if(ts<=b->stamp){++b->bad;return;}
+            std::memcpy(b->frame.data(),im.data().data(),b->frame.size());
+            b->stamp=ts;b->arrival=now_ns();++b->sequence;
         };
         if(!node.Subscribe("/camera/sim_ideal",image))return false;
         pose_topic=std::string("/world/")+world+"/pose/info";
-        std::function<void(const gz::msgs::Pose_V&)> pose=[this](const gz::msgs::Pose_V& msg){
+        std::function<void(const gz::msgs::Pose_V&)> pose=[gate=gate](const gz::msgs::Pose_V& msg){
+            std::lock_guard<std::mutex> life(gate->lock);auto b=gate->owner;if(!b)return;
             // Evaluation only. No pose data is returned to Python controller.
             int64_t ts=msg.has_header()&&msg.header().has_stamp()?int64_t(msg.header().stamp().sec())*1000000000LL+msg.header().stamp().nsec():0;
             for(const auto& p:msg.pose())if(p.name()=="tt02_bumperless"){
-                std::lock_guard<std::mutex> g(loglock);
+                std::lock_guard<std::mutex> g(b->loglock);
                 auto a=p.position();auto q=p.orientation();
-                px=a.x();py=a.y();yaw=std::atan2(2*(q.w()*q.z()+q.x()*q.y()),1-2*(q.y()*q.y()+q.z()*q.z()));pose_stamp=ts;pose_arrival=now_ns();
-                poses<<now_ns()<<','<<ts<<','<<a.x()<<','<<a.y()<<','<<a.z()<<','<<q.x()<<','<<q.y()<<','<<q.z()<<','<<q.w()<<'\n';
+                b->px=a.x();b->py=a.y();b->yaw=std::atan2(2*(q.w()*q.z()+q.x()*q.y()),1-2*(q.y()*q.y()+q.z()*q.z()));b->pose_stamp=ts;b->pose_arrival=now_ns();
+                b->poses<<now_ns()<<','<<ts<<','<<a.x()<<','<<a.y()<<','<<a.z()<<','<<q.x()<<','<<q.y()<<','<<q.z()<<','<<q.w()<<'\n';
             }
         };
         if(!node.Subscribe(pose_topic,pose))return false;
@@ -68,6 +75,7 @@ struct Bridge{
     ~Bridge(){
         running=false;if(watchdog.joinable())watchdog.join();
         if(pub)send(0,0);
+        {std::lock_guard<std::mutex> life(gate->lock);gate->owner=nullptr;}
         node.Unsubscribe("/camera/sim_ideal");if(!pose_topic.empty())node.Unsubscribe(pose_topic);
     }
 };
