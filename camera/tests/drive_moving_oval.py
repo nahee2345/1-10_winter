@@ -60,7 +60,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     boundary_mode=os.environ.get('TT02_BOUNDARY_CONTROL')=='1'
     if boundary_mode:
         if os.environ.get('TT02_VARIABLE_BRANCH')!='1':raise ValueError('yellow guard requires variable branch mode')
-        from yellow_envelope_control import YellowGuard,observed_points
+        from yellow_envelope_control import YellowGuard,observed_points,visible_near_boundary
         yellow_guard=YellowGuard()
     if os.environ.get('TT02_VARIABLE_BRANCH')=='1':
         if not stage71 or meta.get('track',{}).get('model')!='track_variable_100m':raise ValueError('branch mode requires variable track Stage71')
@@ -121,7 +121,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 wp=scales[1]['paths']['paths'] if do_wide else []
                 if branch_control is not None:
                     yellow=observed_points(scales,near.resolution,wide.resolution) if yellow_guard is not None else None
-                    v,w,state=branch_control.update(paths,speed,wp,stamp,boundary_visible=yellow is not None and len(yellow)>=8)
+                    v,w,state=branch_control.update(paths,speed,wp,stamp,boundary_visible=yellow is not None and visible_near_boundary(yellow))
                     if yellow_guard is not None:
                         v,w,state=yellow_guard.apply(v,w,state,yellow)
                         branch_control.v=v;controller.speed=v

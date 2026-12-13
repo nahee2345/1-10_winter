@@ -3,6 +3,7 @@ Uses already-filtered BEV pixels. No map, pose, or future ground truth.
 Only observed front-side geometry is checked; blind areas are not certified.
 """
 import math
+import cv2
 import numpy as np
 from stage60_camera_control import MAX_K,CAMERA_X
 from stage67_camera_control import curve_speed
@@ -14,16 +15,15 @@ MARGIN=.012  # includes raster sampling allowance; independent of trial supervis
 TARGET=.025
 
 def yellow_points(mask,res):
-    # At 1cm spacing, retain occupancy from each small cell (not just one pixel).
-    # A 2x2/4x4 max reduction prevents narrow stripe pixels disappearing.
+    # At 1cm spacing, retain occupancy from each small cell. INTER_AREA
+    # averages integer-sized cells; for binary 255 masks, one pixel survives.
     stride=max(1,round(.01/res))
     h,w=mask.shape
-    # Limit to the forward region relevant to swept envelope.
     r0=max(0,h-int(math.ceil(1.45/res)))
     a=mask[r0:,:]
     hh=(a.shape[0]//stride)*stride;ww=(w//stride)*stride
     if not hh or not ww:return np.empty((0,2))
-    occupied=a[:hh,:ww].reshape(hh//stride,stride,ww//stride,stride).any(axis=(1,3))
+    occupied=cv2.resize(a[:hh,:ww],(ww//stride,hh//stride),interpolation=cv2.INTER_AREA)
     r,c=np.nonzero(occupied)
     x=(h-r0-(r+.5)*stride)*res+CAMERA_X
     y=(w/2-(c+.5)*stride)*res
@@ -37,6 +37,10 @@ def observed_points(scales,near_res,wide_res):
     # Near raster is more precise; wide adds support outside the near view.
     b=b[(b[:,0]>.85)|(np.abs(b[:,1])>.74)]
     return np.vstack((a,b))
+
+def visible_near_boundary(points):
+    a=points[(points[:,0]>=.25)&(points[:,0]<=1.1)&(np.abs(points[:,1])<=.65)]
+    return len(a)>=8 and np.ptp(a[:,0])>=.15
 
 def clearance(points,k,horizon):
     # Constant-curvature candidate rear-axle path, sampled every <= 6cm.
@@ -70,18 +74,26 @@ class YellowGuard:
         if current>=TARGET:return v,w,state
         # Limited steering changes; no arbitrary branch or blind path extension.
         best=(current,k)
-        for dk in (-.18,.18,-.36,.36,-.54,.54):
-            q=float(np.clip(k+dk,-MAX_K,MAX_K))
+        choices=[k]+[float(np.clip(k+dk,-MAX_K,MAX_K)) for dk in (-.18,.18,-.36,.36,-.54,.54)]
+        for q in choices[1:]:
             d=clearance(points,q,horizon)
             if d>best[0]+.004:best=(d,q)
             if best[0]>=TARGET:break
         d,q=best;self.clearance=d
+        crawl=False
         if d<=0:
-            self.stopped+=1;self.reason='YELLOW_PREDICTED_OVERLAP'
-            return 0.,0.,'YELLOW_PATH_UNSAFE'
+            # If the full preview is unsafe, try only a short, observed crawl
+            # corridor. Never proceed when the currently observed envelope overlaps.
+            short=[(clearance(points,q,.25),q) for q in choices]
+            d,q=max(short,key=lambda item:item[0]);self.clearance=d
+            if d<TARGET:
+                self.stopped+=1;self.reason='YELLOW_PREDICTED_OVERLAP'
+                return 0.,0.,'YELLOW_PATH_UNSAFE'
+            crawl=True
         if q!=k:self.adjusted+=1;self.reason='YELLOW_STEER_GUARD'
         # Keep original plan cap; cautious approach if a correction is needed.
-        cap=min(v,1.40 if d>=TARGET else .85)
+        cap=min(v,.30 if crawl else (1.40 if d>=TARGET else .85))
+        if crawl:self.reason='YELLOW_SHORT_CRAWL'
         if abs(q)>=.35:cap=min(cap,curve_speed(q))
         if cap<v:self.slowed+=1
         return cap,cap*q,state

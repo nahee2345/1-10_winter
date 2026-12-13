@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import numpy as np
-from yellow_envelope_control import YellowGuard,yellow_points,clearance
+from yellow_envelope_control import YellowGuard,yellow_points,clearance,visible_near_boundary
 def line(y,x0=.2,x1=1.2):
     x=np.linspace(x0,x1,101);return np.column_stack((x,np.full_like(x,y)))
 g=YellowGuard()
@@ -18,4 +18,5 @@ assert g.apply(0.,0.,'CENTRAL_PATH_UNCERTAIN',p)==(0.,0.,'CENTRAL_PATH_UNCERTAIN
 mask=np.zeros((400,640),np.uint8);mask[201,321]=255
 a=yellow_points(mask,.0025)
 assert len(a)==1 and abs(a[0,1])<.01
+assert visible_near_boundary(p) and not visible_near_boundary(line(.8))
 print('Synthetic yellow swept-envelope straight, correction, overlap stop, raster occupancy PASS')

@@ -49,8 +49,8 @@ class BranchControl:
             # observed steering prefix, accept the common direction only.
             equivalent=False
             if self.enhanced and len(ranked)>1 and boundary_visible:
-                d=overlap(ranked[0][2],ranked[1][2])
-                equivalent=d is not None and d.max()<=.020 and abs(ranked[0][0]-ranked[1][0])<=.025
+                close=[r for r in ranked[1:] if r[0]-ranked[0][0]<=.025]
+                equivalent=bool(close) and all((d:=overlap(ranked[0][2],r[2])) is not None and d.max()<=.020 for r in close)
             if ranked and (len(ranked)==1 or ranked[1][0]-ranked[0][0]>.025 or equivalent):
                 _,p,a,matched=ranked[0];chosen=(p,a);self.selected+=1;self.reason='BRANCH_CONTINUITY'
         near_in=paths;wide_in=wide
