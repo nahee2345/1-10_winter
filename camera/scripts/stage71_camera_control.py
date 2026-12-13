@@ -45,6 +45,7 @@ class Stage71Controller:
         elapsed=.03 if self.stamp is None else (stamp_ns-self.stamp)/1e9
         dt=max(0.,min(.15,elapsed));self.stamp=stamp_ns
         self.offset=None;self.heading=None;self.lookahead_m=.55;self.curve_distance_m=None;self.tight_preview=False
+        self.observed_plan=None;self.selected_near=None
         if elapsed<=0. or elapsed>.15:self.reset_straight()
         v,w,state=command(paths,min(speed,BASE_SPEED))
         if state!='TRACKING':
@@ -56,12 +57,13 @@ class Stage71Controller:
         self.anchor=float(a[0,1]);wide=matched_wide(a,wide_paths)
         near_curves=curve_limits(a)
         far_curves=curve_limits(wide) if wide is not None else []
+        self.observed_plan=(near_curves,wide,far_curves);self.selected_near=a
         self.tight_preview=any(k>=1.2 and d<=.65 for d,k in near_curves+far_curves)
         distance=min((d for d,_ in far_curves),default=math.inf)
         self.curve_distance_m=distance if math.isfinite(distance) else None
         bend=bool(near_curves or distance<=ENTRY_END)
         entry=not bend and distance<=ENTRY_START
-        fit=None if bend or entry else straight_fit(a,wide)
+        fit=None if bend or entry else straight_fit(a,wide,(near_curves,far_curves))
         relaxed=False
         if bend:
             self.reset_straight()
@@ -99,10 +101,10 @@ class Stage71Controller:
             else:self.delta+=float(np.clip(goal-self.delta,-STEER_RATE*dt,STEER_RATE*dt))
             k=math.tan(self.delta)/L
         else:self.delta=math.atan(L*base_k)
-        cap,known,self.mode,self.preview_m=plan(a,wide_paths,k,max_speed=MAX_SPEED)
+        cap,known,self.mode,self.preview_m=plan(a,wide_paths,k,max_speed=MAX_SPEED,cached=self.observed_plan)
         if entry:
             # Do not weaken the existing corner preview speed restriction.
-            cap=min(cap,plan(a,wide_paths,base_k,max_speed=MAX_SPEED)[0])
+            cap=min(cap,plan(a,wide_paths,base_k,max_speed=MAX_SPEED,cached=self.observed_plan)[0])
         self.clear_frames=self.clear_frames+1 if known else 0
         if self.clear_frames<3:cap=min(cap,BASE_SPEED)
         if self.straight and fit is not None:

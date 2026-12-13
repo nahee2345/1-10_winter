@@ -9,8 +9,10 @@ STRAIGHT_FALLBACK=8./3.6
 FAST_SPEED=11./3.6
 FAST_PREVIEW=(FAST_SPEED**2-1.)/(2*1.5)+.25
 
-def straight_fit(a, wide):
-    if wide is None or curve_limits(a) or any(d<=1.25 for d,_ in curve_limits(wide)):
+def straight_fit(a, wide, cached=None):
+    if wide is None:return None
+    near,far=cached if cached is not None else (curve_limits(a),curve_limits(wide))
+    if near or any(d<=1.25 for d,_ in far):
         return None
     b=wide.copy(); b[:,0]+=CAMERA_X
     b=b[(b[:,0]>=.30)&(b[:,0]<=1.35)]

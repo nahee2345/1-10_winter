@@ -60,7 +60,7 @@ class YellowGuard:
     def __init__(self):
         self.adjusted=0;self.slowed=0;self.stopped=0;self.unobserved=0
         self.clearance=None;self.reason='NOT_USED'
-    def apply(self,v,w,state,points):
+    def apply(self,v,w,state,points,initial_clearance=None):
         self.clearance=None;self.reason='NO_MOVING_PATH'
         if v<=0:return v,w,state
         if len(points)<8:
@@ -69,7 +69,8 @@ class YellowGuard:
         k=w/v
         # 0.4-0.8m forward check, not a full braking-distance certificate.
         horizon=float(np.clip(.28+.20*v,.40,.80))
-        current=clearance(points,k,horizon);self.clearance=current
+        current=clearance(points,k,horizon) if initial_clearance is None else initial_clearance
+        self.clearance=current
         self.reason='YELLOW_CLEAR'
         if current>=TARGET:return v,w,state
         # Limited steering changes; no arbitrary branch or blind path extension.

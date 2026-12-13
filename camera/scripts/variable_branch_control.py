@@ -60,10 +60,10 @@ class BranchControl:
             if matched is None and matched_wide(a,wide) is None:matched=wide_match(a,wide)
             if matched is not None:
                 wide_in=[matched];self.reason='BRANCH_CONTINUITY'
-        if chosen is not None:
-            b=matched_wide(chosen[1],wide_in)
-            if b is not None:self.current_pair=(chosen[1],b)
         v,w,state=self.base.update(near_in,speed,wide_in,stamp)
+        cache=getattr(self.base,'observed_plan',None)
+        if state=='TRACKING' and cache is not None and cache[1] is not None:
+            self.current_pair=(self.base.selected_near,cache[1])
         if state=='TRACKING' and v>0:
             self.anchor=self.base.anchor
             # Preserve normal Stage71 unless a branch was disambiguated.

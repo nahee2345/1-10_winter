@@ -27,6 +27,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if sum((accuracy,stage66,baseline,stage67,stage68,stage69,stage70,stage71))>1:raise ValueError('conflicting profiles')
     if accuracy and speed>STRAIGHT_SPEED+1e-9:raise ValueError('accuracy profile max 6 km/h')
     corridor_mode=os.environ.get('TT02_CORRIDOR_CONTROL')=='1'
+    stage75=os.environ.get('TT02_STAGE75')=='1'
     ceiling=15./3.6 if corridor_mode and stage71 else (11./3.6 if stage69 or stage70 or stage71 else MAX_SPEED)
     if not 0<speed<=ceiling:raise ValueError('invalid target speed')
     meta=json.loads((root/'mount.json').read_text())
@@ -37,7 +38,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     lens=Lens('nominal',str(ROOT/'config/calibration_nominal_synthetic.json'))
     extent=tuple(meta['self_exclusion_m'])
     near=GroundBEV(lens.K,lens.size,.30,39.,1.,.8,.0025,self_exclusion=extent)
-    wide=GroundBEV(lens.K,lens.size,.30,39.,3.5 if stage69 or stage70 or stage71 else 3.,1.5,.005,self_exclusion=extent)
+    wide_range=float(os.environ.get('TT02_WIDE_RANGE','6.0')) if stage75 else (3.5 if stage69 or stage70 or stage71 else 3.)
+    if wide_range not in (3.,3.5,6.):raise ValueError('unsupported wide range')
+    wide=GroundBEV(lens.K,lens.size,.30,39.,wide_range,1.5,.0075 if wide_range==6. else .005,self_exclusion=extent)
     proj=CudaProjection();det=CudaDetector(proj.cp,rolling=True)
     comp=CudaComponents(proj.cp,batched=True,paired=True,joint=True,rank_only=True)
     fast_path=os.environ.get('TT02_CONTROL_ONLY')=='1'
@@ -70,8 +73,12 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         branch_control=BranchControl(controller,enhanced=boundary_mode)
     if corridor_mode:
         if branch_control is None or yellow_guard is None:raise ValueError('corridor requires branch and yellow control')
-        from corridor_driver import CorridorDriver
-        corridor=CorridorDriver(branch_control,yellow_guard)
+        if stage75:
+            from stage75_driver import Stage75Driver
+            corridor=Stage75Driver(branch_control,yellow_guard)
+        else:
+            from corridor_driver import CorridorDriver
+            corridor=CorridorDriver(branch_control,yellow_guard)
     if os.environ.get('TT02_TWO_LAP_TRIAL')=='1':
         if not stage71 or meta.get('track',{}).get('name')!='track_3lane_100m':raise ValueError('two-lap supervisor requires 100m Stage71')
         sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -79,7 +86,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         monitor=TrialMonitor(root);lib.bridge_trial_pose.argtypes=[C.c_void_p,C.POINTER(C.c_double),C.POINTER(C.c_int64)];lib.bridge_trial_pose.restype=C.c_int
         pose=(C.c_double*3)();pose_times=(C.c_int64*2)()
     rgb=np.empty((1200,1920,3),np.uint8);info=(C.c_int64*4)()
-    last=0;start_stamp=None;started=time.monotonic();last_frame=started;count=0;good=0;loss=0
+    last=0;start_stamp=None;started=time.monotonic();last_frame=started;count=0;good=0;loss=0;loss_start=None
     end='WALL_TIMEOUT';last_wide=None;log=root/'perception.csv';error=None
     output_start=None;output_end=None;accepted=0;moving_outputs=0;first_output_stamp=None;last_output_stamp=None
     try:
@@ -159,8 +166,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     accepted+=1
                     if v>0 and state in ('TRACKING','RECOVERING_WIDE'):moving_outputs+=1
                 last_output_stamp=stamp
-                if state in ('TRACKING','RECOVERING_WIDE'):good+=1;loss=0
-                else:loss+=1
+                if state in ('TRACKING','RECOVERING_WIDE') and v>0:good+=1;loss=0;loss_start=None
+                else:
+                    loss+=1
+                    if loss_start is None:loss_start=stamp
                 writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),yellow_guard.clearance if yellow_guard is not None else None,yellow_guard.reason if yellow_guard is not None else None])
                 count+=1
                 if count%(120 if fast_path else 30)==1:
@@ -174,6 +183,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     cv2.imwrite(str(root/f'loss_{loss}_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                     if last_wide is not None:cv2.imwrite(str(root/f'loss_{loss}_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))
                     (root/f'loss_{loss}_paths.json').write_text(json.dumps(dict(sequence=seq,stamp_ns=stamp,state=state,anchor=controller.anchor,near=paths,wide=last_wide['paths']['paths'] if do_wide else []),indent=2))
+                if stage75 and loss_start is not None and stamp-loss_start>=2_000_000_000:
+                    end='PERCEPTION_LOSS';lib.bridge_command(handle,0.,0.,seq,age)
+                    (root/'terminal_loss_paths.json').write_text(json.dumps(dict(sequence=seq,stamp_ns=stamp,state=state,near=paths,wide=wp),indent=2));break
                 if loss>=15 and monitor is None:end='PERCEPTION_LOSS';break
     except Exception as exc:
         error=f'{type(exc).__name__}: {exc}'
@@ -198,6 +210,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded)
     if yellow_guard is not None:result.update(yellow_guard.evidence())
     if corridor is not None:result.update(corridor.evidence(),mean_speed_goal_kmh=10.)
+    if stage75:result.update(controller_revision='stage75',wide_range_m=wide_range,wide_resolution_m=wide.resolution)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
 if __name__=='__main__':

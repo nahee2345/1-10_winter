@@ -16,9 +16,11 @@ def curve_speed(k):
     ay=float(np.interp(r,[.55,.95,1.40],[2.,2.5,2.7]))
     return min(CORNER_MAX,math.sqrt(ay*r))
 
-def plan(a,wide_paths,k,max_speed=MAX_SPEED):
-    near=curve_limits(a)
-    wide=matched_wide(a,wide_paths)
+def plan(a,wide_paths,k,max_speed=MAX_SPEED,cached=None):
+    if cached is None:
+        near=curve_limits(a);wide=matched_wide(a,wide_paths)
+        far=curve_limits(wide) if wide is not None else []
+    else:near,wide,far=cached
     if wide is None:
         cap=min(BASE_SPEED,curve_speed(k))
         for d,c in near:
@@ -28,7 +30,6 @@ def plan(a,wide_paths,k,max_speed=MAX_SPEED):
     support=float(np.linalg.norm(wide[0]+[CAMERA_X,0.])+np.linalg.norm(np.diff(wide,axis=0),axis=1).sum())
     # At the end of observed road, assume a possible 50cm bend.
     cap=min(max_speed,math.sqrt(TIGHT_SPEED**2+2*BRAKE*max(0.,support-MARGIN)))
-    far=curve_limits(wide)
     for d,c in near+far:
         cap=min(cap,math.sqrt(curve_speed(c)**2+2*BRAKE*max(0.,d-MARGIN)))
     if abs(k)>=.35:cap=min(cap,curve_speed(k))
