@@ -18,7 +18,7 @@ if [[ "${TT02_TRACK100M:-0}" == 1 ]]; then
     git fetch origin production/track-3lane-100m
     if [[ ! -e "$map" ]]; then git worktree add --detach "$map" "$map_sha"; fi
     test "$(git -C "$map" rev-parse HEAD)" = "$map_sha"
-    python camera/scripts/build_moving_track100m.py "$hw" "$map" "$out"
+    python camera/scripts/build_moving_track100m.py "$hw" "$map" "$out" --lighting "${TT02_TRACK_LIGHTING:-normal}"
 else
     python camera/scripts/build_moving_oval.py "$hw" "$out" --lane "$lane" --straight-m "${TT02_TEST_STRAIGHT_M:-4}" --inner-radius-m "${TT02_TEST_INNER_RADIUS_M:-.55}"
 fi

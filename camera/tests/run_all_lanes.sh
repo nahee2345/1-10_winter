@@ -52,7 +52,9 @@ mkdir -p "$PWD/gpu_results"
 if [[ "${TT02_TRACK100M:-0}" == 1 ]]; then
     [[ "$profile" == stage71 && "${4:-all}" == 1 ]] || { echo '100m trial requires stage71 lane 1' >&2;exit 2; }
     seconds=150
-    base="$(mktemp -d "$PWD/gpu_results/track100m_normal_stage71_lane1_XXXXXXXX")"
+    export TT02_TRACK_LIGHTING="${TT02_TRACK_LIGHTING:-normal}"
+    case "$TT02_TRACK_LIGHTING" in normal|bright|dark|mixed) ;; *) exit 2;; esac
+    base="$(mktemp -d "$PWD/gpu_results/track100m_${TT02_TRACK_LIGHTING}_stage71_lane1_XXXXXXXX")"
     evaluator=camera/tests/evaluate_track100m.py
 else
     base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_${straight}m_${profile}_XXXXXXXX")"
@@ -80,7 +82,7 @@ for lane in "${selected[@]}"; do
     out="$base/lane_$lane";mkdir -p "$out"
     export TT02_PARTITION="tt02-$(basename "$base")-lane-$lane"
     export GZ_PARTITION="$TT02_PARTITION"
-    if [[ "${TT02_TRACK100M:-0}" == 1 ]]; then echo "=== Normal 100m track / Lane 1 / $speed km/h ===";else echo "=== Lane $lane / $speed km/h / $straight m straight ===";fi
+    if [[ "${TT02_TRACK100M:-0}" == 1 ]]; then echo "=== $TT02_TRACK_LIGHTING 100m track / Lane 1 / $speed km/h ===";else echo "=== Lane $lane / $speed km/h / $straight m straight ===";fi
     setsid bash camera/tests/run_moving_oval.sh "$lane" "$out" >"$out/gazebo.log" 2>&1 &
     pid=$!
     ready=0
@@ -120,7 +122,7 @@ for i in selected:
     results.append(r)
 summary=dict(profile=sys.argv[4],straight_length_m=float(sys.argv[3]),target_speed_kmh=float(sys.argv[2]),results=results,tested_lanes=list(selected),tested_lanes_pass=all(r['status']=='PASS' for r in results),all_lanes_pass=all(r['status']=='PASS' for r in results) if len(selected)==3 else None,all_speed_pass=all(r.get('speed_status')=='PASS' for r in results) if len(selected)==3 and float(sys.argv[2])>8 else None)
 if os.environ.get('TT02_TRACK100M')=='1':
-    summary.pop('straight_length_m',None);summary.update(track='track_3lane_100m',lighting='normal',trial_seconds=150)
+    summary.pop('straight_length_m',None);summary.update(track='track_3lane_100m',lighting=os.environ['TT02_TRACK_LIGHTING'],trial_seconds=150)
 (base/'summary.json').write_text(json.dumps(summary,indent=2))
 print(json.dumps(summary,indent=2));print('Evidence:',base)
 PY

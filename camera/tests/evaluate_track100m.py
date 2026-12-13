@@ -34,6 +34,8 @@ def evaluate(root):
     if not all((root/f).is_file() for f in required):return dict(status='BLOCKED',reason='missing evidence')
     meta=json.loads((root/'mount.json').read_text());run=json.loads((root/'run_summary.json').read_text())
     if meta['track']['name']!='track_3lane_100m' or meta['lane']!=1:raise ValueError('wrong track or lane')
+    lighting=meta['track']['lighting']
+    if lighting not in ('normal','bright','dark','mixed'):raise ValueError('invalid lighting metadata')
     ref=Reference(np.loadtxt(root/'lane_reference.csv',delimiter=',',skiprows=1))
     if abs(ref.lap-meta['track']['lap_length_m'])>1e-6:raise ValueError('reference length mismatch')
     frames=list(csv.DictReader((root/'perception.csv').open()))
@@ -84,7 +86,7 @@ def evaluate(root):
     straight_speed=stats(speed[mask]);corner_speed=stats(speed[~mask])
     age=np.array([float(f['age_ms']) for f in frames]);processing=np.array([float(f['processing_ms']) for f in frames])
     return dict(status='PASS' if geometry_ok and precision_ok else 'FAIL',geometry_status='PASS' if geometry_ok else 'FAIL',precision_status='PASS' if precision_ok else 'FAIL',
-        track='track_3lane_100m',lighting='normal',lane=1,profile=run['profile'],required_laps=1,
+        track='track_3lane_100m',lighting=lighting,lane=1,profile=run['profile'],required_laps=1,
         lap_target_m=ref.lap,completed_laps=max(0,int(progress[-1]/ref.lap)),progress_m=float(progress[-1]),
         first_lap_seconds=first_lap_seconds,path_distance_m=float(steps.sum()),max_center_error_m=float(e.max()),
         max_pose_step_m=float(steps.max()),max_pose_gap_s=float(dt.max()),precision=precision,

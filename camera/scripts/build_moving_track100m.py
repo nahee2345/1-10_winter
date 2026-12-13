@@ -1,4 +1,4 @@
-"""Pinned normal 100m track + unchanged Stage71 hardware and camera."""
+"""Pinned 100m lighting track + unchanged Stage71 hardware and camera."""
 import argparse,copy,csv,importlib.util,json,math,subprocess,sys
 from pathlib import Path
 import xml.etree.ElementTree as E
@@ -22,7 +22,8 @@ def lane_geometry(track):
     assert min(math.hypot(x,y-.45) for x,y in points)<.011
     return points,lap,longest
 
-def build(hw,track,out):
+def build(hw,track,out,lighting='normal'):
+    if lighting not in ('normal','bright','dark','mixed'):raise ValueError('invalid lighting')
     if revision(hw)!=HARDWARE_SHA or revision(track)!=MAP_SHA:raise ValueError('pinned revision mismatch')
     for script in ('generate_integrated_model.py','generate_hardware_variants.py','generate_wishbone.py','generate_full_hardware.py','generate_physics_drive.py'):
         subprocess.run([sys.executable,str(hw/'scripts'/script)],cwd=hw,check=True)
@@ -42,14 +43,15 @@ def build(hw,track,out):
         if not file.is_file():raise FileNotFoundError(file)
         uri.text=file.as_uri()
     world.remove(old);world.append(road)
-    normal=E.parse(folder/'worlds/track_3lane_100m.sdf').find('world')
+    suffix='' if lighting=='normal' else '_'+lighting
+    lighting_world=E.parse(folder/'worlds'/('track_3lane_100m'+suffix+'.sdf')).find('world')
     scene=world.find('scene')
     if scene is None:scene=E.SubElement(world,'scene')
     for tag in ('ambient','background','shadows'):
         for e in scene.findall(tag):scene.remove(e)
-        scene.append(copy.deepcopy(normal.find('scene/'+tag)))
+        scene.append(copy.deepcopy(lighting_world.find('scene/'+tag)))
     for e in world.findall('light'):world.remove(e)
-    for e in normal.findall('light'):world.append(copy.deepcopy(e))
+    for e in lighting_world.findall('light'):world.append(copy.deepcopy(e))
     spawn=[0.,.45,.0355,0.,0.,0.];put(car,'pose',' '.join(map(str,spawn))).attrib.clear()
     base=car.find("link[@name='base_link']");old=base.find("sensor[@name='front_camera']")
     sensor=copy.deepcopy(E.parse(ROOT/'worlds/camera_fixture.sdf').find("world/model[@name='camera_fixture']/link/sensor"))
@@ -69,11 +71,11 @@ def build(hw,track,out):
               world=world.get('name'),height_m=.30,pitch_deg=39.,camera_x_m=.1285,
               self_exclusion_m=[.27,.16],mode='MOVING_EXPERIMENTAL',
               fixed_mount_assumption=True,dynamic_occlusion_certified=False,lane=1,
-              track=dict(name='track_3lane_100m',lighting='normal',center_length_m=100.,
+              track=dict(name='track_3lane_100m',lighting=lighting,center_length_m=100.,
                          lane_offset_m=.45,lap_length_m=lap,longest_straight_m=longest),
               spawn_pose=spawn)
     (out/'mount.json').write_text(json.dumps(meta,indent=2));print(json.dumps(meta,indent=2))
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('hardware',type=Path);p.add_argument('track',type=Path);p.add_argument('out',type=Path);a=p.parse_args()
-    build(a.hardware.resolve(),a.track.resolve(),a.out.resolve())
+    p=argparse.ArgumentParser();p.add_argument('hardware',type=Path);p.add_argument('track',type=Path);p.add_argument('out',type=Path);p.add_argument('--lighting',choices=('normal','bright','dark','mixed'),default='normal');a=p.parse_args()
+    build(a.hardware.resolve(),a.track.resolve(),a.out.resolve(),a.lighting)
