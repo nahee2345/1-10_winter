@@ -28,6 +28,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if accuracy and speed>STRAIGHT_SPEED+1e-9:raise ValueError('accuracy profile max 6 km/h')
     corridor_mode=os.environ.get('TT02_CORRIDOR_CONTROL')=='1'
     stage75=os.environ.get('TT02_STAGE75')=='1'
+    stage77=os.environ.get('TT02_STAGE77')=='1'
     ceiling=15./3.6 if corridor_mode and stage71 else (11./3.6 if stage69 or stage70 or stage71 else MAX_SPEED)
     if not 0<speed<=ceiling:raise ValueError('invalid target speed')
     meta=json.loads((root/'mount.json').read_text())
@@ -84,7 +85,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         branch_control=BranchControl(controller,enhanced=boundary_mode)
     if corridor_mode:
         if branch_control is None or yellow_guard is None:raise ValueError('corridor requires branch and yellow control')
-        if stage75:
+        if stage77:
+            from stage77_driver import Stage77Driver
+            corridor=Stage77Driver(branch_control,yellow_guard)
+        elif stage75:
             from stage75_driver import Stage75Driver
             corridor=Stage75Driver(branch_control,yellow_guard)
         else:
@@ -101,11 +105,12 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     end='WALL_TIMEOUT';last_wide=None;log=root/'perception.csv';error=None
     output_start=None;output_end=None;accepted=0;moving_outputs=0;first_output_stamp=None;last_output_stamp=None
     safety_limited=0;safety_stops=0;previous_frame_ns=None;previous_sim_ns=None;period=.02
-    if ros_io is not None:from ros76_safety import limit_command
+    from ros76_safety import limit_command,update_period
+    safety_reasons={};last_snapshot=0.;first_seq=None
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
-            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason'])
+            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason','frame_period_ms','ros_safety_reason','curve_arc_horizon_m','curve_arc_error_m'])
             while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
                 if monitor is not None:
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
@@ -133,7 +138,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 received=time.monotonic_ns();seq,stamp,age,bad=info;last=seq;last_frame=time.monotonic()
                 if previous_frame_ns is not None:
                     gap=max((received-previous_frame_ns)/1e9,(stamp-previous_sim_ns)/1e9)
-                    period=max(gap,.85*period+.15*gap)
+                    period=update_period(period,gap)
                 previous_frame_ns=received;previous_sim_ns=stamp
                 if start_stamp is None:start_stamp=stamp
                 if (stamp-start_stamp)/1e9>=seconds:end='TIME_LIMIT';break
@@ -142,7 +147,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     if branch_control is not None:branch_control.v=0.;branch_control.stamp=None
                     if corridor is not None:corridor.reset()
                     continue
-                if output_start is None:output_start=time.monotonic_ns();first_output_stamp=stamp
+                if output_start is None:output_start=time.monotonic_ns();first_output_stamp=stamp;first_seq=seq
                 im=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
                 do_wide=accuracy or stage66 or stage67 or stage68 or stage69 or stage70 or stage71 or speed>8./3.6+1e-9 or count%2==0
                 t=time.perf_counter()
@@ -172,10 +177,13 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     # If no current confirmed path, keep zero command and observe.
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
+                why='NOT_APPLIED'
                 if ros_io is not None and yellow_guard is not None and v>0:
                     v,w,why=limit_command(v,w,period,age/1e9,yellow_guard.clearance)
                     if why=='LIMITED':safety_limited+=1;controller.mode_reason='ROS_TIMING_BOUNDARY_LIMIT'
-                    if v==0:safety_stops+=1;state='ROS_SAFETY_STOP';controller.mode_reason=why
+                    if v==0:
+                        safety_stops+=1;state='ROS_SAFETY_STOP';controller.mode_reason=why
+                        safety_reasons[why]=safety_reasons.get(why,0)+1
                     controller.speed=v
                     if branch_control is not None:branch_control.v=v
                     if corridor is not None:corridor.v=v
@@ -194,7 +202,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 else:
                     loss+=1
                     if loss_start is None:loss_start=stamp
-                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),yellow_guard.clearance if yellow_guard is not None else None,yellow_guard.reason if yellow_guard is not None else None])
+                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),yellow_guard.clearance if yellow_guard is not None else None,yellow_guard.reason if yellow_guard is not None else None,period*1000,why,getattr(corridor,'arc_horizon',None),getattr(corridor,'arc_error',None)])
                 count+=1
                 if ros_io is not None:
                     display_pose=(float(pose[0]),float(pose[1]),int(pose_times[0])) if monitor is not None else None
@@ -205,14 +213,17 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     cv2.imwrite(str(root/'latest_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                     if last_wide is not None:cv2.imwrite(str(root/'latest_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))
                     f.flush();print('frame',count,'state',state,'speed',v,'paths',len(paths),flush=True)
-                if loss in (1,15):
+                if loss in (1,15) and time.monotonic()-last_snapshot>=.5:
+                    last_snapshot=time.monotonic()
                     cv2.imwrite(str(root/f'loss_{loss}_camera.jpg'),im)
                     cv2.imwrite(str(root/f'loss_{loss}_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                     if last_wide is not None:cv2.imwrite(str(root/f'loss_{loss}_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))
                     (root/f'loss_{loss}_paths.json').write_text(json.dumps(dict(sequence=seq,stamp_ns=stamp,state=state,anchor=controller.anchor,near=paths,wide=last_wide['paths']['paths'] if do_wide else []),indent=2))
                 if stage75 and loss_start is not None and stamp-loss_start>=2_000_000_000:
-                    end='PERCEPTION_LOSS';send_command(handle,0.,0.,seq,age)
-                    (root/'terminal_loss_paths.json').write_text(json.dumps(dict(sequence=seq,stamp_ns=stamp,state=state,near=paths,wide=wp),indent=2));break
+                    end='SAFETY_STOP_TIMEOUT' if state=='ROS_SAFETY_STOP' else 'PERCEPTION_LOSS';send_command(handle,0.,0.,0,0)
+                    cv2.imwrite(str(root/'terminal_loss_camera.jpg'),im)
+                    cv2.imwrite(str(root/'terminal_loss_yellow.png'),scales[0]['result']['yellow'])
+                    (root/'terminal_loss_paths.json').write_text(json.dumps(dict(sequence=seq,stamp_ns=stamp,state=state,near=paths,wide=wp,ros_safety_reason=why,period_ms=period*1000,age_ms=age/1e6,yellow_clearance=yellow_guard.clearance if yellow_guard is not None else None),indent=2));break
                 if loss>=15 and monitor is None:end='PERCEPTION_LOSS';break
     except Exception as exc:
         error=f'{type(exc).__name__}: {exc}'
@@ -238,8 +249,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded)
     if yellow_guard is not None:result.update(yellow_guard.evidence())
     if corridor is not None:result.update(corridor.evidence(),mean_speed_goal_kmh=10.)
-    if stage75:result.update(controller_revision='stage75',wide_range_m=wide_range,wide_resolution_m=wide.resolution)
-    if ros_io is not None:result.update(transport='ros2',command_count_basis='publisher only; guard audited separately',ros_debug_errors=ros_io.debug_errors,ros_image_backend=ros_io.image_backend,ros_safety_limited_frames=safety_limited,ros_safety_stop_frames=safety_stops)
+    if stage75:result.update(controller_revision='stage77' if stage77 else 'stage75',wide_range_m=wide_range,wide_resolution_m=wide.resolution)
+    if ros_io is not None:result.update(transport='ros2',command_count_basis='publisher only; guard audited separately',ros_debug_errors=ros_io.debug_errors,ros_image_backend=ros_io.image_backend,ros_safety_limited_frames=safety_limited,ros_safety_stop_frames=safety_stops,ros_safety_stop_reasons=safety_reasons,ros_rx_sequence_span=(last-first_seq+1) if first_seq is not None else 0,ros_rx_sequence_fps_wall=(last-first_seq+1)/wall if first_seq is not None and wall else None)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
 if __name__=='__main__':

@@ -14,3 +14,9 @@ def limit_command(v,w,period,age,clearance):
     if clearance<.025:cap=min(cap,.60)
     elif clearance<.045:cap=min(cap,1.10)
     return cap,w*cap/v,'LIMITED' if cap<v-1e-9 else 'CLEAR'
+
+def update_period(previous,gap):
+    # Reject the actual long gap, not subsequent valid fresh frames.
+    if not math.isfinite(gap) or gap<=0:return float('inf')
+    if gap>.15 or previous>.15:return gap
+    return max(gap,.85*previous+.15*gap)
