@@ -25,11 +25,11 @@ def wide_match(a,wide):
     return None
 
 class BranchControl:
-    def __init__(self,base):
-        self.base=base;self.anchor=None;self.previous_k=0.;self.v=0.;self.stamp=None
+    def __init__(self,base,enhanced=False):
+        self.base=base;self.enhanced=enhanced;self.anchor=None;self.previous_k=0.;self.v=0.;self.stamp=None
         self.selected=0;self.recovered=0;self.guarded=0
         self.reason='BASE'
-    def update(self,paths,speed,wide,stamp):
+    def update(self,paths,speed,wide,stamp,boundary_visible=False):
         dt=.03 if self.stamp is None else max(0.,min(.15,(stamp-self.stamp)/1e9))
         fresh=self.stamp is not None and 0<stamp-self.stamp<=150_000_000
         self.stamp=stamp;self.reason='BASE'
@@ -45,7 +45,13 @@ class BranchControl:
                 score=abs(a[0,1]-self.anchor)+.055*abs(w/v-self.previous_k)
                 ranked.append((score,p,a,b))
             ranked.sort(key=lambda z:z[0])
-            if ranked and (len(ranked)==1 or ranked[1][0]-ranked[0][0]>.025):
+            # If two proposed branches are genuinely indistinguishable over the
+            # observed steering prefix, accept the common direction only.
+            equivalent=False
+            if self.enhanced and len(ranked)>1 and boundary_visible:
+                d=overlap(ranked[0][2],ranked[1][2])
+                equivalent=d is not None and d.max()<=.020 and abs(ranked[0][0]-ranked[1][0])<=.025
+            if ranked and (len(ranked)==1 or ranked[1][0]-ranked[0][0]>.025 or equivalent):
                 _,p,a,matched=ranked[0];chosen=(p,a);self.selected+=1;self.reason='BRANCH_CONTINUITY'
         near_in=paths;wide_in=wide
         if chosen is not None:
@@ -59,7 +65,8 @@ class BranchControl:
             self.anchor=self.base.anchor
             # Preserve normal Stage71 unless a branch was disambiguated.
             if self.reason=='BRANCH_CONTINUITY':
-                cap=min(v,1.25);w=w*cap/v;v=cap
+                # No increase if the current yellow observation is absent.
+                cap=min(v,1.67 if self.enhanced and boundary_visible else 1.25);w=w*cap/v;v=cap
             # Slow ahead of a strong curve, including an approach to a taper.
             if self.base.tight_preview:
                 cap=min(v,1.10);w=w*cap/v;v=cap;self.guarded+=1
@@ -74,7 +81,7 @@ class BranchControl:
                 pool.append((p,a,vv,ww,corroborated))
             if len(pool)==1:
                 p,a,vv,ww,confirmed=pool[0]
-                limit=1.10 if confirmed else .30
+                limit=(1.50 if self.enhanced and boundary_visible else 1.10) if confirmed else .30
                 cap,known,_,_=plan(a,[p],ww/vv,max_speed=limit)
                 if known and cap>0:
                     v=min(cap,speed,self.v+ACCEL*dt);w=ww/vv*v

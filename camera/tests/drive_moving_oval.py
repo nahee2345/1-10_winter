@@ -56,11 +56,16 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     lib.bridge_close.argtypes=[C.c_void_p];lib.bridge_close.restype=None
     handle=lib.bridge_open(str(root/'poses.csv').encode(),meta['world'].encode())
     if not handle:raise RuntimeError('transport setup failed')
-    monitor=None;recovery_frames=0;last_anchor=None;branch_control=None
+    monitor=None;recovery_frames=0;last_anchor=None;branch_control=None;yellow_guard=None
+    boundary_mode=os.environ.get('TT02_BOUNDARY_CONTROL')=='1'
+    if boundary_mode:
+        if os.environ.get('TT02_VARIABLE_BRANCH')!='1':raise ValueError('yellow guard requires variable branch mode')
+        from yellow_envelope_control import YellowGuard,observed_points
+        yellow_guard=YellowGuard()
     if os.environ.get('TT02_VARIABLE_BRANCH')=='1':
         if not stage71 or meta.get('track',{}).get('model')!='track_variable_100m':raise ValueError('branch mode requires variable track Stage71')
         from variable_branch_control import BranchControl
-        branch_control=BranchControl(controller)
+        branch_control=BranchControl(controller,enhanced=boundary_mode)
     if os.environ.get('TT02_TWO_LAP_TRIAL')=='1':
         if not stage71 or meta.get('track',{}).get('name')!='track_3lane_100m':raise ValueError('two-lap supervisor requires 100m Stage71')
         sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -74,7 +79,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
-            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m'])
+            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason'])
             while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
                 if monitor is not None:
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
@@ -86,7 +91,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                 cv2.imwrite(str(root/'boundary_camera.jpg'),im)
                                 cv2.imwrite(str(root/'boundary_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                                 cv2.imwrite(str(root/'boundary_wide.png'),overlay(scales[1]['im'],scales[1]['paths']['paths'],wide.resolution))
-                                (root/'boundary_paths.json').write_text(json.dumps(dict(near=paths,wide=scales[1]['paths']['paths'],pose=list(pose),stamp=stamp),indent=2))
+                                cv2.imwrite(str(root/'boundary_yellow_near.png'),scales[0]['result']['yellow'])
+                                cv2.imwrite(str(root/'boundary_yellow_wide.png'),scales[1]['result']['yellow'])
+                                (root/'boundary_paths.json').write_text(json.dumps(dict(near=paths,wide=scales[1]['paths']['paths'],pose=list(pose),stamp=stamp,yellow_guard_reason=yellow_guard.reason if yellow_guard is not None else None,yellow_predicted_clearance_m=yellow_guard.clearance if yellow_guard is not None else None),indent=2))
                             break
                     else:
                         lib.bridge_command(handle,0.,0.,0,0)
@@ -100,7 +107,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 received=time.monotonic_ns();seq,stamp,age,bad=info;last=seq;last_frame=time.monotonic()
                 if start_stamp is None:start_stamp=stamp
                 if (stamp-start_stamp)/1e9>=seconds:end='TIME_LIMIT';break
-                if age>150_000_000:lib.bridge_command(handle,0.,0.,seq,age);continue
+                if age>150_000_000:
+                    lib.bridge_command(handle,0.,0.,seq,age);controller.speed=0.
+                    if branch_control is not None:branch_control.v=0.;branch_control.stamp=None
+                    continue
                 if output_start is None:output_start=time.monotonic_ns();first_output_stamp=stamp
                 im=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
                 do_wide=accuracy or stage66 or stage67 or stage68 or stage69 or stage70 or stage71 or speed>8./3.6+1e-9 or count%2==0
@@ -108,7 +118,16 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 scales,_,_,_=proc.run_projected(proj.frame,im,lens,lens.rect_valid,near,wide if do_wide else None,False,det,'bright',worker)
                 paths=scales[0]['paths']['paths']
                 if do_wide:last_wide=scales[1]
-                v,w,state=(branch_control or controller).update(paths,speed,scales[1]['paths']['paths'] if do_wide else [],stamp)
+                wp=scales[1]['paths']['paths'] if do_wide else []
+                if branch_control is not None:
+                    yellow=observed_points(scales,near.resolution,wide.resolution) if yellow_guard is not None else None
+                    v,w,state=branch_control.update(paths,speed,wp,stamp,boundary_visible=yellow is not None and len(yellow)>=8)
+                    if yellow_guard is not None:
+                        v,w,state=yellow_guard.apply(v,w,state,yellow)
+                        branch_control.v=v;controller.speed=v
+                        if v>0:branch_control.previous_k=w/v;controller.delta=float(np.arctan(.257*w/v))
+                        if yellow_guard.reason!='YELLOW_CLEAR':controller.mode_reason=yellow_guard.reason
+                else:v,w,state=controller.update(paths,speed,wp,stamp)
                 if branch_control is not None:
                     if state=='RECOVERING_WIDE':recovery_frames+=1
                 elif monitor is not None:
@@ -131,7 +150,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 last_output_stamp=stamp
                 if state in ('TRACKING','RECOVERING_WIDE'):good+=1;loss=0
                 else:loss+=1
-                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None)])
+                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),yellow_guard.clearance if yellow_guard is not None else None,yellow_guard.reason if yellow_guard is not None else None])
                 count+=1
                 if count%(120 if fast_path else 30)==1:
                     mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
@@ -166,6 +185,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                   fps_target=50.,fps_status='PASS' if fps is not None and fps>=50. else 'FAIL')
     if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True)
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded)
+    if yellow_guard is not None:result.update(yellow_guard.evidence())
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
 if __name__=='__main__':
