@@ -11,7 +11,17 @@ sha=dd78a690162a3a9d5c4615c1078171af5c755e3e
 git fetch origin production/hardware-integration
 if [[ ! -e "$hw" ]]; then git worktree add --detach "$hw" "$sha"; fi
 test "$(git -C "$hw" rev-parse HEAD)" = "$sha"
-python camera/scripts/build_moving_oval.py "$hw" "$out" --lane "$lane" --straight-m "${TT02_TEST_STRAIGHT_M:-4}" --inner-radius-m "${TT02_TEST_INNER_RADIUS_M:-.55}"
+if [[ "${TT02_TRACK100M:-0}" == 1 ]]; then
+    [[ "$lane" == 1 ]] || { echo 'initial 100m trial requires lane 1' >&2;exit 2; }
+    map="$HOME/tt02_camera_track100m"
+    map_sha=f38db16ae4d392f9fb0805575d9efa14acd3cd66
+    git fetch origin production/track-3lane-100m
+    if [[ ! -e "$map" ]]; then git worktree add --detach "$map" "$map_sha"; fi
+    test "$(git -C "$map" rev-parse HEAD)" = "$map_sha"
+    python camera/scripts/build_moving_track100m.py "$hw" "$map" "$out"
+else
+    python camera/scripts/build_moving_oval.py "$hw" "$out" --lane "$lane" --straight-m "${TT02_TEST_STRAIGHT_M:-4}" --inner-radius-m "${TT02_TEST_INNER_RADIUS_M:-.55}"
+fi
 # ROS vendor CMake discovery is for original hardware drive plugin only.
 set +u
 source /opt/ros/jazzy/setup.bash

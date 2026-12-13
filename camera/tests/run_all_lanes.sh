@@ -49,7 +49,15 @@ case "$profile" in
   *) echo 'profile must be legacy, accuracy, stage60, stage66, stage67, stage68, stage69, stage70 or stage71' >&2;exit 2;;
 esac
 mkdir -p "$PWD/gpu_results"
-base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_${straight}m_${profile}_XXXXXXXX")"
+if [[ "${TT02_TRACK100M:-0}" == 1 ]]; then
+    [[ "$profile" == stage71 && "${4:-all}" == 1 ]] || { echo '100m trial requires stage71 lane 1' >&2;exit 2; }
+    seconds=150
+    base="$(mktemp -d "$PWD/gpu_results/track100m_normal_stage71_lane1_XXXXXXXX")"
+    evaluator=camera/tests/evaluate_track100m.py
+else
+    base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_${straight}m_${profile}_XXXXXXXX")"
+    evaluator=camera/tests/evaluate_moving_oval.py
+fi
 pid=
 cleanup(){
     if [[ -n "$pid" ]]; then
@@ -72,7 +80,7 @@ for lane in "${selected[@]}"; do
     out="$base/lane_$lane";mkdir -p "$out"
     export TT02_PARTITION="tt02-$(basename "$base")-lane-$lane"
     export GZ_PARTITION="$TT02_PARTITION"
-    echo "=== Lane $lane / $speed km/h / $straight m straight ==="
+    if [[ "${TT02_TRACK100M:-0}" == 1 ]]; then echo "=== Normal 100m track / Lane 1 / $speed km/h ===";else echo "=== Lane $lane / $speed km/h / $straight m straight ===";fi
     setsid bash camera/tests/run_moving_oval.sh "$lane" "$out" >"$out/gazebo.log" 2>&1 &
     pid=$!
     ready=0
@@ -91,7 +99,7 @@ for lane in "${selected[@]}"; do
         set -e
         printf '%s\n' "$rc" >"$out/controller_exit.txt"
         if [[ -f "$out/run_summary.json" ]]; then
-            python camera/tests/evaluate_moving_oval.py "$out" | tee "$out/evaluation.log" || true
+            python "$evaluator" "$out" | tee "$out/evaluation.log" || true
         fi
     else
         echo "Lane $lane startup BLOCKED; see $out/gazebo.log"
@@ -100,7 +108,7 @@ for lane in "${selected[@]}"; do
     cleanup
 done
 python - "$base" "$speed" "$straight" "$profile" "$lanes" <<'PY'
-import json,sys
+import json,sys,os
 from pathlib import Path
 base=Path(sys.argv[1]);results=[]
 selected=(1,2,3) if sys.argv[5]=='all' else (int(sys.argv[5]),)
@@ -111,6 +119,8 @@ for i in selected:
         r['status']='FAIL';r['reason']=r.get('error') or 'controller exited with error'
     results.append(r)
 summary=dict(profile=sys.argv[4],straight_length_m=float(sys.argv[3]),target_speed_kmh=float(sys.argv[2]),results=results,tested_lanes=list(selected),tested_lanes_pass=all(r['status']=='PASS' for r in results),all_lanes_pass=all(r['status']=='PASS' for r in results) if len(selected)==3 else None,all_speed_pass=all(r.get('speed_status')=='PASS' for r in results) if len(selected)==3 and float(sys.argv[2])>8 else None)
+if os.environ.get('TT02_TRACK100M')=='1':
+    summary.pop('straight_length_m',None);summary.update(track='track_3lane_100m',lighting='normal',trial_seconds=150)
 (base/'summary.json').write_text(json.dumps(summary,indent=2))
 print(json.dumps(summary,indent=2));print('Evidence:',base)
 PY
