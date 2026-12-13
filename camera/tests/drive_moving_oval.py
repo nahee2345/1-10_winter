@@ -1,5 +1,5 @@
 """Live camera-only drive trial with timestamp and command evidence."""
-import argparse,ctypes as C,csv,json,sys,time
+import argparse,ctypes as C,csv,json,sys,time,os
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import cv2,numpy as np
@@ -47,6 +47,13 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     lib.bridge_close.argtypes=[C.c_void_p];lib.bridge_close.restype=None
     handle=lib.bridge_open(str(root/'poses.csv').encode(),meta['world'].encode())
     if not handle:raise RuntimeError('transport setup failed')
+    monitor=None;recovery_frames=0;last_anchor=None
+    if os.environ.get('TT02_TWO_LAP_TRIAL')=='1':
+        if not stage71 or meta.get('track',{}).get('name')!='track_3lane_100m':raise ValueError('two-lap supervisor requires 100m Stage71')
+        sys.path.insert(0,str(Path(__file__).resolve().parent))
+        from track100m_trial import TrialMonitor,recover_current_wide
+        monitor=TrialMonitor(root);lib.bridge_trial_pose.argtypes=[C.c_void_p,C.POINTER(C.c_double),C.POINTER(C.c_int64)];lib.bridge_trial_pose.restype=C.c_int
+        pose=(C.c_double*3)();pose_times=(C.c_int64*2)()
     rgb=np.empty((1200,1920,3),np.uint8);info=(C.c_int64*4)()
     last=0;start_stamp=None;started=time.monotonic();last_frame=started;count=0;good=0;loss=0
     end='WALL_TIMEOUT';last_wide=None;log=root/'perception.csv';error=None
@@ -55,6 +62,15 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
             writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m'])
             while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
+                if monitor is not None:
+                    ready=lib.bridge_trial_pose(handle,pose,pose_times)
+                    if ready and 0<=pose_times[1]<=150_000_000:
+                        stop=monitor.update(*pose,pose_times[0])
+                        if stop:end=stop;lib.bridge_command(handle,0.,0.,0,0);break
+                    else:
+                        lib.bridge_command(handle,0.,0.,0,0)
+                        if count:end='SUPERVISOR_POSE_TIMEOUT';break
+                        time.sleep(.002);continue
                 if not lib.bridge_read(handle,rgb.ctypes.data,info,last):
                     if time.monotonic()-last_frame>.25:
                         lib.bridge_command(handle,0.,0.,0,0)
@@ -71,6 +87,13 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 paths=scales[0]['paths']['paths']
                 if do_wide:last_wide=scales[1]
                 v,w,state=controller.update(paths,speed,scales[1]['paths']['paths'] if do_wide else [],stamp)
+                if monitor is not None:
+                    if state=='TRACKING':last_anchor=controller.anchor
+                    elif state=='CENTRAL_PATH_UNCERTAIN':
+                        recovered=recover_current_wide(scales[1]['paths']['paths'],last_anchor,speed)
+                        if recovered is not None:
+                            v,w=recovered;state='RECOVERING_WIDE';recovery_frames+=1
+                    # If no current confirmed path, keep zero command and observe.
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
                 if age>150_000_000:v=w=0.;state='STALE_FRAME';controller.speed=0.
@@ -90,7 +113,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     cv2.imwrite(str(root/f'loss_{loss}_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                     if last_wide is not None:cv2.imwrite(str(root/f'loss_{loss}_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))
                     (root/f'loss_{loss}_paths.json').write_text(json.dumps(dict(sequence=seq,stamp_ns=stamp,state=state,anchor=controller.anchor,near=paths,wide=last_wide['paths']['paths'] if do_wide else []),indent=2))
-                if loss>=15:end='PERCEPTION_LOSS';break
+                if loss>=15 and monitor is None:end='PERCEPTION_LOSS';break
     except Exception as exc:
         error=f'{type(exc).__name__}: {exc}'
         oom=isinstance(exc,proj.cp.cuda.memory.OutOfMemoryError) or (isinstance(exc,proj.cp.cuda.runtime.CUDARuntimeError) and getattr(exc,'status',None)==2)
@@ -100,6 +123,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
         lib.bridge_close(handle);proc.close()
     result=dict(end=end,error=error,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage71' if stage71 else 'stage70' if stage70 else 'stage69' if stage69 else 'stage68' if stage68 else ('stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')))),corner_target_kmh=7. if stage67 or stage68 or stage69 or stage70 or stage71 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_only_experimental_moving_trial',full_lap_verified=False)
+    if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
 if __name__=='__main__':

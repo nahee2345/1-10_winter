@@ -82,12 +82,16 @@ def evaluate(root):
     if len(hits):
         j=int(hits[0]);fraction=(ref.lap-progress[j-1])/ds[j-1];first_lap_seconds=float((ts[j-1]-ts[0])/1e9+dt[j-1]*fraction)
     # Initial 100m-map qualification is one lap, not the oval's 3-lap gate.
-    geometry_ok=bool(progress[-1]>=ref.lap and e.max()<=.08 and steps.max()<=.20 and dt.max()<=.25 and np.linalg.norm(xy[0]-[0,.45])<=.225 and run['end']=='TIME_LIMIT')
+    two=bool(run.get('two_lap_trial'));required_laps=2 if two else 1
+    # Supervisor terminates between camera frames; use its recorded progress for
+    # the 2-lap crossing, while retaining aligned pose evidence and precision.
+    complete=(run.get('end')=='TWO_LAPS' and run.get('supervisor_progress_m',0)>=2*ref.lap-1e-6 and progress[-1]>=2*ref.lap-.20 and run.get('min_yellow_clearance_m',0)>0) if two else (progress[-1]>=ref.lap and run['end']=='TIME_LIMIT')
+    geometry_ok=bool(complete and e.max()<=.08 and steps.max()<=.20 and dt.max()<=.25 and np.linalg.norm(xy[0]-[0,.45])<=.225 )
     straight_speed=stats(speed[mask]);corner_speed=stats(speed[~mask])
     age=np.array([float(f['age_ms']) for f in frames]);processing=np.array([float(f['processing_ms']) for f in frames])
     return dict(status='PASS' if geometry_ok and precision_ok else 'FAIL',geometry_status='PASS' if geometry_ok else 'FAIL',precision_status='PASS' if precision_ok else 'FAIL',
-        track='track_3lane_100m',lighting=lighting,lane=1,profile=run['profile'],required_laps=1,
-        lap_target_m=ref.lap,completed_laps=max(0,int(progress[-1]/ref.lap)),progress_m=float(progress[-1]),
+        track='track_3lane_100m',lighting=lighting,lane=1,profile=run['profile'],required_laps=required_laps,
+        lap_target_m=ref.lap,completed_laps=2 if two and complete else max(0,int(progress[-1]/ref.lap)),progress_m=float(progress[-1]),
         first_lap_seconds=first_lap_seconds,path_distance_m=float(steps.sum()),max_center_error_m=float(e.max()),
         max_pose_step_m=float(steps.max()),max_pose_gap_s=float(dt.max()),precision=precision,
         straight_speed=straight_speed,nonstraight_speed=corner_speed,
@@ -95,8 +99,8 @@ def evaluate(root):
         actual_trial_mean_kmh=float(steps.sum()/dt.sum()*3.6),processed_frames=run['processed'],tracking_frames=run['tracking'],
         processing_ms_p50=float(np.median(processing)),processing_ms_p95=float(np.percentile(processing,95)),
         frame_age_ms_p95=float(np.percentile(age,95)),frame_age_ms_max=float(age.max()),
-        termination=run['end'],error=run['error'],start_xy=xy[0].tolist(),end_xy=xy[-1].tolist(),
-        criterion='Initial one-lap trial; 8cm lane error, 5cm straight max, 2cm RMS, 3deg heading p95, <=2 crossings/10m, time-limit termination. Speed reported separately.')
+        termination=run['end'],error=run['error'],two_lap_trial=two,supervisor_progress_m=run.get('supervisor_progress_m'),min_yellow_clearance_m=run.get('min_yellow_clearance_m'),wide_recovery_frames=run.get('wide_recovery_frames'),yellow_invasion_test=run.get('yellow_invasion_test'),start_xy=xy[0].tolist(),end_xy=xy[-1].tolist(),
+        criterion=f'{required_laps}-lap trial; 8cm lane error, 5cm straight max, 2cm RMS, 3deg heading p95, <=2 crossings/10m. Speed reported separately.')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('root',type=Path);a=p.parse_args()

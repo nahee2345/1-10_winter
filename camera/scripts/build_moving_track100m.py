@@ -20,7 +20,7 @@ def lane_geometry(track):
     assert len(points)==10016 and abs(length-100)<1e-6
     assert abs(lap-(100-2*math.pi*.45))<.002
     assert min(math.hypot(x,y-.45) for x,y in points)<.011
-    return points,lap,longest
+    return points,lap,longest,[(x,y) for x,y,_,_ in rows]
 
 def build(hw,track,out,lighting='normal'):
     if lighting not in ('normal','bright','dark','mixed'):raise ValueError('invalid lighting')
@@ -29,7 +29,7 @@ def build(hw,track,out,lighting='normal'):
         subprocess.run([sys.executable,str(hw/'scripts'/script)],cwd=hw,check=True)
     folder=track/'gazebo_track_3lane'
     subprocess.run([sys.executable,str(folder/'generate_meshes.py')],check=True)
-    points,lap,longest=lane_geometry(folder)
+    points,lap,longest,center=lane_geometry(folder)
     tree=E.parse(hw/'worlds/physics_fixed_arm_bench.sdf');world=tree.find('world')
     old=world.find("model[@name='ground']");car=world.find("model[@name='tt02_bumperless']")
     if old is None or car is None:raise ValueError('missing original ground/vehicle')
@@ -67,6 +67,8 @@ def build(hw,track,out,lighting='normal'):
     # Evaluation-only reference; controller never reads lane_reference.csv.
     with (out/'lane_reference.csv').open('w') as f:
         writer=csv.writer(f);writer.writerow(['x','y']);writer.writerows(points)
+    with (out/'road_center_reference.csv').open('w') as f:
+        writer=csv.writer(f);writer.writerow(['x','y']);writer.writerows(center)
     meta=dict(hardware_sha=HARDWARE_SHA,camera_sha=revision(ROOT.parent),map_sha=MAP_SHA,
               world=world.get('name'),height_m=.30,pitch_deg=39.,camera_x_m=.1285,
               self_exclusion_m=[.27,.16],mode='MOVING_EXPERIMENTAL',

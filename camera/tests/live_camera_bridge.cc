@@ -21,6 +21,7 @@ struct Bridge{
     std::vector<unsigned char> frame=std::vector<unsigned char>(6912000);
     int64_t stamp=0,arrival=0,last_command=0,sequence=0,bad=0;
     std::ofstream poses;
+    double px=0,py=0,yaw=0;int64_t pose_stamp=0,pose_arrival=0;
     std::atomic<bool> running{true};
     gz::transport::Node node;
     gz::transport::Node::Publisher pub;
@@ -50,6 +51,7 @@ struct Bridge{
             for(const auto& p:msg.pose())if(p.name()=="tt02_bumperless"){
                 std::lock_guard<std::mutex> g(loglock);
                 auto a=p.position();auto q=p.orientation();
+                px=a.x();py=a.y();yaw=std::atan2(2*(q.w()*q.z()+q.x()*q.y()),1-2*(q.y()*q.y()+q.z()*q.z()));pose_stamp=ts;pose_arrival=now_ns();
                 poses<<now_ns()<<','<<ts<<','<<a.x()<<','<<a.y()<<','<<a.z()<<','<<q.x()<<','<<q.y()<<','<<q.z()<<','<<q.w()<<'\n';
             }
         };
@@ -90,5 +92,10 @@ extern "C" int bridge_command(void* p,double v,double w,int64_t seq,int64_t age_
         &&std::abs(w)<=v*maxCurvature+1e-9
         &&(v==0||(seq>0&&age_ns>=0&&age_ns<=150000000LL));
     b.send(ok?v:0,ok?w:0);b.last_command=now_ns();return ok?1:0;
+}
+extern "C" int bridge_trial_pose(void* p,double* xyz,int64_t* times){
+    auto& b=*static_cast<Bridge*>(p);std::lock_guard<std::mutex> g(b.loglock);
+    if(b.pose_stamp<=0)return 0;
+    xyz[0]=b.px;xyz[1]=b.py;xyz[2]=b.yaw;times[0]=b.pose_stamp;times[1]=now_ns()-b.pose_arrival;return 1;
 }
 extern "C" void bridge_close(void* p){delete static_cast<Bridge*>(p);}
