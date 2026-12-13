@@ -10,6 +10,7 @@ python -c 'import rclpy, sensor_msgs.msg, diagnostic_msgs.msg, nav_msgs.msg, vis
 python camera/tests/test_ros_image_codec.py --ros
 python camera/tests/test_command_pair.py
 python camera/tests/test_ros76_cap.py
+python camera/tests/test_ros76_debug_serialization.py
 if [[ "${1:-normal}" == all ]]; then
     exec bash camera/tests/run_variable_four_maps.sh
 fi

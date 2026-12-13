@@ -140,7 +140,10 @@ class RosIO:
             self.candidates.publish(msg)
         if actual is not None and self.vehicle.get_subscription_count():self.vehicle.publish(Float64(data=float(actual)))
         d=DiagnosticArray();self.header(d,stamp);s=DiagnosticStatus()
-        s.name='camera_control';s.hardware_id='tt02';s.level=0 if v>0 else 1;s.message=state
+        s.name='camera_control';s.hardware_id='tt02';s.message=state
+        # Jazzy DiagnosticStatus.level is ROS byte, not uint8. Passing an int
+        # to the C converter can abort the whole process (PyBytes_Check).
+        s.level=b'\x00' if v>0 else b'\x01'
         values=dict(processed=count,moving_published=outputs,output_fps=outputs/max(wall,1e-9),processing_ms=elapsed,frame_age_ms=age/1e6,debug_errors=self.debug_errors)
         s.values=[KeyValue(key=k,value=str(val)) for k,val in values.items()];d.status=[s];self.diag.publish(d)
     def close(self):
