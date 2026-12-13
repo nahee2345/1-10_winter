@@ -1,6 +1,6 @@
 """ROS 2 image/command I/O. Native handle is evaluation-only; no native drive."""
 import ctypes as C
-import math,time,threading,csv
+import math,time,threading,csv,os
 from pathlib import Path
 from array import array
 import numpy as np
@@ -29,7 +29,13 @@ class RosIO:
         self.node=Node('stage76_camera_control',parameter_overrides=[Parameter('use_sim_time',value=True)])
         img=QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT)
         cmd=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE)
-        self.sub=self.node.create_subscription(Image,'/camera/image_raw',self.on_image,img)
+        self.image_backend=os.environ.get('TT02_ROS_IMAGE_BACKEND','native')
+        self.native=None
+        if self.image_backend=='native':
+            from ros76_native_rx import NativeImage
+            self.native=NativeImage(root)
+        elif self.image_backend=='python':self.sub=self.node.create_subscription(Image,'/camera/image_raw',self.on_image,img)
+        else:raise ValueError('unknown ROS image backend')
         self.speed=self.node.create_publisher(Vector3Stamped,'/control/target_speed',cmd)
         self.steer=self.node.create_publisher(Vector3Stamped,'/control/steering',cmd)
         self.stop=self.node.create_publisher(Empty,'/control/stop',cmd)
@@ -54,11 +60,17 @@ class RosIO:
     def ready(self,timeout=15.):
         until=time.monotonic()+timeout
         while time.monotonic()<until and rclpy.ok():
-            with self.lock:has_image=self.frame is not None
+            if self.native is not None:has_image=self.native.ready()
+            else:
+                with self.lock:has_image=self.frame is not None
             if has_image and self.node.get_clock().now().nanoseconds>0 and self.speed.get_subscription_count() and self.steer.get_subscription_count() and self.stop.get_subscription_count():return True
             time.sleep(.02)
         return False
     def read(self,_handle,dst,info,last):
+        if self.native is not None:
+            if not self.native.read(dst,info,last):return 0
+            self.read_seq,self.read_stamp=info[0],info[1]
+            return 1
         with self.lock:f=self.frame
         if f is None or f[1]<=last:return 0
         m,seq,stamp,arrival,bad=f
@@ -150,5 +162,6 @@ class RosIO:
         if rclpy.ok():
             for _ in range(3):self.stop.publish(Empty());time.sleep(.05)
         self.closed=True;self.debug_thread.join();self.executor.shutdown();self.thread.join()
+        if self.native is not None:self.native.close()
         self.file.close();self.node.destroy_node()
         if rclpy.ok():rclpy.shutdown()

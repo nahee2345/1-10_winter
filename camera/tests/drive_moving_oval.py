@@ -100,6 +100,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     last=0;start_stamp=None;started=time.monotonic();last_frame=started;count=0;good=0;loss=0;loss_start=None
     end='WALL_TIMEOUT';last_wide=None;log=root/'perception.csv';error=None
     output_start=None;output_end=None;accepted=0;moving_outputs=0;first_output_stamp=None;last_output_stamp=None
+    safety_limited=0;safety_stops=0;previous_frame_ns=None;previous_sim_ns=None;period=.02
+    if ros_io is not None:from ros76_safety import limit_command
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
@@ -129,6 +131,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                         if count and time.monotonic()-last_frame>2:end='IMAGE_TIMEOUT';break
                     time.sleep(.002);continue
                 received=time.monotonic_ns();seq,stamp,age,bad=info;last=seq;last_frame=time.monotonic()
+                if previous_frame_ns is not None:
+                    gap=max((received-previous_frame_ns)/1e9,(stamp-previous_sim_ns)/1e9)
+                    period=max(gap,.85*period+.15*gap)
+                previous_frame_ns=received;previous_sim_ns=stamp
                 if start_stamp is None:start_stamp=stamp
                 if (stamp-start_stamp)/1e9>=seconds:end='TIME_LIMIT';break
                 if age>150_000_000:
@@ -166,6 +172,13 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     # If no current confirmed path, keep zero command and observe.
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
+                if ros_io is not None and yellow_guard is not None and v>0:
+                    v,w,why=limit_command(v,w,period,age/1e9,yellow_guard.clearance)
+                    if why=='LIMITED':safety_limited+=1;controller.mode_reason='ROS_TIMING_BOUNDARY_LIMIT'
+                    if v==0:safety_stops+=1;state='ROS_SAFETY_STOP';controller.mode_reason=why
+                    controller.speed=v
+                    if branch_control is not None:branch_control.v=v
+                    if corridor is not None:corridor.v=v
                 if age>150_000_000:v=w=0.;state='STALE_FRAME';controller.speed=0.
                 if state=='STALE_FRAME' and branch_control is not None:branch_control.v=0.;branch_control.stamp=None
                 if state=='STALE_FRAME' and corridor is not None:corridor.reset()
@@ -226,7 +239,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if yellow_guard is not None:result.update(yellow_guard.evidence())
     if corridor is not None:result.update(corridor.evidence(),mean_speed_goal_kmh=10.)
     if stage75:result.update(controller_revision='stage75',wide_range_m=wide_range,wide_resolution_m=wide.resolution)
-    if ros_io is not None:result.update(transport='ros2',command_count_basis='publisher only; guard audited separately',ros_debug_errors=ros_io.debug_errors)
+    if ros_io is not None:result.update(transport='ros2',command_count_basis='publisher only; guard audited separately',ros_debug_errors=ros_io.debug_errors,ros_image_backend=ros_io.image_backend,ros_safety_limited_frames=safety_limited,ros_safety_stop_frames=safety_stops)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
 if __name__=='__main__':
