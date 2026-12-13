@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 speed="${1:-3}"
-case "$speed" in 3|6|8|10|11) ;; *) echo 'speed must be 3, 6, 8, 10 or 11 km/h' >&2;exit 2;; esac
+case "$speed" in 3|6|8|10|11|15) ;; *) echo 'speed must be 3, 6, 8, 10 or 11 km/h' >&2;exit 2;; esac
+if [[ "$speed" == 15 && "${TT02_CORRIDOR_CONTROL:-0}" != 1 ]]; then echo "15 km/h ceiling requires experimental corridor mode" >&2;exit 2;fi
 export TT02_TEST_SPEED_KMH="$speed"
 straight="${2:-4}"
 case "$straight" in 4|15) ;; *) echo "straight must be 4 or 15 m" >&2;exit 2;; esac
@@ -43,7 +44,7 @@ case "$profile" in
     export TT02_TEST_INNER_RADIUS_M=.50
     seconds=120;args+=(--stage70);;
   stage71)
-    [[ "$speed" == 11 && "$straight" == 15 ]] || { echo 'stage71 requires 11 km/h and 15 m' >&2;exit 2; }
+    [[ ( "$speed" == 11 || "$speed" == 15 ) && "$straight" == 15 ]] || { echo 'stage71 requires 11/15 km/h and 15 m' >&2;exit 2; }
     export TT02_TEST_INNER_RADIUS_M=.50
     seconds=120;args+=(--stage71);;
   *) echo 'profile must be legacy, accuracy, stage60, stage66, stage67, stage68, stage69, stage70 or stage71' >&2;exit 2;;

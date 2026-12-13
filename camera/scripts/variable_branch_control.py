@@ -28,11 +28,11 @@ class BranchControl:
     def __init__(self,base,enhanced=False):
         self.base=base;self.enhanced=enhanced;self.anchor=None;self.previous_k=0.;self.v=0.;self.stamp=None
         self.selected=0;self.recovered=0;self.guarded=0
-        self.reason='BASE'
+        self.reason='BASE';self.current_pair=None
     def update(self,paths,speed,wide,stamp,boundary_visible=False):
         dt=.03 if self.stamp is None else max(0.,min(.15,(stamp-self.stamp)/1e9))
         fresh=self.stamp is not None and 0<stamp-self.stamp<=150_000_000
-        self.stamp=stamp;self.reason='BASE'
+        self.stamp=stamp;self.reason='BASE';self.current_pair=None
         near=[(p,a) for p,a in arrays(paths) if abs(a[0,1])<=.20]
         chosen=None;matched=None
         if len(near)==1:chosen=near[0]
@@ -60,6 +60,9 @@ class BranchControl:
             if matched is None and matched_wide(a,wide) is None:matched=wide_match(a,wide)
             if matched is not None:
                 wide_in=[matched];self.reason='BRANCH_CONTINUITY'
+        if chosen is not None:
+            b=matched_wide(chosen[1],wide_in)
+            if b is not None:self.current_pair=(chosen[1],b)
         v,w,state=self.base.update(near_in,speed,wide_in,stamp)
         if state=='TRACKING' and v>0:
             self.anchor=self.base.anchor

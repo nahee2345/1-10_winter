@@ -26,7 +26,9 @@ ROOT=Path(__file__).resolve().parents[1]
 def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage67=False,stage68=False,stage69=False,stage70=False,stage71=False):
     if sum((accuracy,stage66,baseline,stage67,stage68,stage69,stage70,stage71))>1:raise ValueError('conflicting profiles')
     if accuracy and speed>STRAIGHT_SPEED+1e-9:raise ValueError('accuracy profile max 6 km/h')
-    if not 0<speed<=(11./3.6 if stage69 or stage70 or stage71 else MAX_SPEED):raise ValueError('invalid target speed')
+    corridor_mode=os.environ.get('TT02_CORRIDOR_CONTROL')=='1'
+    ceiling=15./3.6 if corridor_mode and stage71 else (11./3.6 if stage69 or stage70 or stage71 else MAX_SPEED)
+    if not 0<speed<=ceiling:raise ValueError('invalid target speed')
     meta=json.loads((root/'mount.json').read_text())
     if meta['mode']!='MOVING_EXPERIMENTAL':raise ValueError('not moving test world')
     if speed>float(meta.get('drive_speed_limit_mps',1.))+1e-9:
@@ -56,7 +58,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     lib.bridge_close.argtypes=[C.c_void_p];lib.bridge_close.restype=None
     handle=lib.bridge_open(str(root/'poses.csv').encode(),meta['world'].encode())
     if not handle:raise RuntimeError('transport setup failed')
-    monitor=None;recovery_frames=0;last_anchor=None;branch_control=None;yellow_guard=None
+    monitor=None;recovery_frames=0;last_anchor=None;branch_control=None;yellow_guard=None;corridor=None
     boundary_mode=os.environ.get('TT02_BOUNDARY_CONTROL')=='1'
     if boundary_mode:
         if os.environ.get('TT02_VARIABLE_BRANCH')!='1':raise ValueError('yellow guard requires variable branch mode')
@@ -66,6 +68,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         if not stage71 or meta.get('track',{}).get('model')!='track_variable_100m':raise ValueError('branch mode requires variable track Stage71')
         from variable_branch_control import BranchControl
         branch_control=BranchControl(controller,enhanced=boundary_mode)
+    if corridor_mode:
+        if branch_control is None or yellow_guard is None:raise ValueError('corridor requires branch and yellow control')
+        from corridor_driver import CorridorDriver
+        corridor=CorridorDriver(branch_control,yellow_guard)
     if os.environ.get('TT02_TWO_LAP_TRIAL')=='1':
         if not stage71 or meta.get('track',{}).get('name')!='track_3lane_100m':raise ValueError('two-lap supervisor requires 100m Stage71')
         sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -110,6 +116,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 if age>150_000_000:
                     lib.bridge_command(handle,0.,0.,seq,age);controller.speed=0.
                     if branch_control is not None:branch_control.v=0.;branch_control.stamp=None
+                    if corridor is not None:corridor.reset()
                     continue
                 if output_start is None:output_start=time.monotonic_ns();first_output_stamp=stamp
                 im=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
@@ -121,8 +128,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 wp=scales[1]['paths']['paths'] if do_wide else []
                 if branch_control is not None:
                     yellow=observed_points(scales,near.resolution,wide.resolution) if yellow_guard is not None else None
-                    v,w,state=branch_control.update(paths,speed,wp,stamp,boundary_visible=yellow is not None and visible_near_boundary(yellow))
-                    if yellow_guard is not None:
+                    observed=yellow is not None and visible_near_boundary(yellow)
+                    if corridor is not None:v,w,state=corridor.update(paths,speed,wp,stamp,yellow,observed)
+                    else:v,w,state=branch_control.update(paths,speed,wp,stamp,boundary_visible=observed)
+                    if yellow_guard is not None and corridor is None:
                         v,w,state=yellow_guard.apply(v,w,state,yellow)
                         branch_control.v=v;controller.speed=v
                         if v>0:branch_control.previous_k=w/v;controller.delta=float(np.arctan(.257*w/v))
@@ -141,9 +150,11 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 age+=time.monotonic_ns()-received
                 if age>150_000_000:v=w=0.;state='STALE_FRAME';controller.speed=0.
                 if state=='STALE_FRAME' and branch_control is not None:branch_control.v=0.;branch_control.stamp=None
+                if state=='STALE_FRAME' and corridor is not None:corridor.reset()
                 command_ok=lib.bridge_command(handle,v,w,seq,age)
                 if not command_ok:v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
                 if not command_ok and branch_control is not None:branch_control.v=0.;branch_control.stamp=None
+                if not command_ok and corridor is not None:corridor.reset()
                 if command_ok:
                     accepted+=1
                     if v>0 and state in ('TRACKING','RECOVERING_WIDE'):moving_outputs+=1
@@ -186,6 +197,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True)
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded)
     if yellow_guard is not None:result.update(yellow_guard.evidence())
+    if corridor is not None:result.update(corridor.evidence(),mean_speed_goal_kmh=10.)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
 if __name__=='__main__':

@@ -15,6 +15,8 @@ for lighting in ('normal','bright','dark','mixed'):
         rms_error_cm=r['rms_center_error_m']*100 if r.get('rms_center_error_m') is not None else None,
         straight_max_cm=p['straight_max_m']*100 if p.get('straight_max_m') is not None else None,
         fps=r.get('output_fps_wall'),fps_status=r.get('fps_status'),mean_kmh=r.get('actual_trial_mean_kmh'),
+        peak_kmh=r.get('actual_peak_kmh'),mean_speed_goal_kmh=10.,mean_speed_status=r.get('mean_speed_status'),
+        corridor_frames=r.get('corridor_frames'),corridor_fallback_frames=r.get('corridor_fallback_frames'),
         first_lap_seconds=r.get('first_lap_seconds'),yellow_clearance_mm=r['min_yellow_clearance_m']*1000 if r.get('min_yellow_clearance_m') is not None else None,
         merge_3_to_2_kmh=(tr.get('3_to_2') or {}).get('mean_kmh'),merge_2_to_1_kmh=(tr.get('2_to_1') or {}).get('mean_kmh'),
         split_1_to_3_kmh=(tr.get('1_to_3') or {}).get('mean_kmh'),

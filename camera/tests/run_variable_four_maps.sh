@@ -8,6 +8,8 @@ python camera/tests/test_variable_branch_control.py
 python camera/tests/test_yellow_envelope_control.py
 export TT02_VARIABLE_BRANCH=1
 export TT02_BOUNDARY_CONTROL=1
+python camera/tests/test_corridor_control.py
+export TT02_CORRIDOR_CONTROL=1
 failed=0
 for lighting in normal bright dark mixed; do
     echo "=== Variable 100m / $lighting / 2 laps / 50 FPS goal ==="
