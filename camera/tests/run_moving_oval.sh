@@ -13,8 +13,8 @@ if [[ ! -e "$hw" ]]; then git worktree add --detach "$hw" "$sha"; fi
 test "$(git -C "$hw" rev-parse HEAD)" = "$sha"
 if [[ "${TT02_TRACK100M:-0}" == 1 ]]; then
     [[ "$lane" == 1 ]] || { echo 'initial 100m trial requires lane 1' >&2;exit 2; }
-    map="$HOME/tt02_camera_track100m"
-    map_sha=f38db16ae4d392f9fb0805575d9efa14acd3cd66
+    map="$HOME/tt02_camera_track100m_variable_987e6d2"
+    map_sha=987e6d248183a027b4b1267a65dcabbfa9ce3a00
     git fetch origin production/track-3lane-100m
     if [[ ! -e "$map" ]]; then git worktree add --detach "$map" "$map_sha"; fi
     test "$(git -C "$map" rev-parse HEAD)" = "$map_sha"

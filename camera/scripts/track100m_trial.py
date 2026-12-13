@@ -14,8 +14,12 @@ class TrialMonitor:
     HALF_WIDTH=.12
     def __init__(self,root):
         from evaluate_track100m import Reference
-        self.ref=Reference(np.loadtxt(root/'lane_reference.csv',delimiter=',',skiprows=1))
         self.center=Reference(np.loadtxt(root/'road_center_reference.csv',delimiter=',',skiprows=1))
+        self.variable=(root/'variable_reference.csv').is_file()
+        self.ref=self.center if self.variable else Reference(np.loadtxt(root/'lane_reference.csv',delimiter=',',skiprows=1))
+        if self.variable:
+            self.bounds=np.loadtxt(root/'variable_reference.csv',delimiter=',',skiprows=1)[:,2:4]
+            if len(self.bounds)!=len(self.center.p):raise ValueError('boundary length mismatch')
         self.last=None;self.progress=0.;self.min_clearance=math.inf
         self.pose_count=0;self.last_stamp=None
         xs=np.linspace(self.X_MIN,self.X_MAX,51);ys=np.linspace(-self.HALF_WIDTH,self.HALF_WIDTH,25)
@@ -31,10 +35,14 @@ class TrialMonitor:
         self.last=s;self.pose_count+=1
         c=math.cos(yaw);sn=math.sin(yaw)
         xy=self.points@np.array([[c,sn],[-sn,c]])+[x,y]
-        _,e,_,_,_=self.center.project(xy)
-        # Inner edge of the yellow stripe is 0.675m from the centerline.
-        # 5mm sampling margin is conservative, not exact contact detection.
-        clearance=.675-float(e.max())-.005
+        station,e,signed,_,_=self.center.project(xy)
+        # Signed distance to actual variable inner yellow edges along local
+        # reference normal. Approximate sampled envelope, not mesh collision.
+        if self.variable:
+            right=np.interp(station,self.center.s,np.r_[self.bounds[:,0],self.bounds[0,0]])
+            left=np.interp(station,self.center.s,np.r_[self.bounds[:,1],self.bounds[0,1]])
+            clearance=float(np.minimum(signed-right,left-signed).min())-.005
+        else:clearance=.675-float(e.max())-.005
         self.min_clearance=min(self.min_clearance,clearance)
         if clearance<=0:return 'YELLOW_BOUNDARY_ENVELOPE'
         if self.progress>=2*self.ref.lap:return 'TWO_LAPS'
@@ -42,7 +50,7 @@ class TrialMonitor:
     def evidence(self):
         return dict(supervisor_pose_samples=self.pose_count,supervisor_progress_m=self.progress,
                     min_yellow_clearance_m=self.min_clearance if self.pose_count else None,
-                    envelope_m=[self.X_MIN,self.X_MAX,self.HALF_WIDTH],yellow_invasion_test='sampled provisional envelope; 5mm margin')
+                    envelope_m=[self.X_MIN,self.X_MAX,self.HALF_WIDTH],yellow_invasion_test='sampled provisional envelope; 5mm margin; variable normal-section bounds' if self.variable else 'sampled provisional envelope; 5mm margin')
 
 def recover_current_wide(wide_paths,last_anchor,speed):
     # Only fresh, unique, currently observed path; never repeat old steering.

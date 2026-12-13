@@ -36,7 +36,11 @@ def evaluate(root):
     if meta['track']['name']!='track_3lane_100m' or meta['lane']!=1:raise ValueError('wrong track or lane')
     lighting=meta['track']['lighting']
     if lighting not in ('normal','bright','dark','mixed'):raise ValueError('invalid lighting metadata')
-    ref=Reference(np.loadtxt(root/'lane_reference.csv',delimiter=',',skiprows=1))
+    variable=meta['track'].get('model')=='track_variable_100m'
+    ref=Reference(np.loadtxt(root/('road_center_reference.csv' if variable else 'lane_reference.csv'),delimiter=',',skiprows=1))
+    if variable:
+        data=np.loadtxt(root/'variable_reference.csv',delimiter=',',skiprows=1)
+        guides=[Reference(data[:,i:i+2]) for i in (4,6,8)]
     if abs(ref.lap-meta['track']['lap_length_m'])>1e-6:raise ValueError('reference length mismatch')
     frames=list(csv.DictReader((root/'perception.csv').open()))
     if not frames:return dict(status='FAIL',reason='no processed frames')
@@ -48,6 +52,11 @@ def evaluate(root):
     dt=np.diff(ts)/1e9
     if not np.isfinite(xy).all() or np.any(dt<=0):return dict(status='FAIL',reason='invalid pose sequence')
     s,e,signed,heading,seg=ref.project(xy)
+    if variable:
+        projections=[g.project(xy) for g in guides]
+        choice=np.argmin(np.stack([p[1] for p in projections]),axis=0);j=np.arange(len(xy))
+        e,signed,heading=[np.stack([p[k] for p in projections])[choice,j] for k in (1,2,3)]
+        right_error=projections[0][1]
     ds=(np.diff(s)+ref.lap/2)%ref.lap-ref.lap/2
     progress=np.r_[0.,np.cumsum(ds)];steps=np.linalg.norm(np.diff(xy,axis=0),axis=1)
     speed=steps/dt*3.6
@@ -61,6 +70,9 @@ def evaluate(root):
     h1=np.arctan2(np.sin(heading-theta[left]),np.cos(heading-theta[left]))
     h2=np.arctan2(np.sin(theta[right]-heading),np.cos(theta[right]-heading))
     straight=(np.abs(turn)<.002)&(np.abs(h1)<.002)&(np.abs(h2)<.002)
+    if variable:
+        # Exclude taper zones and a 1m approach/exit from strict straight gate.
+        for a,b in meta['track']['transitions_m']:straight &= ~((s>=a-1)&(s<=b+1))
     yaw=np.array([math.atan2(2*(float(p['qw'])*float(p['qz'])+float(p['qx'])*float(p['qy'])),1-2*(float(p['qy'])**2+float(p['qz'])**2)) for p in poses])
     herr=np.abs(np.degrees(np.arctan2(np.sin(yaw-heading),np.cos(yaw-heading))))
     mask=straight[:-1]&straight[1:]
@@ -86,13 +98,17 @@ def evaluate(root):
     # Supervisor terminates between camera frames; use its recorded progress for
     # the 2-lap crossing, while retaining aligned pose evidence and precision.
     complete=(run.get('end')=='TWO_LAPS' and run.get('supervisor_progress_m',0)>=2*ref.lap-1e-6 and progress[-1]>=2*ref.lap-.20 and run.get('min_yellow_clearance_m',0)>0) if two else (progress[-1]>=ref.lap and run['end']=='TIME_LIMIT')
-    geometry_ok=bool(complete and e.max()<=.08 and steps.max()<=.20 and dt.max()<=.25 and np.linalg.norm(xy[0]-[0,.45])<=.225 )
+    geometry_ok=bool(complete and e.max()<=.08 and steps.max()<=.20 and dt.max()<=.25 and np.linalg.norm(xy[0]-np.asarray(meta['spawn_pose'][:2]))<=.225 )
     straight_speed=stats(speed[mask]);corner_speed=stats(speed[~mask])
     age=np.array([float(f['age_ms']) for f in frames]);processing=np.array([float(f['processing_ms']) for f in frames])
     return dict(status='PASS' if geometry_ok and precision_ok else 'FAIL',geometry_status='PASS' if geometry_ok else 'FAIL',precision_status='PASS' if precision_ok else 'FAIL',
         track='track_3lane_100m',lighting=lighting,lane=1,profile=run['profile'],required_laps=required_laps,
         lap_target_m=ref.lap,completed_laps=2 if two and complete else max(0,int(progress[-1]/ref.lap)),progress_m=float(progress[-1]),
         first_lap_seconds=first_lap_seconds,path_distance_m=float(steps.sum()),max_center_error_m=float(e.max()),
+        map_sha=meta.get('map_sha'),track_model=meta['track'].get('model','track_3lane_100m'),
+        error_basis='nearest white guide; branch choice not constrained' if variable else 'fixed lane1 guide',
+        mean_center_error_m=float(e.mean()),rms_center_error_m=float(np.sqrt(np.mean(e**2))),p95_center_error_m=float(np.percentile(e,95)),
+        right_guide_max_error_m=float(right_error.max()) if variable else None,
         max_pose_step_m=float(steps.max()),max_pose_gap_s=float(dt.max()),precision=precision,
         straight_speed=straight_speed,nonstraight_speed=corner_speed,
         straight_speed_status='PASS' if straight_speed and straight_speed['p95_kmh']>=10 else 'FAIL',

@@ -54,7 +54,7 @@ if [[ "${TT02_TRACK100M:-0}" == 1 ]]; then
     seconds=150
     export TT02_TRACK_LIGHTING="${TT02_TRACK_LIGHTING:-normal}"
     case "$TT02_TRACK_LIGHTING" in normal|bright|dark|mixed) ;; *) exit 2;; esac
-    base="$(mktemp -d "$PWD/gpu_results/track100m_${TT02_TRACK_LIGHTING}_stage71_lane1_XXXXXXXX")"
+    base="$(mktemp -d "${TT02_BATCH_ROOT:-$PWD/gpu_results}/track100m_${TT02_TRACK_LIGHTING}_stage71_lane1_XXXXXXXX")"
     evaluator=camera/tests/evaluate_track100m.py
 else
     base="$(mktemp -d "$PWD/gpu_results/moving_oval_${speed}kmh_${straight}m_${profile}_XXXXXXXX")"
