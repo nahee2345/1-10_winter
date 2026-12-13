@@ -1,5 +1,5 @@
 # Lighting worlds (Gazebo Harmonic)
-Four world files are available. The duplicate backlight world was removed; bright retains the combined strong overhead and low-angle sunlight settings. Normal, dark, geometry, materials, vehicle and control code are unchanged.
+Four world files are available. The duplicate backlight world was removed; bright retains the combined strong overhead and low-angle sunlight settings. Dark, bright and mixed keep the original constant-three-lane model. Normal now uses the separate track_variable_100m model with lane merges/expansion. Materials, vehicle and control code are unchanged. Do not compare lighting across these different geometries as a controlled experiment.
 
 | profile | ambient | directional intensity | other |
 |---|---:|---:|---|

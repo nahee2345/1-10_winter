@@ -1,16 +1,16 @@
-# 100 m 3차선 Gazebo 맵
-사용자가 제공한 스케치 기반 gazebo_track_3lane.zip의 원호 및 직선 기하를 복원했습니다. 기존 하드웨어 모델·브리지·검증 문서 변경 없음. OBJ는 실행할 때 로컬에서 생성합니다.
+# 100 m Gazebo 맵
+Normal map updated to the approved variable-lane design. All three other lighting worlds retain the original constant-three-lane geometry; no vehicle, camera, bridge or verification rules were changed.
 
-- 중앙 주행선 100 m, 세 흰색 실선, 두 노란색 경계선. 각각 독립 폐루프.
-- 주행선 간격 450 mm, 흰선 폭 30 mm, 노란선 폭 50 mm, 전체 폭 1450 mm.
-- 전체 흰색 주행선 곡선 반경 0.50~4.45 m (중앙선 0.95~4.00 m); 최장 직선 19.89494394 m.
-- TT-02 1대 스폰: x=0, y=0, z=0.0355, yaw=0. 최장 직선 중앙.
+- 100 m reference loop; longest reference straight 19.754806964 m. Individual guides have different lengths.
+- Travel direction from the bottom straight is +X. 3→2 after the upper-left corner (reference station 86.1–92.1 m), 2→1 at the upper-right approach (33.56575–35.28850 m), 1→3 before the central corners (41.14381–44.75639 m). Station zero is the beginning of the bottom straight, not spawn.
+- Nominal white stripe 30 mm, yellow stripe 50 mm, guide pitch 450 mm outside transitions. Road widths including yellow: 550/1000/1450 mm. Fifth-order taper; spacing necessarily changes during merging/expansion. Stripe cross-section slope compensation is first-order in taper segments.
+- C09/C11/C13 inner guide radius 0.50 m; maximum equivalent steering atan(0.257/0.50) = 27.20 degrees.
+- Spawn remains (0,0,0.0355), yaw 0, on the right guide of the two-lane bottom straight.
 
-Ubuntu 24.04 / Gazebo Harmonic / ROS2 Jazzy. 저장소 루트에서:
+Ubuntu 24.04 / Gazebo Harmonic / ROS2 Jazzy. From repo root:
+`bash gazebo_track_3lane/run_map.sh` (map only)
+`bash gazebo_track_3lane/run_tt02.sh` (TT-02 included)
+`bash gazebo_track_3lane/run_lighting_tt02.sh normal` (same new geometry)
+Other profiles bright/dark/mixed use old geometry. No autonomous controller automatically starts.
 
-맵만: `bash gazebo_track_3lane/run_map.sh`
-
-차량 포함: `bash gazebo_track_3lane/run_tt02.sh`
-
-차량 포함 실행에는 기존 하드웨어 빌드 의존성이 필요합니다. 자율주행 노드는 자동 시작하지 않습니다.
-기하학 재구성 비교에서 원본 OBJ 최대 좌표차 3.2e-8 m, 5개 경계/주행선 자기교차 및 상호교차 없음. 실제 Gazebo 렌더링·스폰·주행은 미검증입니다.
+Local mesh generation succeeded: 20037 stations; road/white/yellow 40070/117854/80140 nondegenerate positive-winding triangles. Independent sampled geometry check passed (valid road polygon, two disjoint simple yellow loops, continuous simple guide routes, no yellow-guide intersections, min sampled radius approximately 0.50 m). Optional reproduce: `python3 gazebo_track_3lane/check_variable_geometry.py` (numpy and shapely required for test only). Gazebo schema/runtime rendering, spawn and driving not verified.

@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "${1:-$ROOT/..}" && pwd)"
 variant="${2:-fixed}"
 case "$variant" in fixed|native) ;; *) echo 'Use fixed or native.' >&2; exit 2;; esac
-python3 "$ROOT/generate_meshes.py"
+python3 "$ROOT/generate_variable_meshes.py"
 cd "$REPO"
 source /opt/ros/jazzy/setup.bash
 python3 scripts/generate_integrated_model.py

@@ -2,3 +2,4 @@ models/track_3lane_100m/meshes/
 worlds/track_3lane_100m_fixed.sdf
 worlds/track_3lane_100m_native.sdf
 __pycache__/
+models/track_variable_100m/meshes/
