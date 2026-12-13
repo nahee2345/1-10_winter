@@ -6,13 +6,8 @@ case "$profile" in normal|bright|dark|mixed) ;; *) echo "Use normal|bright|dark|
 REPO="$(cd "${2:-$ROOT/..}" && pwd)"
 variant="${3:-fixed}"
 case "$variant" in fixed|native) ;; *) echo 'Use fixed or native.' >&2; exit 2;; esac
-if [[ "$profile" == normal ]]; then
-  python3 "$ROOT/generate_variable_meshes.py"
-  track_model=track_variable_100m
-else
-  python3 "$ROOT/generate_meshes.py"
-  track_model=track_3lane_100m
-fi
+python3 "$ROOT/generate_variable_meshes.py"
+track_model=track_variable_100m
 cd "$REPO"
 source /opt/ros/jazzy/setup.bash
 python3 scripts/generate_integrated_model.py

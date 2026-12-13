@@ -16,6 +16,6 @@
       <pose>0 0 10 0 0 0</pose><diffuse>1 0.96 0.86 1</diffuse><specular>0 0 0 1</specular>
       <direction>-0.997564 0 -0.069756</direction><intensity>32</intensity><cast_shadows>false</cast_shadows>
     </light>
-    <include><uri>model://track_3lane_100m</uri></include>
+    <include><uri>model://track_variable_100m</uri></include>
   </world>
 </sdf>
