@@ -29,11 +29,11 @@ class RosIO:
         self.node=Node('stage76_camera_control',parameter_overrides=[Parameter('use_sim_time',value=True)])
         img=QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT)
         cmd=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE)
-        self.image_backend=os.environ.get('TT02_ROS_IMAGE_BACKEND','native')
+        self.image_backend=os.environ.get('TT02_ROS_IMAGE_BACKEND','intra')
         self.native=None
-        if self.image_backend=='native':
+        if self.image_backend in ('native','intra'):
             from ros76_native_rx import NativeImage
-            self.native=NativeImage(root)
+            self.native=NativeImage(root,intra=self.image_backend=='intra')
         elif self.image_backend=='python':self.sub=self.node.create_subscription(Image,'/camera/image_raw',self.on_image,img)
         else:raise ValueError('unknown ROS image backend')
         self.speed=self.node.create_publisher(Vector3Stamped,'/control/target_speed',cmd)
@@ -162,6 +162,7 @@ class RosIO:
         if rclpy.ok():
             for _ in range(3):self.stop.publish(Empty());time.sleep(.05)
         self.closed=True;self.debug_thread.join();self.executor.shutdown();self.thread.join()
+        self.source_frames=self.native.source_count() if self.native is not None else 0
         if self.native is not None:self.native.close()
         self.file.close();self.node.destroy_node()
         if rclpy.ok():rclpy.shutdown()

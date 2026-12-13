@@ -46,8 +46,11 @@ gz sdf -k "$out/moving_oval.sdf"
 bash camera/tests/build_live_bridge.sh "$out" "${TT02_TEST_SPEED_KMH:-3}"
 if [[ "${TT02_ROS2:-0}" == 1 ]]; then
     world="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["world"])' "$out/mount.json")"
-    ros2 run ros_gz_bridge parameter_bridge \
-      '/camera/sim_ideal@sensor_msgs/msg/Image[gz.msgs.Image' \
+    image_args=()
+    if [[ "${TT02_ROS_IMAGE_BACKEND:-intra}" != intra ]]; then
+        image_args+=('/camera/sim_ideal@sensor_msgs/msg/Image[gz.msgs.Image')
+    fi
+    ros2 run ros_gz_bridge parameter_bridge "${image_args[@]}" \
       "/world/$world/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock" \
       '/hardware/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist' \
       --ros-args -r /camera/sim_ideal:=/camera/image_raw -r "/world/$world/clock:=/clock" >"$out/ros_bridge.log" 2>&1 &

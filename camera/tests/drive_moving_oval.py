@@ -250,7 +250,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if yellow_guard is not None:result.update(yellow_guard.evidence())
     if corridor is not None:result.update(corridor.evidence(),mean_speed_goal_kmh=10.)
     if stage75:result.update(controller_revision='stage77' if stage77 else 'stage75',wide_range_m=wide_range,wide_resolution_m=wide.resolution)
-    if ros_io is not None:result.update(transport='ros2',command_count_basis='publisher only; guard audited separately',ros_debug_errors=ros_io.debug_errors,ros_image_backend=ros_io.image_backend,ros_safety_limited_frames=safety_limited,ros_safety_stop_frames=safety_stops,ros_safety_stop_reasons=safety_reasons,ros_rx_sequence_span=(last-first_seq+1) if first_seq is not None else 0,ros_rx_sequence_fps_wall=(last-first_seq+1)/wall if first_seq is not None and wall else None)
+    if ros_io is not None:result.update(transport='ros2',command_count_basis='publisher only; guard audited separately',ros_debug_errors=ros_io.debug_errors,ros_image_backend=ros_io.image_backend,ros_local_source_frames=ros_io.source_frames,ros_safety_limited_frames=safety_limited,ros_safety_stop_frames=safety_stops,ros_safety_stop_reasons=safety_reasons,ros_rx_sequence_span=(last-first_seq+1) if first_seq is not None else 0,ros_rx_sequence_fps_wall=(last-first_seq+1)/wall if first_seq is not None and wall else None)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
 if __name__=='__main__':

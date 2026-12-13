@@ -9,7 +9,7 @@ mkdir -p "$out"
 out="$(realpath "$out")"
 rm -f "$out/live_bridge.so" "$out/ros76_image_rx.so"
 native=OFF
-if [[ "${TT02_ROS2:-0}" == 1 && "${TT02_ROS_IMAGE_BACKEND:-native}" == native ]]; then native=ON;fi
+if [[ "${TT02_ROS2:-0}" == 1 && "${TT02_ROS_IMAGE_BACKEND:-intra}" != python ]]; then native=ON;fi
 cmake -S camera/tests/live_bridge_build -B "$out/live_bridge_build" \
     -DCMAKE_BUILD_TYPE=Release -DTT02_TEST_MAX_SPEED_KMH="$speed" -DTT02_ROS2_IMAGE="$native"
 cmake --build "$out/live_bridge_build" --parallel 2
@@ -31,7 +31,7 @@ if [[ "$native" == ON ]]; then
     python3 - "$out/ros76_image_rx.so" <<'PY'
 import ctypes,sys
 lib=ctypes.CDLL(sys.argv[1])
-for name in ('ros76_rx_open','ros76_rx_ready','ros76_rx_read','ros76_rx_close'):getattr(lib,name)
+for name in ('ros76_rx_open','ros76_rx_ready','ros76_rx_read','ros76_rx_source_count','ros76_rx_close'):getattr(lib,name)
 print('Native ROS image receiver ABI PASS')
 PY
 fi
