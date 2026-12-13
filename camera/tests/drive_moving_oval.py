@@ -37,8 +37,16 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     wide=GroundBEV(lens.K,lens.size,.30,39.,3.5 if stage69 or stage70 or stage71 else 3.,1.5,.005,self_exclusion=extent)
     proj=CudaProjection();det=CudaDetector(proj.cp,rolling=True)
     comp=CudaComponents(proj.cp,batched=True,paired=True,joint=True,rank_only=True)
-    worker=partial(analyse_scale,thinner=CudaThinner(proj.cp,paired=True,cropped=True),
-                   detector=det,tracker=NativeTracker(compact=True),finisher=comp.finish)
+    fast_path=os.environ.get('TT02_CONTROL_ONLY')=='1'
+    if fast_path:
+        if not stage71:raise ValueError('control-only mode requires Stage71')
+        from control_scale import analyse_control_scale
+        worker=partial(analyse_control_scale,detector=det,tracker=NativeTracker(compact=True),finisher=comp.finish)
+    else:
+        worker=partial(analyse_scale,thinner=CudaThinner(proj.cp,paired=True,cropped=True),
+                       detector=det,tracker=NativeTracker(compact=True),finisher=comp.finish)
+    # Avoid first-frame OpenCV color conversion initialization in timing.
+    if fast_path:cv2.cvtColor(np.zeros((8,8,3),np.uint8),cv2.COLOR_BGR2LAB)
     proc=ScaleProcessor(True);controller=Stage71Controller() if stage71 else Stage70Controller() if stage70 else Stage68Controller(fast=stage69) if stage68 or stage69 else (Stage67Controller() if stage67 else (Stage66Controller(baseline=baseline) if stage66 or baseline else (AccuracyController() if accuracy else CameraController())))
     lib=C.CDLL(str(root/'live_bridge.so'))
     lib.bridge_open.argtypes=[C.c_char_p,C.c_char_p];lib.bridge_open.restype=C.c_void_p
@@ -57,6 +65,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     rgb=np.empty((1200,1920,3),np.uint8);info=(C.c_int64*4)()
     last=0;start_stamp=None;started=time.monotonic();last_frame=started;count=0;good=0;loss=0
     end='WALL_TIMEOUT';last_wide=None;log=root/'perception.csv';error=None
+    output_start=None;output_end=None;accepted=0;moving_outputs=0;first_output_stamp=None;last_output_stamp=None
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
@@ -80,6 +89,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 if start_stamp is None:start_stamp=stamp
                 if (stamp-start_stamp)/1e9>=seconds:end='TIME_LIMIT';break
                 if age>150_000_000:lib.bridge_command(handle,0.,0.,seq,age);continue
+                if output_start is None:output_start=time.monotonic_ns();first_output_stamp=stamp
                 im=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
                 do_wide=accuracy or stage66 or stage67 or stage68 or stage69 or stage70 or stage71 or speed>8./3.6+1e-9 or count%2==0
                 t=time.perf_counter()
@@ -97,12 +107,17 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
                 if age>150_000_000:v=w=0.;state='STALE_FRAME';controller.speed=0.
-                if not lib.bridge_command(handle,v,w,seq,age):v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
+                command_ok=lib.bridge_command(handle,v,w,seq,age)
+                if not command_ok:v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
+                else:
+                    accepted+=1
+                    if v>0 and state in ('TRACKING','RECOVERING_WIDE'):moving_outputs+=1
+                last_output_stamp=stamp
                 if state in ('TRACKING','RECOVERING_WIDE'):good+=1;loss=0
                 else:loss+=1
                 writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None)])
                 count+=1
-                if count%30==1:
+                if count%(120 if fast_path else 30)==1:
                     mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
                     cv2.imwrite(str(root/'latest_camera.jpg'),im)
                     cv2.imwrite(str(root/'latest_near.png'),overlay(scales[0]['im'],paths,near.resolution))
@@ -120,9 +135,19 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         end='GPU_OOM' if oom else 'CONTROLLER_ERROR'
         print(error,file=sys.stderr,flush=True)
     finally:
+        output_end=time.monotonic_ns()
         for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
         lib.bridge_close(handle);proc.close()
     result=dict(end=end,error=error,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage71' if stage71 else 'stage70' if stage70 else 'stage69' if stage69 else 'stage68' if stage68 else ('stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')))),corner_target_kmh=7. if stage67 or stage68 or stage69 or stage70 or stage71 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_only_experimental_moving_trial',full_lap_verified=False)
+    wall=(output_end-output_start)/1e9 if output_start is not None else None
+    sim=(last_output_stamp-first_output_stamp)/1e9 if first_output_stamp is not None and last_output_stamp is not None else None
+    fps=moving_outputs/wall if wall and wall>0 else None
+    result.update(control_only=fast_path,output_wall_seconds=wall,accepted_frame_commands=accepted,
+                  moving_tracking_outputs=moving_outputs,output_fps_wall=fps,
+                  processed_fps_wall=count/wall if wall and wall>0 else None,
+                  command_fps_wall=accepted/wall if wall and wall>0 else None,
+                  processed_fps_sim=(count-1)/sim if sim and sim>0 else None,
+                  fps_target=50.,fps_status='PASS' if fps is not None and fps>=50. else 'FAIL')
     if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True)
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
