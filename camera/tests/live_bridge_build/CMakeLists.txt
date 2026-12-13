@@ -10,7 +10,7 @@ find_package(gz-msgs10 REQUIRED)
 find_package(Threads REQUIRED)
 
 set(TT02_TEST_MAX_SPEED_KMH "10" CACHE STRING "Native trial speed cap (km/h)")
-if(NOT TT02_TEST_MAX_SPEED_KMH MATCHES "^(3|6|8|10|11)$")
+if(NOT TT02_TEST_MAX_SPEED_KMH MATCHES "^(3|6|8|10|11|15)$")
     message(FATAL_ERROR "Invalid TT02_TEST_MAX_SPEED_KMH")
 endif()
 

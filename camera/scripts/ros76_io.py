@@ -138,7 +138,7 @@ class RosIO:
                     m.points=[Point(x=float(x+CAMERA_X),y=float(y),z=.02) for x,y in p['points_xy_m']]
                     m.lifetime.nanosec=400_000_000;msg.markers.append(m)
             self.candidates.publish(msg)
-        if actual is not None:self.vehicle.publish(Float64(data=float(actual)))
+        if actual is not None and self.vehicle.get_subscription_count():self.vehicle.publish(Float64(data=float(actual)))
         d=DiagnosticArray();self.header(d,stamp);s=DiagnosticStatus()
         s.name='camera_control';s.hardware_id='tt02';s.level=0 if v>0 else 1;s.message=state
         values=dict(processed=count,moving_published=outputs,output_fps=outputs/max(wall,1e-9),processing_ms=elapsed,frame_age_ms=age/1e6,debug_errors=self.debug_errors)

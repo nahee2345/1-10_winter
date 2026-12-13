@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 out="${1:?output directory required}"
 speed="${2:-10}"
-case "$speed" in 3|6|8|10|11) ;; *) echo 'unsupported bridge speed cap' >&2;exit 2;; esac
+case "$speed" in 3|6|8|10|11|15) ;; *) echo 'unsupported bridge speed cap' >&2;exit 2;; esac
 mkdir -p "$out"
 out="$(realpath "$out")"
 rm -f "$out/live_bridge.so"
@@ -16,7 +16,7 @@ test -s "$out/live_bridge_build/live_bridge.so"
 python3 - "$out/live_bridge_build/live_bridge.so" <<'PY'
 import ctypes,sys
 lib=ctypes.CDLL(sys.argv[1])
-for name in ('bridge_open','bridge_open_pose_only','bridge_read','bridge_command','bridge_close'):
+for name in ('bridge_open','bridge_open_pose_only','bridge_read','bridge_command','bridge_trial_pose','bridge_close'):
     getattr(lib,name)
 print('Live bridge dynamic loading and C ABI symbols PASS')
 PY
