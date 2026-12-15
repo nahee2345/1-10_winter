@@ -17,6 +17,22 @@ def lap_progress(station,length):
     if len(a)<2 or not np.isfinite(a).all() or not math.isfinite(length) or length<=0:return np.zeros(len(a))
     return np.r_[0.,np.cumsum((np.diff(a)+length/2)%length-length/2)]
 
+def measured_pace(times,progress):
+    """Independent road-station pace including all stops, in simulation time.
+    Extremes are rolling 0.5 s signed station speed, not motor/axle velocity.
+    """
+    t=np.asarray(times,float);s=np.asarray(progress,float)
+    if len(t)<2 or t.shape!=s.shape or not np.isfinite(t).all() or not np.isfinite(s).all() or np.any(np.diff(t)<=0):
+        return {}
+    dt=float(t[-1]-t[0])
+    avg=3.6*float(s[-1]-s[0])/dt
+    result=dict(measured_average_kmh=avg,measured_elapsed_sim_s=dt)
+    if dt>=.5 and np.max(np.diff(t))<=.25:
+        end=t[t>=t[0]+.5]
+        speeds=3.6*(np.interp(end,t,s)-np.interp(end-.5,t,s))/.5
+        result.update(measured_min_rolling_kmh=float(speeds.min()),measured_max_rolling_kmh=float(speeds.max()),speed_window_s=.5)
+    return result
+
 def forward_pass_events(delta,alongside,threshold=.7):
     """An initially rearward target must first get ahead, then be passed.
     Require observed side-by-side geometry between positive and negative
@@ -64,12 +80,13 @@ def evaluate_target(root,target_name=None):
             relative.append((s,longitudinal[-1],-(tx-ex)*math.sin(th)+(ty-ey)*math.cos(th),math.atan2(math.sin(eh-th),math.cos(eh-th)),ex,ey))
     if len(gaps)<2 or not np.isfinite(gaps).all():return dict(status='BLOCKED',reason='missing aligned finite ego poses')
     distance=float(np.hypot(np.diff(x),np.diff(y)).sum())
-    lap_verified=False;completed_laps=0;progress_m=None;lap_length=None
+    lap_verified=False;completed_laps=0;progress_m=None;lap_length=None;pace={}
     track=root/'road_center_reference.csv'
     if track.is_file():
         from evaluate_track100m import Reference
         ref=Reference(np.loadtxt(track,delimiter=',',skiprows=1));lap_length=ref.lap
         station=ref.project(ego_xy)[0];progress=lap_progress(station,ref.lap)
+        pace=measured_pace(times,progress)
         progress_m=float(progress[-1]);steps=np.linalg.norm(np.diff(ego_xy,axis=0),axis=1)
         lap_verified=bool(run.get('end')=='TWO_LAPS' and run.get('supervisor_progress_m',0)>=2*ref.lap-1e-6 and progress_m>=2*ref.lap-.20 and steps.max()<=.20)
         completed_laps=2 if lap_verified else max(0,int(progress_m/ref.lap))
@@ -151,7 +168,7 @@ def evaluate_target(root,target_name=None):
         lane_change_aligned_duration_s=change_duration,returned_to_original_guide=bool(returned),
         actual_return_status='PASS' if returned and safe and coverage else 'UNVERIFIED',actual_overtake_status='PASS' if passed and (encounter_profile or changed) and safe and coverage else 'UNVERIFIED',
         lane_change_allowed=bool(run.get('lidar_lane_change_allowed')),termination=run.get('end'),
-        scope='scripted moving envelope; sampled geometry only, no continuous-time certification')
+        scope='scripted moving envelope; sampled geometry only, no continuous-time certification',**pace)
 
 def evaluate(root):
     p=root/'traffic_fixture.json'
@@ -170,6 +187,10 @@ def evaluate(root):
     all_passed=all(r.get('actual_overtake_status')=='PASS' for r in results)
     ok=bool(completed and safe and moving and all_passed and run.get('lidar_scan_status')=='PASS'
             and not run.get('error') and run.get('min_yellow_clearance_m',0)>0)
+    pace={k:v for k,v in results[0].items() if k.startswith('measured_') or k=='speed_window_s'}
+    target=run.get('pace_target_kmh')
+    pace_ok=bool(completed and all(r.get('aligned_pose_coverage') for r in results) and pace.get('measured_average_kmh',0.)>=target) if target is not None else None
+    if target is not None:ok=ok and pace_ok
     gaps=[r['minimum_sampled_clearance_lower_bound_m'] for r in results if 'minimum_sampled_clearance_lower_bound_m' in r]
     return dict(status='PASS' if ok else 'FAIL',scope='multi-target two-lap endurance and all-target passing; sampled ego-to-target clearance; intentional return not required',
         target_count=count,all_targets_overtaken=all_passed,required_laps=2,completed_laps=min(r.get('completed_laps',0) for r in results),
@@ -178,7 +199,8 @@ def evaluate(root):
         lidar_scan_status=run.get('lidar_scan_status'),fps_status=run.get('fps_status'),
         passed_targets=[r.get('target_name') for r in results if r.get('passed_target')],
         actual_overtake_targets=[r.get('target_name') for r in results if r.get('actual_overtake_status')=='PASS'],
-        return_status='NOT_REQUIRED_MULTI_TARGET',termination=run.get('end'),target_results=results)
+        return_status='NOT_REQUIRED_MULTI_TARGET',termination=run.get('end'),target_results=results,
+        pace_target_kmh=target,pace_status='PASS' if pace_ok else 'FAIL' if target is not None else 'NOT_REQUIRED',**pace)
 
 if __name__=='__main__':
     root=Path(sys.argv[1]);r=evaluate(root)
