@@ -3,6 +3,8 @@
 #include <gz/msgs/image.pb.h>
 #include <gz/msgs/twist.pb.h>
 #include <gz/msgs/pose_v.pb.h>
+#include <gz/msgs/laserscan.pb.h>
+#include <algorithm>
 #include <chrono>
 #include <thread>
 #include <mutex>
@@ -30,7 +32,9 @@ struct Bridge{
     gz::transport::Node node;
     gz::transport::Node::Publisher pub;
     std::thread watchdog;
-    std::string pose_topic;
+    std::string pose_topic,lidar_topic;
+    std::mutex lidar_lock;
+    int64_t scan_count=0,scan_invalid=0,scan_first=0,scan_last=0,scan_first_arrival=0,scan_last_arrival=0,scan_max_gap=0;
     void send(double speed,double yaw){
         gz::msgs::Twist t;t.mutable_linear()->set_x(speed);t.mutable_angular()->set_z(yaw);pub.Publish(t);
     }
@@ -72,11 +76,34 @@ struct Bridge{
         });
         return true;
     }
+    bool start_lidar(){
+        if(!lidar_topic.empty())return false;
+        lidar_topic="/lidar/c1/scan";
+        std::function<void(const gz::msgs::LaserScan&)> scan=[gate=gate](const gz::msgs::LaserScan& msg){
+            const auto receipt=now_ns();
+            std::lock_guard<std::mutex> life(gate->lock);auto b=gate->owner;if(!b)return;
+            std::lock_guard<std::mutex> g(b->lidar_lock);
+            if(!msg.has_header()||!msg.header().has_stamp()||msg.count()!=500||
+               msg.vertical_count()!=1||msg.ranges_size()!=500||
+               !std::isfinite(msg.angle_min())||!std::isfinite(msg.angle_max())||!std::isfinite(msg.angle_step())||
+               msg.angle_step()<=0||std::abs(msg.angle_min()+499*msg.angle_step()-msg.angle_max())>1e-4||
+               !std::isfinite(msg.range_min())||!std::isfinite(msg.range_max())||
+               std::abs(msg.range_min()-.05)>1e-4||std::abs(msg.range_max()-12.)>1e-4){++b->scan_invalid;return;}
+            const auto &t=msg.header().stamp();
+            if(t.sec()<0||t.nsec()<0||t.nsec()>=1000000000){++b->scan_invalid;return;}
+            const int64_t ts=int64_t(t.sec())*1000000000LL+t.nsec();
+            if(b->scan_count&&ts<=b->scan_last){++b->scan_invalid;return;}
+            if(!b->scan_count){b->scan_first=ts;b->scan_first_arrival=receipt;}
+            else b->scan_max_gap=std::max(b->scan_max_gap,ts-b->scan_last);
+            b->scan_last=ts;b->scan_last_arrival=receipt;++b->scan_count;
+        };
+        return node.Subscribe(lidar_topic,scan);
+    }
     ~Bridge(){
         running=false;if(watchdog.joinable())watchdog.join();
         if(pub)send(0,0);
         {std::lock_guard<std::mutex> life(gate->lock);gate->owner=nullptr;}
-        node.Unsubscribe("/camera/sim_ideal");if(!pose_topic.empty())node.Unsubscribe(pose_topic);
+        node.Unsubscribe("/camera/sim_ideal");if(!pose_topic.empty())node.Unsubscribe(pose_topic);if(!lidar_topic.empty())node.Unsubscribe(lidar_topic);
     }
 };
 extern "C" void* bridge_open(const char* log,const char* world){
@@ -105,5 +132,14 @@ extern "C" int bridge_trial_pose(void* p,double* xyz,int64_t* times){
     auto& b=*static_cast<Bridge*>(p);std::lock_guard<std::mutex> g(b.loglock);
     if(b.pose_stamp<=0)return 0;
     xyz[0]=b.px;xyz[1]=b.py;xyz[2]=b.yaw;times[0]=b.pose_stamp;times[1]=now_ns()-b.pose_arrival;return 1;
+}
+extern "C" int bridge_enable_lidar(void* p){
+    try{return static_cast<Bridge*>(p)->start_lidar()?1:0;}catch(...){return 0;}
+}
+extern "C" void bridge_lidar_stats(void* p,int64_t* out){
+    auto& b=*static_cast<Bridge*>(p);std::lock_guard<std::mutex> g(b.lidar_lock);
+    out[0]=b.scan_count;out[1]=b.scan_invalid;out[2]=b.scan_last-b.scan_first;
+    out[3]=b.scan_last_arrival-b.scan_first_arrival;out[4]=b.scan_max_gap;
+    out[5]=b.scan_count?now_ns()-b.scan_last_arrival:-1;
 }
 extern "C" void bridge_close(void* p){delete static_cast<Bridge*>(p);}

@@ -8,6 +8,8 @@ export TT02_DIRECT_REFINE="${TT02_DIRECT_REFINE:-10}"
 case "$TT02_DIRECT_REFINE" in 0|1|2|3|4|5|6|7|8|9|10) ;; *) echo 'TT02_DIRECT_REFINE must be 0 through 10' >&2;exit 2;; esac
 python camera/tests/test_direct_refine.py
 export TT02_GUI="${TT02_GUI:-1}"
+export TT02_VEHICLE_PROFILE="${TT02_VEHICLE_PROFILE:-c1}"
+case "$TT02_VEHICLE_PROFILE" in legacy|c1) ;; *) echo 'vehicle profile must be legacy or c1' >&2;exit 2;; esac
 case "${1:-normal}" in
   all) exec bash camera/tests/run_variable_four_maps.sh ;;
   normal|bright|dark|mixed)

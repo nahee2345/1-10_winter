@@ -58,6 +58,13 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     lib.bridge_close.argtypes=[C.c_void_p];lib.bridge_close.restype=None
     handle=lib.bridge_open(str(root/'poses.csv').encode(),meta['world'].encode())
     if not handle:raise RuntimeError('transport setup failed')
+    lidar_enabled=bool(meta.get('lidar_enabled',False));lidar_stats=None
+    if lidar_enabled:
+        lib.bridge_enable_lidar.argtypes=[C.c_void_p];lib.bridge_enable_lidar.restype=C.c_int
+        lib.bridge_lidar_stats.argtypes=[C.c_void_p,C.POINTER(C.c_int64)];lib.bridge_lidar_stats.restype=None
+        if not lib.bridge_enable_lidar(handle):
+            lib.bridge_close(handle);proc.close();raise RuntimeError('native lidar subscription failed')
+        lidar_stats=(C.c_int64*6)()
     monitor=None;recovery_frames=0;last_anchor=None;branch_control=None;yellow_guard=None
     boundary_mode=os.environ.get('TT02_BOUNDARY_CONTROL')=='1'
     if boundary_mode:
@@ -187,9 +194,20 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         print(error,file=sys.stderr,flush=True)
     finally:
         output_end=time.monotonic_ns()
+        if lidar_stats is not None:lib.bridge_lidar_stats(handle,lidar_stats)
         for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
         lib.bridge_close(handle);proc.close()
-    result=dict(end=end,error=error,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage71' if stage71 else 'stage70' if stage70 else 'stage69' if stage69 else 'stage68' if stage68 else ('stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')))),corner_target_kmh=7. if stage67 or stage68 or stage69 or stage70 or stage71 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_only_experimental_moving_trial',full_lap_verified=False)
+    result=dict(end=end,error=error,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage71' if stage71 else 'stage70' if stage70 else 'stage69' if stage69 else 'stage68' if stage68 else ('stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')))),corner_target_kmh=7. if stage67 or stage68 or stage69 or stage70 or stage71 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_control_c1_monitor_only' if lidar_enabled else 'camera_only_experimental_moving_trial',full_lap_verified=False)
+    if lidar_stats is not None:
+        n,bad,sim_ns,wall_ns,gap,age=map(int,lidar_stats)
+        sim_hz=(n-1)*1e9/sim_ns if n>1 and sim_ns>0 else None
+        wall_hz=(n-1)*1e9/wall_ns if n>1 and wall_ns>0 else None
+        # Separate monitor gate; never feed ranges or status into camera steering.
+        healthy=n>=2 and bad==0 and sim_hz is not None and 9.5<=sim_hz<=10.5 and gap<=200_000_000 and 0<=age<=500_000_000
+        result.update(lidar_scan_frames=n,lidar_invalid_frames=bad,lidar_scan_hz_sim=sim_hz,
+                      lidar_scan_hz_wall=wall_hz,lidar_max_sim_gap_ms=gap/1e6,
+                      lidar_last_age_ms=age/1e6 if age>=0 else None,lidar_scan_status='PASS' if healthy else 'FAIL')
+    else:result.update(lidar_scan_status='NOT_ENABLED')
     wall=(output_end-output_start)/1e9 if output_start is not None else None
     sim=(last_output_stamp-first_output_stamp)/1e9 if first_output_stamp is not None and last_output_stamp is not None else None
     fps=moving_outputs/wall if wall and wall>0 else None

@@ -1,4 +1,6 @@
-import math,sys,unittest
+import math,sys,unittest,os
+from unittest.mock import patch
+import xml.etree.ElementTree as E
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import numpy as np
@@ -316,6 +318,25 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(c.base.accel_limit_mps2,1.5)
         v,w,state=c.update([],MAX_SPEED,[],46*17_000_000,boundary_visible=False)
         self.assertEqual(v,0.);self.assertEqual(w,0.)
+    def test_c1_profile_retains_mount_and_scan(self):
+        from moving_hardware_profile import configure_ranging,hardware_sha,C1_SHA
+        xml="""<model><link name="base_link"><inertial><mass>3</mass></inertial>
+        <visual name="c1_base_visual"/><visual name="proxy_jetson_visual"/>
+        <collision name="c1_plate_collision"/>
+        <sensor name="rplidar_c1" type="gpu_lidar"><pose>0.225 0 0.0713 0 0 0</pose>
+        <topic>/lidar/c1/scan</topic><update_rate>10</update_rate>
+        <lidar><scan><horizontal><samples>500</samples></horizontal></scan><range><min>0.05</min><max>12</max></range></lidar></sensor>
+        </link></model>"""
+        with patch.dict(os.environ,{'TT02_VEHICLE_PROFILE':'c1'}):
+            m=E.fromstring(xml);meta=configure_ranging(m)
+            self.assertEqual(hardware_sha(),C1_SHA)
+            self.assertTrue(meta['lidar_enabled']);self.assertFalse(meta['lidar_control_enabled'])
+            self.assertIsNotNone(m.find('.//sensor'))
+            for invalid in (xml.replace('500','720'),xml.replace('0.0713','0.060'),xml.replace('>3<','>3.2<')):
+                with self.assertRaises(ValueError):configure_ranging(E.fromstring(invalid))
+        with patch.dict(os.environ,{'TT02_VEHICLE_PROFILE':'legacy'}):
+            m=E.fromstring(xml);meta=configure_ranging(m)
+            self.assertFalse(meta['lidar_enabled']);self.assertIsNone(m.find('.//sensor'))
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')

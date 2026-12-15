@@ -2,7 +2,7 @@
 import argparse,copy,csv,importlib.util,json,math,subprocess,sys
 from pathlib import Path
 import xml.etree.ElementTree as E
-from build_oval_camera_fixture import HARDWARE_SHA
+from moving_hardware_profile import hardware_sha,configure_ranging
 from build_vehicle_camera_fixture import ROOT,put
 
 MAP_SHA='987e6d248183a027b4b1267a65dcabbfa9ce3a00'
@@ -29,7 +29,7 @@ def lane_geometry(track):
 
 def build(hw,track,out,lighting='normal'):
     if lighting not in ('normal','bright','dark','mixed'):raise ValueError('invalid lighting')
-    if revision(hw)!=HARDWARE_SHA or revision(track)!=MAP_SHA:raise ValueError('pinned revision mismatch')
+    if revision(hw)!=hardware_sha() or revision(track)!=MAP_SHA:raise ValueError('pinned revision mismatch')
     for script in ('generate_integrated_model.py','generate_hardware_variants.py','generate_wishbone.py','generate_full_hardware.py','generate_physics_drive.py'):
         subprocess.run([sys.executable,str(hw/'scripts'/script)],cwd=hw,check=True)
     folder=track/'gazebo_track_3lane'
@@ -62,9 +62,7 @@ def build(hw,track,out,lighting='normal'):
     base=car.find("link[@name='base_link']");old=base.find("sensor[@name='front_camera']")
     sensor=copy.deepcopy(E.parse(ROOT/'worlds/camera_fixture.sdf').find("world/model[@name='camera_fixture']/link/sensor"))
     sensor.set('name','front_camera');put(sensor,'pose',old.findtext('pose'));base.remove(old)
-    for link in car.findall('link'):
-        for e in link.findall('sensor'):
-            if e.get('type') in ('gpu_lidar','ray','gpu_ray'):link.remove(e)
+    ranging=configure_ranging(car)
     base.append(sensor)
     assert sum(float(l.findtext('inertial/mass')) for l in car.findall('link'))>2.999999
     assert any(p.get('filename')=='libtt02_drive.so' for p in car.findall('plugin'))
@@ -77,7 +75,7 @@ def build(hw,track,out,lighting='normal'):
         writer=csv.writer(f);writer.writerow(['x','y']);writer.writerows(r[:2] for r in records)
     with (out/'variable_reference.csv').open('w') as f:
         writer=csv.writer(f);writer.writerow(['x','y','right_inner','left_inner','right_x','right_y','mid_x','mid_y','left_x','left_y']);writer.writerows(records)
-    meta=dict(hardware_sha=HARDWARE_SHA,camera_sha=revision(ROOT.parent),map_sha=MAP_SHA,
+    meta=dict(**ranging,hardware_sha=revision(hw),camera_sha=revision(ROOT.parent),map_sha=MAP_SHA,
               world=world.get('name'),height_m=.30,pitch_deg=39.,camera_x_m=.1285,
               self_exclusion_m=[.27,.16],mode='MOVING_EXPERIMENTAL',
               fixed_mount_assumption=True,dynamic_occlusion_certified=False,lane=1,

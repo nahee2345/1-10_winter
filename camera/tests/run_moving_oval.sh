@@ -7,8 +7,13 @@ case "$lane" in 1|2|3) ;; *) echo 'lane must be 1, 2 or 3' >&2;exit 2;; esac
 out="${2:-$PWD/gpu_results/moving_oval}"
 mkdir -p "$out"
 out="$(realpath "$out")"
-sha=dd78a690162a3a9d5c4615c1078171af5c755e3e
-git fetch origin production/hardware-integration
+case "${TT02_VEHICLE_PROFILE:-legacy}" in
+  legacy) sha=dd78a690162a3a9d5c4615c1078171af5c755e3e;branch=production/hardware-integration ;;
+  c1) sha=c94ae0dd0a19e7a92e4f2e7bc1ce53b9365d9af7;branch=production/hardware-c1
+      hw="$HOME/tt02_camera_hardware_c1_c94ae0d";export TT02_C1_ROLLING=0 ;;
+  *) echo 'invalid vehicle profile' >&2;exit 2 ;;
+esac
+git fetch origin "$branch"
 if [[ ! -e "$hw" ]]; then git worktree add --detach "$hw" "$sha"; fi
 test "$(git -C "$hw" rev-parse HEAD)" = "$sha"
 if [[ "${TT02_TRACK100M:-0}" == 1 ]]; then

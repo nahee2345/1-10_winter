@@ -3,6 +3,7 @@ import argparse,hashlib,json,subprocess
 from pathlib import Path
 import xml.etree.ElementTree as E
 
+from moving_hardware_profile import hardware_sha
 SHA='dd78a690162a3a9d5c4615c1078171af5c755e3e'
 OLD='std::clamp(msg.linear().x(),-1.,1.)'
 NEW='std::clamp(msg.linear().x(),-6./3.6,6./3.6)'
@@ -16,9 +17,9 @@ def modify(source,speed=6):
 
 def prepare(hw,out,speed=6):
     sha=subprocess.check_output(['git','-C',str(hw),'rev-parse','HEAD'],text=True).strip()
-    if sha!=SHA:raise ValueError('wrong hardware revision')
+    if sha!=hardware_sha():raise ValueError('wrong hardware revision')
     def original(path):
-        return subprocess.check_output(['git','-C',str(hw),'show',f'{SHA}:{path}'],text=True)
+        return subprocess.check_output(['git','-C',str(hw),'show',f'{sha}:{path}'],text=True)
     src=original('scripts/tt02_drive_system.cc')
     cmake=original('scripts/drive_build/CMakeLists.txt')
     if cmake.count('../tt02_drive_system.cc')!=1:raise ValueError('unexpected drive build')

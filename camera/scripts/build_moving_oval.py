@@ -2,7 +2,7 @@
 import argparse,copy,importlib.util,json,shutil,subprocess,sys
 from pathlib import Path
 import xml.etree.ElementTree as E
-from build_oval_camera_fixture import HARDWARE_SHA
+from moving_hardware_profile import hardware_sha,configure_ranging
 from build_vehicle_camera_fixture import ROOT,put
 
 def build(hw,out,lane=2,straight=4.,inner_radius=.55):
@@ -10,7 +10,7 @@ def build(hw,out,lane=2,straight=4.,inner_radius=.55):
     if straight not in (4.,15.):raise ValueError('straight must be 4 or 15 m')
     if lane not in (1,2,3):raise ValueError('invalid lane')
     sha=subprocess.check_output(['git','-C',str(hw),'rev-parse','HEAD'],text=True).strip()
-    if sha!=HARDWARE_SHA:raise ValueError('hardware revision mismatch')
+    if sha!=hardware_sha():raise ValueError('hardware revision mismatch')
     for script in ('generate_integrated_model.py','generate_hardware_variants.py','generate_wishbone.py',
                    'generate_full_hardware.py','generate_physics_drive.py','generate_level1_oval.py'):
         subprocess.run([sys.executable,str(hw/'scripts'/script)],cwd=hw,check=True)
@@ -56,15 +56,12 @@ def build(hw,out,lane=2,straight=4.,inner_radius=.55):
     sensor=copy.deepcopy(E.parse(ROOT/'worlds/camera_fixture.sdf').find("world/model[@name='camera_fixture']/link/sensor"))
     sensor.set('name','front_camera');put(sensor,'pose',pose)
     # Preserve dynamics, joints, masses, collisions, track, and original mount.
-    # Other imaging/ranging sensors are not needed for camera-only testing.
     base.remove(old)
-    for link in vehicle.findall('link'):
-        for e in link.findall('sensor'):
-            if e.get('type') in ('gpu_'+'li'+'dar','ray','gpu_ray'):link.remove(e)
+    ranging=configure_ranging(vehicle)
     base.append(sensor)
     out.mkdir(parents=True,exist_ok=True)
     E.indent(tree);tree.write(out/'moving_oval.sdf',encoding='utf-8',xml_declaration=True)
-    meta=dict(hardware_sha=sha,camera_sha=subprocess.check_output(['git','-C',str(ROOT.parent),'rev-parse','HEAD'],text=True).strip(),
+    meta=dict(**ranging,hardware_sha=sha,camera_sha=subprocess.check_output(['git','-C',str(ROOT.parent),'rev-parse','HEAD'],text=True).strip(),
               world=world.get('name'),height_m=.30,pitch_deg=39.,camera_x_m=.1285,
               self_exclusion_m=[.27,.16],mode='MOVING_EXPERIMENTAL',
               fixed_mount_assumption=True,dynamic_occlusion_certified=False,
