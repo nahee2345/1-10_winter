@@ -67,10 +67,28 @@ def clearance(points,k,horizon,cap=None,step=.06):
     result=float(d.min())-MARGIN
     return min(result,cap) if cap is not None else result
 
+def supported_correction(points,k,horizon):
+    """Require observed yellow on both sides along the longer checked arc.
+    This is a local geometry check, not a full stopping-distance certificate.
+    """
+    a=np.asarray(points,float)
+    if a.ndim!=2 or a.shape[1]!=2 or not np.isfinite(a).all():return False
+    for s in (.35,horizon):
+        t=k*s
+        x=s if abs(k)<1e-8 else math.sin(t)/k
+        y=0. if abs(k)<1e-8 else (1-math.cos(t))/k
+        dx=a[:,0]-x;dy=a[:,1]-y
+        u=math.cos(t)*dx+math.sin(t)*dy
+        v=-math.sin(t)*dx+math.cos(t)*dy
+        for side in (-1,1):
+            if np.count_nonzero((np.abs(u)<=.20)&(side*v>=.15)&(side*v<=.85))<4:return False
+    return True
+
 class YellowGuard:
-    def __init__(self,refine=False):
+    def __init__(self,refine=False,*,speed6=False):
         self.refine=bool(refine);self.target=.035 if refine else TARGET
         self.adjusted=0;self.slowed=0;self.stopped=0;self.unobserved=0
+        self.speed6=bool(speed6);self.pace_correction_frames=0
         self.clearance=None;self.reason='NOT_USED'
     def distance(self,points,k,horizon):
         return clearance(points,k,horizon,cap=.12,step=.04) if self.refine else clearance(points,k,horizon)
@@ -108,9 +126,17 @@ class YellowGuard:
         # Keep original plan cap; cautious approach if a correction is needed.
         cap=min(v,.30 if crawl else (1.40 if d>=self.target else .85))
         if crawl:self.reason='YELLOW_SHORT_CRAWL'
-        if abs(q)>=.35:cap=min(cap,curve_speed(q))
+        if abs(q)>=.35:cap=min(cap,curve_speed(q,speed6=self.speed6))
+        # Do not turn a slight, well-observed steering correction into a
+        # fixed 5.04 km/h slowdown. Retain the original cap if uncertain.
+        if self.speed6 and not crawl and d>=self.target and abs(q-k)<=.36+1e-9:
+            h=min(1.10,max(.80,.28+.30*v))
+            if supported_correction(points,q,h) and self.distance(points,q,h)>=.055:
+                candidate=min(v,1.95,curve_speed(q,speed6=True)) if abs(q)>=.35 else min(v,1.95)
+                if candidate>cap:
+                    cap=candidate;self.pace_correction_frames+=1
         if cap<v:self.slowed+=1
         return cap,cap*q,state
     def evidence(self):
         return dict(yellow_guard_adjusted_frames=self.adjusted,yellow_guard_slowed_frames=self.slowed,
-                    yellow_guard_stop_frames=self.stopped,yellow_unobserved_frames=self.unobserved,yellow_guard_target_m=self.target,yellow_guard_refined=self.refine)
+                    yellow_guard_stop_frames=self.stopped,yellow_unobserved_frames=self.unobserved,yellow_guard_target_m=self.target,yellow_guard_refined=self.refine,yellow_pace_correction_frames=self.pace_correction_frames)
