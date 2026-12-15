@@ -31,6 +31,10 @@ jobs:
           TT02_ROS_IMAGE_BACKEND: intra
           ROS_DOMAIN_ID: '76'
           LIBGL_ALWAYS_SOFTWARE: '1'
+          LP_NUM_THREADS: '2'
+          OPENBLAS_NUM_THREADS: '1'
+          OMP_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
           LIGHTING: ${{ inputs.lighting }}
         run: |
           set -eo pipefail

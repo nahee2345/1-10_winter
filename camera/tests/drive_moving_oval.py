@@ -136,7 +136,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                             break
                     else:
                         send_command(handle,0.,0.,0,0)
-                        if count:end='SUPERVISOR_POSE_TIMEOUT';break
+                        # CPU startup can briefly starve the evaluation pose stream.
+                        # Never resume after a pose gap once any motion was accepted.
+                        if count and (not cpu_ci or moving_outputs or time.monotonic()-started>10):end='SUPERVISOR_POSE_TIMEOUT';break
                         time.sleep(.002);continue
                 if not read_frame(handle,rgb.ctypes.data,info,last):
                     if time.monotonic()-last_frame>.25:
