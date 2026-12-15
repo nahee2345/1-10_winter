@@ -25,7 +25,7 @@ class ScriptedTraffic : public gz::sim::System,
      targets.push_back({t->Get<std::string>("name"),std::move(route),s,s,speed});
    }
    if(targets.size()!=3)throw std::runtime_error("expected three targets");
-   advance(targets,0.);
+   advance_traffic(targets,0.);
    truth.open(cfg->Get<std::string>("truth"));
    if(!truth)throw std::runtime_error("cannot open truth");
    truth<<"sim_s,name,station_m,x,y,yaw_rad,speed_mps,center_station_m\n";
@@ -39,7 +39,7 @@ class ScriptedTraffic : public gz::sim::System,
    std::array<double,3> total{};
    // Subdivide even if the simulation advances by an unusually large step.
    for(double rem=dt;rem>1e-9;){
-     double step=std::min(rem,.01);rem-=step;auto ds=advance(targets,step);
+     double step=std::min(rem,.01);rem-=step;auto ds=advance_traffic(targets,step);
      for(int i=0;i<3;++i){auto &t=targets[i];t.s=Route::wrap(t.s+ds[i],t.route.length());total[i]+=ds[i];}
    }
    gz::sim::World w(world);const bool log=logAt<0||now-logAt>=.1;

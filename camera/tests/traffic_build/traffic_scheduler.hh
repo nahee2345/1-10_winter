@@ -55,7 +55,7 @@ inline bool merging(const Target &a,const Target &b,double c){
  }
  return false;
 }
-inline std::array<double,3> advance(const std::vector<Target>& t,double dt){
+inline std::array<double,3> advance_traffic(const std::vector<Target>& t,double dt){
  if(t.size()!=3||dt<0||dt>.025)throw std::runtime_error("invalid traffic step");
  std::array<Pose,3> p;std::array<double,3> ds{};
  const double len=t[0].route.centerLength();
