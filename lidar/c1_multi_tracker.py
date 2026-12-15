@@ -119,6 +119,13 @@ def self_test():
     out=tr.update(f(.1,(1.,0.)))
     assert ids.issubset({t.id for t in out}) and len(out)==3
     assert tr.update(f(.8))==()
+    # Fourteen distributed vehicles; reversed measurement order must not
+    # change IDs in this unambiguous synthetic motion.
+    tr=MultiTracker()
+    pts=[(1.+(i//3)*.7,(i%3-1)*.45) for i in range(14)]
+    old=tr.update(f(0.,*pts))
+    new=tr.update(f(.1,*[(x+.1,y) for x,y in reversed(pts)]))
+    assert len(new)==14 and [t.id for t in new]==[t.id for t in reversed(old)]
     tr=MultiTracker()
     out=tr.update(f(0.,*((i*.5,0.) for i in range(65))))
     assert tr.overloaded and len(out)==65
