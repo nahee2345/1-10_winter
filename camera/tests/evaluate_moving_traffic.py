@@ -32,7 +32,7 @@ def evaluate(root):
     if not np.isfinite(np.column_stack((ts,x,y,h))).all() or np.any(np.diff(ts)<=0):
         return dict(status='FAIL',reason='invalid target truth')
     begin,end=int(cmd[0]['stamp_ns'])/1e9,int(cmd[-1]['stamp_ns'])/1e9
-    gaps=[];longitudinal=[];times=[];relative=[];ego_xy=[];target_xy=[]
+    gaps=[];longitudinal=[];times=[];relative=[];ego_xy=[];target_xy=[];ego_yaw=[];target_yaw=[]
     front,rear,half=(float(fixture[k]) for k in ('front_extent_m','rear_extent_m','half_width_m'))
     for r in p:
         s=int(r['stamp_ns'])/1e9
@@ -42,7 +42,7 @@ def evaluate(root):
         eh=math.atan2(2*(qw*qz+qx*qy),1-2*(qy*qy+qz*qz))
         tx,ty,th=np.interp(s,ts,x),np.interp(s,ts,y),np.interp(s,ts,h)
         gaps.append(separation(ex,ey,eh,tx,ty,th,front,rear,half));times.append(s)
-        ego_xy.append((ex,ey));target_xy.append((tx,ty))
+        ego_xy.append((ex,ey));target_xy.append((tx,ty));ego_yaw.append(eh);target_yaw.append(th)
         if math.cos(eh-th)>.85 and math.hypot(tx-ex,ty-ey)<6:
             longitudinal.append((tx-ex)*math.cos(th)+(ty-ey)*math.sin(th))
             relative.append((s,longitudinal[-1],-(tx-ex)*math.sin(th)+(ty-ey)*math.cos(th),math.atan2(math.sin(eh-th),math.cos(eh-th)),ex,ey))
@@ -100,6 +100,13 @@ def evaluate(root):
         else:return_since=None;prev_return=None
     coverage=times[0]-begin<=.25 and end-times[-1]<=.25 and max(np.diff(times))<=.25 and max(np.diff(ts))<=.25
     safe=min(gaps)>=.10
+    # Retain the worst aligned geometry and nearby commands for offline diagnosis.
+    j=int(np.argmin(gaps));t_min=times[j]
+    detail=dict(sim_s=t_min,clearance_lower_bound_m=float(gaps[j]),rectangle_overlap=bool(gaps[j]<0.),
+                ego_xy=list(ego_xy[j]),target_xy=list(target_xy[j]),ego_yaw_rad=ego_yaw[j],target_yaw_rad=target_yaw[j],
+                road_station_m=float(station[j]) if track.is_file() else None,
+                commands=[{k:r.get(k) for k in ('sequence','stamp_ns','state','speed','yaw_rate','branch_reason','merge_reseed_reason','overtake_phase','overtake_reason','lidar_reason','lidar_age_ms','pre_lidar_speed_mps')} for r in cmd if abs(int(r['stamp_ns'])/1e9-t_min)<=.5])
+    (root/'minimum_clearance_diagnostic.json').write_text(json.dumps(detail,indent=2))
     # No PASS without actual overtaking and independently confirmed safety.
     required_two=run.get('required_laps',2)==2
     termination_ok=lap_verified if required_two else run.get('end')=='TIME_LIMIT'
