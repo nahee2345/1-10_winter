@@ -2,7 +2,7 @@
 # Stage73 baseline, native Gazebo transport only; no ROS nodes or topic bridge.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-unset TT02_ROS2 TT02_CPU_CI TT02_DIRECT_DIAGNOSTIC TT02_ROS_IMAGE_BACKEND TT02_CORRIDOR_CONTROL TT02_STAGE75 TT02_STAGE77 TT02_WIDE_RANGE TT02_BATCH_ROOT TT02_TRAFFIC_CASE TT02_TRAFFIC_MOVING
+unset TT02_ROS2 TT02_CPU_CI TT02_DIRECT_DIAGNOSTIC TT02_ROS_IMAGE_BACKEND TT02_CORRIDOR_CONTROL TT02_STAGE75 TT02_STAGE77 TT02_WIDE_RANGE TT02_BATCH_ROOT TT02_TRAFFIC_CASE TT02_TRAFFIC_MOVING TT02_EXPERIMENTAL_OVERTAKE
 export TT02_VARIABLE_BRANCH=1 TT02_BOUNDARY_CONTROL=1
 export TT02_DIRECT_REFINE="${TT02_DIRECT_REFINE:-12}"
 case "$TT02_DIRECT_REFINE" in 0|1|2|3|4|5|6|7|8|9|10|11|12) ;; *) echo 'TT02_DIRECT_REFINE must be 0 through 12' >&2;exit 2;; esac
@@ -23,7 +23,7 @@ case "${1:-normal}" in
   all) exec bash camera/tests/run_variable_four_maps.sh ;;
   traffic-moving)
     [[ "$TT02_LIDAR_CONTROL" == 1 ]] || { echo 'traffic requires active C1 guard' >&2;exit 2; }
-    export TT02_TRAFFIC_CASE=same TT02_TRAFFIC_MOVING=1
+    export TT02_TRAFFIC_CASE=same TT02_TRAFFIC_MOVING=1 TT02_EXPERIMENTAL_OVERTAKE=1
     exec bash camera/tests/run_track100m.sh normal two-laps fast ;;
   traffic-same|traffic-adjacent)
     [[ "$TT02_LIDAR_CONTROL" == 1 ]] || { echo 'traffic requires active C1 guard' >&2;exit 2; }

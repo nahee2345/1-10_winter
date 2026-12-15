@@ -8,14 +8,14 @@
 <section><h2>03 원본 + LiDAR 감지</h2><div class="empty">LiDAR 통합팀 연결 대기<br>미연결 데이터를 표시하지 않습니다.</div></section>
 <section><h2>04 근거리 인식 · 흰선 추종</h2><img id="near_paths" alt="차선 인식 대기"><small>실제 검출 마스크 및 현재 제어에 사용된 경로</small></section>
 <section><h2>05 원거리 인식 · 합류 / 분기</h2><img id="wide_paths" alt="원거리 경로 대기"><small>현재 추종 흰선과 확인된 좌우 인접 흰선</small></section>
-<section><h2>06 추월 / 복귀 경로</h2><div class="empty">추월 알고리즘 미연결<br>임의 후보 경로를 생성하지 않습니다.</div></section>
+<section><h2>06 추월 / 복귀 경로</h2><img id="overtake_path" alt="실험 추월 경로 대기"><small>단일 이동 차량 가상 시험 전용 · 후방 안전 미검증</small></section>
 </div>
 <div class="legend"><span class="green">━ 실제 선택 흰선</span><span class="blue">━ 좌측 인접 흰선</span><span class="pink">━ 우측 인접 흰선</span><span class="yellow">━ 노란 경계</span><span class="orange">━ 최종 조향 명령 원호</span><span>━ 기타 / 미분류 흰선</span></div>
-<div class="status" id="details"></div><footer>속도·조향각은 명령값. 좌우는 차량 기준, 고정 글로벌 차선 번호 아님. 오렌지 원호는 순간 명령 곡률의 0.8m 예측. 화면은 별도 프로세스이며 프레임 누락 가능. 실제 추월 및 LiDAR 융합은 통합팀 범위.</footer>
+<div class="status" id="details"></div><footer>속도·조향각은 명령값. 좌우는 차량 기준, 고정 글로벌 차선 번호 아님. 오렌지 원호는 순간 명령 곡률의 0.8m 예측. 화면은 별도 프로세스이며 프레임 누락 가능. 추월 경로는 단일 차량 가상 시험의 실제 후보만 표시하며, 실차 후방 안전은 미검증.</footer>
 <script>
 const $=id=>document.getElementById(id);
 const stats=[["최종 목표 속도","target_kmh"," km/h",2],["카메라 목표 속도","camera_target_kmh"," km/h",2],["등가 조향각","steering_deg","°",1],["입력 FPS (추정)","input_fps","",1],["제어 FPS","control_fps","",1],["표시 FPS","display_fps","",1],["연산 시간","processing_ms"," ms",1],["프레임 지연","frame_age_ms"," ms",1]];
-const details=[["카메라 상태","camera_state"],["기존 LiDAR 제어 사유","lidar_reason"],["제어 모드","mode"],["제어 판단","reason"],["합류/분기","branch_reason"],["경로 복구","reseed_reason"],["직선 추정 오차 (cm)","fit_offset_m",100],["방향 오차 (°)","fit_heading_rad",180/Math.PI],["관측 거리 (m)","preview_m",1],["조향 목표 거리 (m)","lookahead_m",1],["속도 상한 (km/h)","speed_limit_kmh",1],["예측 노란선 여유 (mm)","yellow_clearance_m",1000],["경계 보정","yellow_reason"],["명령 수락","accepted"],["모니터 누락","monitor_skipped",1]];
+const details=[["카메라 상태","camera_state"],["기존 LiDAR 제어 사유","lidar_reason"],["실험 추월 상태","overtake_reason"],["제어 모드","mode"],["제어 판단","reason"],["합류/분기","branch_reason"],["경로 복구","reseed_reason"],["직선 추정 오차 (cm)","fit_offset_m",100],["방향 오차 (°)","fit_heading_rad",180/Math.PI],["관측 거리 (m)","preview_m",1],["조향 목표 거리 (m)","lookahead_m",1],["속도 상한 (km/h)","speed_limit_kmh",1],["예측 노란선 여유 (mm)","yellow_clearance_m",1000],["경계 보정","yellow_reason"],["명령 수락","accepted"],["모니터 누락","monitor_skipped",1]];
 let last=null,times=[],busy=false;
 function val(v,mul){return v==null?"—":typeof v==="number"?(v*(mul||1)).toFixed(2):String(v)}
 function text(el,value){el.textContent=value}
@@ -23,12 +23,12 @@ function init(){for(const [label,id] of stats){let e=document.createElement("div
 async function loop(){
  try{
   let r=await fetch("/frame",{cache:"no-store"}),m=await r.json();
-  if(m.sequence==null){text($("state"),"데이터 대기 / STALE");for(const [,id] of stats)text($("s_"+id),"—");for(const [label,id] of details)text($("d_"+id),label+": —");for(const id of ["original","near","wide","near_paths","wide_paths"])$(id).removeAttribute("src");last=null;times=[]}
+  if(m.sequence==null){text($("state"),"데이터 대기 / STALE");for(const [,id] of stats)text($("s_"+id),"—");for(const [label,id] of details)text($("d_"+id),label+": —");for(const id of ["original","near","wide","near_paths","wide_paths","overtake_path"])$(id).removeAttribute("src");last=null;times=[]}
   else if(m.wall!==last){
    // Decode every panel before presenting this camera sequence.
    const ims=Object.entries(m.images).map(([id,b64])=>{let im=new Image();im.src="data:image/jpeg;base64,"+b64;return [id,im]});
    await Promise.all(ims.map(([,im])=>im.decode()));for(const [id,im] of ims)if($(id))$(id).src=im.src;
-   last=m.wall;let now=performance.now();times.push(now);times=times.filter(x=>now-x<1000);m.display_fps=times.length;
+   if(!m.images.overtake_path)$("overtake_path").removeAttribute("src");last=m.wall;let now=performance.now();times.push(now);times=times.filter(x=>now-x<1000);m.display_fps=times.length;
    text($("state"),m.state+" · #"+m.sequence);
    for(const [label,id,unit,prec] of stats)text($("s_"+id),m[id]==null?"—":Number(m[id]).toFixed(prec)+unit);
    for(const [label,id,mul] of details)text($("d_"+id),label+": "+val(m[id],mul));

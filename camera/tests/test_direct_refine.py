@@ -370,6 +370,24 @@ class RefineTests(unittest.TestCase):
         g.points=np.array([[1.2,.45]])
         self.assertEqual(g.apply(.8,0.,'TRACKING',.05,.05,previous_speed=1.5),
                          (.8,0.,'TRACKING'))
+    def test_single_target_trial_selects_clear_adjacent_guide(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        x=np.linspace(.30,2.4,100)
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist())
+        follow=np.column_stack((x,np.zeros_like(x)))
+        yx=np.linspace(.2,1.55,100)
+        yellow=np.vstack([np.column_stack((yx,np.full_like(yx,y))) for y in (-.225,.675)])
+        g=C1FollowGuard();g.valid=True
+        g.points=np.column_stack((np.full(9,2.3),np.linspace(-.125,.125,9)))
+        def call(t,age=.05):
+            return t.update(1.2,0.,'TRACKING',stamp=1000000000,wide=[guide(0.),guide(.45)],
+                    follow=follow,yellow=yellow,guard=g,age=age,delta=.05,previous_speed=1.0)
+        t=SingleTargetOvertakeTrial();v,w,state=call(t)
+        self.assertEqual(t.phase,'CHANGING');self.assertGreater(v,0.);self.assertGreater(w,0.)
+        self.assertEqual(call(t,.25),(0.,0.,'OVERTAKE_WAIT'))
+        t=SingleTargetOvertakeTrial();g.points=np.vstack((g.points,[[1.2,.45]]))
+        self.assertEqual(call(t),(1.2,0.,'TRACKING'));self.assertEqual(t.phase,'FOLLOW')
     def test_moving_traffic_clearance_geometry(self):
         from evaluate_moving_traffic import separation
         self.assertAlmostEqual(separation(0,0,0,.5985,0,0,.3785,.1215,.125),.10)

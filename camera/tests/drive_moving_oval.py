@@ -65,13 +65,19 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         if not lib.bridge_enable_lidar(handle):
             lib.bridge_close(handle);proc.close();raise RuntimeError('native lidar subscription failed')
         lidar_stats=(C.c_int64*6)()
-    lidar_guard=None;lidar_last_diagnostic=None
+    lidar_guard=None;lidar_last_diagnostic=None;overtake_trial=None
     lidar_control=os.environ.get('TT02_LIDAR_CONTROL','0')=='1'
     if lidar_control:
         if not lidar_enabled or direct_refine not in (11,12) or not stage71:
             lib.bridge_close(handle);proc.close();raise ValueError('lidar control requires C1 R11/R12 Stage71')
         from c1_follow_guard import C1FollowGuard
         lidar_guard=C1FollowGuard()
+        if os.environ.get('TT02_EXPERIMENTAL_OVERTAKE')=='1':
+            fixture=json.loads((root/'traffic_fixture.json').read_text())
+            if os.environ.get('TT02_TRAFFIC_MOVING')!='1' or fixture.get('target_count')!=1 or fixture.get('target_static') is not False:
+                raise ValueError('overtake trial is only for the single moving Gazebo target')
+            from single_target_overtake_trial import SingleTargetOvertakeTrial
+            overtake_trial=SingleTargetOvertakeTrial()
         lib.bridge_read_lidar.argtypes=[C.c_void_p,C.POINTER(C.c_double),C.POINTER(C.c_double),C.POINTER(C.c_int64),C.c_int64]
         lib.bridge_read_lidar.restype=C.c_int
         scan_ranges=(C.c_double*500)();scan_angles=(C.c_double*2)();scan_info=(C.c_int64*3)()
@@ -183,6 +189,20 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                 traffic_scan_log.write(json.dumps(dict(stamp_ns=int(scan_info[1]),valid=lidar_guard.valid,points_m=lidar_guard.points.tolist()),allow_nan=False)+'\n')
                         age_s=scan_info[2]/1e9;delta_s=(stamp-scan_info[1])/1e9
                         lidar_age_ms=age_s*1000
+                    if overtake_trial is not None:
+                        v,w,state=overtake_trial.update(v,w,state,stamp=stamp,wide=wp,
+                            follow=controller.follow_points,yellow=yellow,guard=lidar_guard,
+                            age=age_s,delta=delta_s,previous_speed=previous_speed)
+                        controller.trial_overtake_path=overtake_trial.path
+                        controller.trial_overtake_reason=overtake_trial.reason
+                        if overtake_trial.phase!='FOLLOW':
+                            controller.mode_reason=overtake_trial.reason
+                            if v>0 and overtake_trial.path is not None:
+                                controller.follow_points=overtake_trial.path[8:]
+                                v,w,state=yellow_guard.apply(v,w,state,yellow)
+                                # A guard adjustment is not a validated lane-change path.
+                                if yellow_guard.reason!='YELLOW_CLEAR':
+                                    v=w=0.;state='OVERTAKE_WAIT'
                     v,w,state=lidar_guard.apply(v,w,state,age_s,delta_s,controller.follow_points,previous_speed)
                     controller.speed=v
                     if branch_control is not None:branch_control.v=v
@@ -255,6 +275,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     else:result.update(lidar_scan_status='NOT_ENABLED')
     result.update(lidar_control_enabled=False,lidar_lane_change_allowed=False)
     if lidar_guard is not None:result.update(lidar_guard.evidence())
+    if overtake_trial is not None:result.update(overtake_trial.evidence())
     wall=(output_end-output_start)/1e9 if output_start is not None else None
     sim=(last_output_stamp-first_output_stamp)/1e9 if first_output_stamp is not None and last_output_stamp is not None else None
     fps=moving_outputs/wall if wall and wall>0 else None
