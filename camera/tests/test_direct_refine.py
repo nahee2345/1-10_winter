@@ -819,6 +819,22 @@ class RefineTests(unittest.TestCase):
         world=E.fromstring('<world><model name="tt02_bumperless"><pose>0 0 .0355 0 0 0</pose></model></world>')
         with self.assertRaises(ValueError):
             append_target(world,world.find('model'),[row[:8]+(row[4],0.)],'adjacent')
+    def test_scan_recovery_requires_distinct_fresh_scans(self):
+        from c1_follow_guard import C1FollowGuard,ScanRecoveryGate
+        g=C1FollowGuard();g.valid=True;g.seq=1
+        gate=ScanRecoveryGate()
+        self.assertEqual(gate.update(0.,g,.05,.05),'READY')
+        self.assertEqual(gate.update(.1,g,.21,.05),'LOST')
+        g.seq=2
+        self.assertEqual(gate.update(.2,g,.01,.01),'WAIT')
+        self.assertEqual(gate.update(.32,g,.13,.13),'WAIT')
+        self.assertEqual(gate.update(.33,g,.21,.05),'LOST')
+        g.seq=3
+        self.assertEqual(gate.update(.4,g,.01,.01),'WAIT')
+        g.seq=4
+        self.assertEqual(gate.update(.51,g,.02,.02),'RECOVERED')
+        self.assertEqual(gate.update(.52,g,.03,.03),'READY')
+        self.assertEqual((gate.events,gate.recovered),(1,1))
     def test_speed6_requires_fresh_quiet_observation(self):
         from c1_follow_guard import C1FollowGuard,PaceEligibility
         g=C1FollowGuard();g.valid=True
