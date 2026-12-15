@@ -12,5 +12,17 @@ cleanup(){ kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || tru
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+ready=0
+for _ in {1..50}; do
+    kill -0 "$pid" 2>/dev/null || break
+    if python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8765/health", timeout=.3).read()' 2>/dev/null; then
+        ready=1; break
+    fi
+    sleep .1
+done
+[[ "$ready" == 1 ]] && kill -0 "$pid" 2>/dev/null || { echo 'Monitor startup failed: check port 8765 and Python errors' >&2; exit 1; }
 echo 'Open http://127.0.0.1:8765'
+if [[ "${TT02_MONITOR_OPEN:-1}" == 1 ]] && command -v xdg-open >/dev/null; then
+    xdg-open http://127.0.0.1:8765 >/dev/null 2>&1 &
+fi
 bash camera/tests/run_camera_direct.sh "${1:-normal}"
