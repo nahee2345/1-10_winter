@@ -23,7 +23,7 @@ for lighting in ('normal','bright','dark','mixed'):
         merge_raw_frames=r.get('merge_raw_frames'),merge_near_only_frames=r.get('merge_near_only_frames'),
         merge_3_to_2_uncertain=(((r.get('transition_controls') or {}).get('3_to_2') or {}).get('states') or {}).get('CENTRAL_PATH_UNCERTAIN',0) if r.get('transition_controls') is not None else None,
         merge_2_to_1_uncertain=(((r.get('transition_controls') or {}).get('2_to_1') or {}).get('states') or {}).get('CENTRAL_PATH_UNCERTAIN',0) if r.get('transition_controls') is not None else None,
-        first_lap_seconds=r.get('first_lap_seconds'),yellow_clearance_mm=r['min_yellow_clearance_m']*1000 if r.get('min_yellow_clearance_m') is not None else None,
+        first_lap_seconds=r.get('first_lap_seconds'),observed_trial_seconds=r.get('observed_trial_seconds'),first_lap_under_60s=r.get('first_lap_under_60s'),two_lap_under_120s=r.get('two_lap_under_120s'),straight_boost_planned_frames=r.get('straight_boost_planned_frames'),yellow_clearance_mm=r['min_yellow_clearance_m']*1000 if r.get('min_yellow_clearance_m') is not None else None,
         merge_3_to_2_kmh=(tr.get('3_to_2') or {}).get('mean_kmh'),merge_2_to_1_kmh=(tr.get('2_to_1') or {}).get('mean_kmh'),
         split_1_to_3_kmh=(tr.get('1_to_3') or {}).get('mean_kmh'),
         termination=r.get('termination'),reason=r.get('reason')))

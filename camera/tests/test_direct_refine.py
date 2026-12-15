@@ -3,7 +3,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import numpy as np
 from yellow_envelope_control import clearance,YellowGuard
-from stage71_camera_control import straight_curvature,straight_error_cap,straight_predictive_cap,straight_r9_cap,MAX_SPEED
+from stage71_camera_control import straight_curvature,straight_error_cap,straight_predictive_cap,straight_r9_cap,straight_r10_accel,MAX_SPEED
 from stage60_camera_control import MAX_K
 from direct_receiver_fps import input_metrics
 from merge_raw_recovery import trace_raw,raw_merge_candidate
@@ -286,6 +286,36 @@ class RefineTests(unittest.TestCase):
             self.assertLess(old,MAX_SPEED)
             self.assertAlmostEqual(straight_r9_cap(sign*.025,sign*.04,MAX_SPEED)[0],6.5/3.6)
             self.assertAlmostEqual(straight_predictive_cap(sign*.025,sign*.04,MAX_SPEED)[0],6.5/3.6)
+    def test_r10_accel_gates_and_symmetry(self):
+        self.assertAlmostEqual(straight_r10_accel(.005,.005,.05,2.5,True,True),2.2)
+        for args in ((.02,0.,0.,2.5,True,True),(0.,math.radians(2.5),0.,2.5,True,True),
+                     (0.,0.,.2,2.5,True,True),(0.,0.,0.,1.79,True,True),
+                     (0.,0.,0.,2.5,False,True),(0.,0.,0.,2.5,True,False)):
+            self.assertAlmostEqual(straight_r10_accel(*args),1.5)
+        for off in (0.,.01,.015,.02,.04):
+            for h in (0.,.02,.05):
+                a=straight_r10_accel(off,h,.05,2.5,True,True)
+                self.assertGreaterEqual(a,1.5);self.assertLessEqual(a,2.2)
+                self.assertEqual(a,straight_r10_accel(-off,-h,-.05,2.5,True,True))
+                self.assertEqual(straight_curvature(off,h,1.2,10),straight_curvature(off,h,1.2,9))
+    def test_r10_integrated_straight_ramp_and_stop(self):
+        def p(end):
+            x=np.linspace(.29,end,120)
+            return dict(points_xy_m=np.column_stack((x,np.zeros_like(x))).tolist(),length_m=end-.29)
+        near=p(.95);wide=p(3.3)
+        c=BranchControl(Stage71Controller(refine=10),enhanced=True,merge_fast=True,reseed=True,common_prefix=True,near_only=True,raw_merge=True)
+        for i in range(1,45):
+            old=c.base.speed
+            v,w,state=c.update([near],MAX_SPEED,[wide],i*17_000_000,boundary_visible=True)
+            self.assertLessEqual(v,c.base.speed_limit_mps+1e-9)
+            self.assertLessEqual(v,old+2.2*.017+(.03*2.2 if i==1 else 0)+1e-9)
+        self.assertGreater(c.base.straight_boost_planned_frames,0)
+        old=c.base.speed
+        v,w,state=c.update([near],MAX_SPEED,[wide],45*17_000_000,boundary_visible=False)
+        self.assertLessEqual(v,old+1.5*.017+1e-9)
+        self.assertEqual(c.base.accel_limit_mps2,1.5)
+        v,w,state=c.update([],MAX_SPEED,[],46*17_000_000,boundary_visible=False)
+        self.assertEqual(v,0.);self.assertEqual(w,0.)
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')
