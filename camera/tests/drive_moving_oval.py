@@ -65,7 +65,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         if not lib.bridge_enable_lidar(handle):
             lib.bridge_close(handle);proc.close();raise RuntimeError('native lidar subscription failed')
         lidar_stats=(C.c_int64*6)()
-    lidar_guard=None;lidar_last_diagnostic=None;overtake_trial=None
+    lidar_guard=None;lidar_last_diagnostic=None;overtake_trial=None;last_maneuver_log=None
     lidar_control=os.environ.get('TT02_LIDAR_CONTROL','0')=='1'
     if lidar_control:
         if not lidar_enabled or direct_refine not in (11,12) or not stage71:
@@ -122,7 +122,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                 cv2.imwrite(str(root/'boundary_wide.png'),overlay(scales[1]['im'],scales[1]['paths']['paths'],wide.resolution))
                                 cv2.imwrite(str(root/'boundary_yellow_near.png'),scales[0]['result']['yellow'])
                                 cv2.imwrite(str(root/'boundary_yellow_wide.png'),scales[1]['result']['yellow'])
-                                (root/'boundary_paths.json').write_text(json.dumps(dict(near=paths,wide=scales[1]['paths']['paths'],pose=list(pose),stamp=stamp,yellow_guard_reason=yellow_guard.reason if yellow_guard is not None else None,yellow_predicted_clearance_m=yellow_guard.clearance if yellow_guard is not None else None),indent=2))
+                                (root/'boundary_paths.json').write_text(json.dumps(dict(near=paths,wide=scales[1]['paths']['paths'],pose=list(pose),stamp=stamp,yellow_guard_reason=yellow_guard.reason if yellow_guard is not None else None,yellow_predicted_clearance_m=yellow_guard.clearance if yellow_guard is not None else None,overtake_phase=getattr(overtake_trial,'phase',None),overtake_reason=getattr(overtake_trial,'reason',None),overtake_fit=getattr(overtake_trial,'last_fit',None),overtake_path=getattr(overtake_trial,'path',None).tolist() if getattr(overtake_trial,'path',None) is not None else None),indent=2))
                             break
                     else:
                         lib.bridge_command(handle,0.,0.,0,0)
@@ -232,6 +232,11 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 else:loss+=1
                 writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),yellow_guard.clearance if yellow_guard is not None else None,yellow_guard.reason if yellow_guard is not None else None,guard_ms,rx_last[1],getattr(controller,'error_cap_mps',None),getattr(controller,'predicted_offset_m',None),getattr(branch_control,'reason',None),getattr(branch_control,'reseed_reason',None),pre_yellow_speed,pre_lidar_speed,lidar_guard.reason if lidar_guard is not None else None,lidar_guard.gap if lidar_guard is not None else None,lidar_guard.cap if lidar_guard is not None else None,lidar_age_ms,getattr(overtake_trial,'phase',None),getattr(overtake_trial,'reason',None),getattr(overtake_trial,'front_proxy',None)])
                 count+=1
+                if overtake_trial is not None:
+                    key=(overtake_trial.phase,overtake_trial.reason,state)
+                    if key!=last_maneuver_log:
+                        print('maneuver_event',count,*key,'speed',v,'fit',overtake_trial.last_fit,'yellow_arc_clearance',overtake_trial.guard_clearance,flush=True)
+                        last_maneuver_log=key
                 if count%(120 if fast_path else 30)==1:
                     mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
                     cv2.imwrite(str(root/'latest_camera.jpg'),im)
