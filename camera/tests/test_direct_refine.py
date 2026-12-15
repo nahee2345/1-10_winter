@@ -486,6 +486,27 @@ class RefineTests(unittest.TestCase):
             self.assertEqual(t.phase,'MERGE_FOLLOW')
         for i in range(9,12):call(i,[guide(0.),guide(-.45)])
         self.assertEqual(t.phase,'FOLLOW');self.assertEqual(t.merge_released,1)
+    def test_predicted_lateral_margin_and_sensor_pause(self):
+        from c1_follow_guard import C1FollowGuard,swept_gap
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        g=C1FollowGuard();g.valid=True;g.points=np.array([[1.2,.20]])
+        self.assertIsNone(swept_gap(g.points,0.,2.))
+        self.assertIsNotNone(swept_gap(g.points,0.,2.,lateral_pad=.125))
+        self.assertEqual(g.apply(.8,0.,'TRACKING',.05,.05,previous_speed=1.5),
+                         (0.,0.,'LIDAR_OBSTACLE_STOP'))
+        g.points=np.array([[1.2,.325]])
+        self.assertEqual(g.apply(.8,0.,'TRACKING',.05,.05,previous_speed=1.5),
+                         (.8,0.,'TRACKING'))
+        t=SingleTargetOvertakeTrial(target_count=3)
+        t.phase='CHANGING';t.last_stamp=1000000000
+        t.path=np.array([[0.,0.],[1.,.45]])
+        t.last_fit=(.45,0.);t.front_proxy=-1.;t.completion_pending=True;t.centered_time=.34
+        t.pause_for_sensor_loss()
+        self.assertEqual(t.phase,'MERGE_FOLLOW');self.assertIsNone(t.path)
+        self.assertIsNone(t.front_proxy);self.assertIsNone(t.last_fit)
+        self.assertFalse(t.completion_pending);self.assertEqual(t.centered_time,0.)
+        t.confirm_command(True,1.,'TRACKING',.1)
+        self.assertEqual(t.changed,0)
     def test_observed_side_clearance_stops_even_without_forward_conflict(self):
         from c1_follow_guard import C1FollowGuard
         g=C1FollowGuard();g.valid=True
