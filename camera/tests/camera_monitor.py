@@ -1,11 +1,11 @@
 """Local camera-only monitoring server. Encoding runs outside control process."""
-import argparse,base64,json,signal,threading,time,sys
+import argparse,base64,json,signal,threading,time,sys,traceback
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import cv2,numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 from camera_monitor_io import CameraReader
-lock=threading.Lock();stop=threading.Event();latest=None
+lock=threading.Lock();stop=threading.Event();latest=None;worker_error=None
 COLORS={"current_match":(120,230,100),"left":(240,170,70),"right":(200,110,240),"unknown":(220,220,220)}
 def overlay(img,white,yellow,paths,selected,res,k):
     a=img.copy()
@@ -45,10 +45,22 @@ def worker(path,max_fps):
             with lock:latest=(payload,m["wall"])
             stop.wait(max(0.,1/max_fps-(time.monotonic()-started)))
     finally:reader.close()
+def supervise(path,fps):
+    global worker_error
+    while not stop.is_set():
+        try:worker(path,fps)
+        except Exception as exc:
+            with lock:worker_error=str(exc)
+            traceback.print_exc()
+            stop.wait(.5)
+        else:break
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path=="/":
             data=Path(__file__).with_name("camera_monitor.html").read_bytes();typ="text/html; charset=utf-8"
+        elif self.path=="/health":
+            with lock:err=worker_error
+            data=json.dumps(dict(server="ok",worker_error=err)).encode();typ="application/json"
         elif self.path=="/frame":
             with lock:value=latest
             data=value[0] if value and time.monotonic()-value[1]<.75 else b"{}";typ="application/json"
@@ -63,9 +75,9 @@ def main():
     if not 1<=a.fps<=60:p.error("fps must be 1..60")
     server=ThreadingHTTPServer(("127.0.0.1",8765),Handler);server.timeout=.2
     signal.signal(signal.SIGTERM,lambda *_:stop.set());signal.signal(signal.SIGINT,lambda *_:stop.set())
-    t=threading.Thread(target=worker,args=(a.file,a.fps),daemon=True);t.start()
+    t=threading.Thread(target=supervise,args=(a.file,a.fps),daemon=True);t.start()
     print("Camera monitor: http://127.0.0.1:8765",flush=True)
     try:
-        while not stop.is_set() and t.is_alive():server.handle_request()
+        while not stop.is_set():server.handle_request()
     finally:stop.set();server.server_close();t.join(timeout=2)
 if __name__=="__main__":main()
