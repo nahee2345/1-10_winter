@@ -11,7 +11,8 @@ from c1_core import Scan, MIN_RANGE, MAX_RANGE, CAR_WIDTH, FRONT_EXTENT, REAR_EX
 from c1_tracking import Pose, Tracker, ScanFrame, Cluster, decode, blocked, DEFAULT_MASK, SENSOR_X, MAX_SCAN_AGE
 
 O=Pose(0.,0.,0.)
-SECTOR_COUNT=36
+SECTOR_COUNT=360
+SECTOR_WIDTH_DEG=360./SECTOR_COUNT
 HORIZON=2.
 PAD=.045
 MAX_RAYS=2048
@@ -47,7 +48,7 @@ def sectors(scan,mask=DEFAULT_MASK,sensor_yaw=0.):
     for i,(hits,missing,bad,masked,near) in enumerate(bins):
         state=('RETURN' if hits else 'MASKED' if masked and not missing and not bad
                else 'UNKNOWN')
-        out.append(Sector(i*10.,(i+1)*10.,hits,missing,bad,masked,near,state))
+        out.append(Sector(i*SECTOR_WIDTH_DEG,(i+1)*SECTOR_WIDTH_DEG,hits,missing,bad,masked,near,state))
     return tuple(out)
 
 def swept_point_ttc(x,y,vx,vy,pad=PAD):
@@ -164,6 +165,9 @@ def self_test():
     r=q.ingest(Scan([inf]*500,-pi,2*pi/500,0.))
     assert r['health']=='DEGRADED' and r['risk']=='UNKNOWN'
     assert r['masked_fraction']>.25
+    assert len(r['sectors'])==360
+    assert r['sectors'][0]['start_deg']==0. and r['sectors'][0]['end_deg']==1.
+    assert r['sectors'][-1]['end_deg']==360.
     assert any(s['state']=='MASKED' for s in r['sectors'])
     assert all(s['state']!='FREE' for s in r['sectors'])
     try:q.ingest(Scan([inf]*500,-pi,2*pi/500,0.))
