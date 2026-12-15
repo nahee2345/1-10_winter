@@ -196,7 +196,9 @@ class SingleTargetOvertakeTrial:
     TARGET_MAX=1.0
     EGO_FACTOR=.80
     RETURN_FRONT_LIMIT=-REAR_EXTENT-.10-.15
-    def __init__(self):
+    def __init__(self,target_count=1):
+        if target_count not in (1,2,3):raise ValueError('invalid scripted target count')
+        self.target_count=target_count
         self.phase='FOLLOW';self.last_fit=None;self.path=None;self.last_stamp=None
         self.centered=0;self.started=0;self.changed=0;self.waited=0
         self.reason='FOLLOW';self.commanded_frames=0
@@ -353,7 +355,15 @@ class SingleTargetOvertakeTrial:
             distinct=any(.32<=-self.side*(q[0]-current[0])<=.58 and abs(q[1]-current[1])<.12 for q in fits)
             if not distinct or abs(current[0])>.10 or abs(current[1])>.15:
                 return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_NO_PARALLEL_LANE')
-            self.last_fit=current;self.progress(current,guard,dt,previous_speed)
+            self.last_fit=current
+            if self.target_count>1:
+                # No single-target command-distance proxy with ambiguous object identity.
+                # Only monitor ordinary tracking, never request a blind return.
+                self.front_proxy=None;self.side_scans=0
+                self.reason='MULTI_PASSING_BASE_TRACKING';self.base_handoff_frames+=1
+                self.phase='FOLLOW';self.retry_after=stamp+500_000_000
+                return v,w,state
+            self.progress(current,guard,dt,previous_speed)
             if self.side_scans>=2 and self.front_proxy is not None and self.front_proxy<=self.RETURN_FRONT_LIMIT:
                 returns=[]
                 for q in fits:
@@ -562,7 +572,8 @@ class SingleTargetOvertakeTrial:
             self.reason='TRIAL_'+self.phase;self.centered_time=0.
     def evidence(self):
         return dict(lidar_lane_change_allowed=bool(self.started),
-            lidar_lane_change_scope='SINGLE_TARGET_GAZEBO_ONLY_NO_REAR_CERTIFICATION',
+            lidar_lane_change_scope='SINGLE_TARGET_GAZEBO_ONLY_NO_REAR_CERTIFICATION' if self.target_count==1 else 'MULTI_TARGET_GAZEBO_FORWARD_ONLY_NO_REAR_CERTIFICATION',
+            scripted_target_count=self.target_count,
             experimental_overtake_started=self.started,experimental_lane_change_completed=self.changed,
             experimental_overtake_commanded_frames=self.commanded_frames,
             experimental_overtake_wait_frames=self.waited,experimental_overtake_phase=self.phase,
@@ -574,5 +585,5 @@ class SingleTargetOvertakeTrial:
             experimental_recovery_identity_expired=self.recovery_identity_expired,experimental_base_handoff_frames=self.base_handoff_frames,experimental_early_base_frames=self.early_base_frames,experimental_near_abort_frames=self.near_abort_frames,experimental_local_guide_recovered=self.local_recovered,
             experimental_blocked_aborts=self.blocked_aborts,experimental_maneuver_aborts=self.handoff_aborts,experimental_merge_entries=self.merge_entries,experimental_merge_follow_frames=self.merge_follow_frames,
             experimental_merge_wait_frames=self.merge_wait_frames,experimental_merge_rearmed=self.merge_released,
-            return_progress_source='SIDE_SCAN_AND_UNVERIFIED_COMMAND_PROXY',
+            return_progress_source='SIDE_SCAN_AND_UNVERIFIED_COMMAND_PROXY' if self.target_count==1 else 'DISABLED_MULTI_TARGET',
             return_allowed=False)
