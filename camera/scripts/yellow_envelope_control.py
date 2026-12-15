@@ -42,24 +42,38 @@ def visible_near_boundary(points):
     a=points[(points[:,0]>=.25)&(points[:,0]<=1.1)&(np.abs(points[:,1])<=.65)]
     return len(a)>=8 and np.ptp(a[:,0])>=.15
 
-def clearance(points,k,horizon):
+def clearance(points,k,horizon,cap=None,step=.06):
     # Constant-curvature candidate rear-axle path, sampled every <= 6cm.
     # Positive clearance is distance outside the rectangle; negative is overlap.
-    s=np.linspace(0.,horizon,max(2,int(math.ceil(horizon/.06))+1))
+    s=np.linspace(0.,horizon,max(2,int(math.ceil(horizon/step))+1))
     t=k*s
     x=s if abs(k)<1e-8 else np.sin(t)/k
     y=np.zeros_like(s) if abs(k)<1e-8 else (1-np.cos(t))/k
-    dx=points[None,:,0]-x[:,None];dy=points[None,:,1]-y[:,None]
     c=np.cos(t)[:,None];sn=np.sin(t)[:,None]
+    if cap is not None:
+        # Exact rejection for all sample clearances below cap. Retain every
+        # point that could be within cap + margin of any swept rectangle.
+        corners=np.array([[X_MIN,-HALF_WIDTH],[X_MIN,HALF_WIDTH],[X_MAX,-HALF_WIDTH],[X_MAX,HALF_WIDTH]])
+        xx=x[:,None]+c*corners[:,0]-sn*corners[:,1]
+        yy=y[:,None]+sn*corners[:,0]+c*corners[:,1]
+        pad=cap+MARGIN
+        keep=(points[:,0]>=xx.min()-pad)&(points[:,0]<=xx.max()+pad)&(points[:,1]>=yy.min()-pad)&(points[:,1]<=yy.max()+pad)
+        points=points[keep]
+        if not len(points):return float(cap)
+    dx=points[None,:,0]-x[:,None];dy=points[None,:,1]-y[:,None]
     u=c*dx+sn*dy;v=-sn*dx+c*dy
     du=np.maximum(X_MIN-u,u-X_MAX);dv=np.abs(v)-HALF_WIDTH
     d=np.hypot(np.maximum(du,0),np.maximum(dv,0))+np.minimum(np.maximum(du,dv),0)
-    return float(d.min())-MARGIN
+    result=float(d.min())-MARGIN
+    return min(result,cap) if cap is not None else result
 
 class YellowGuard:
-    def __init__(self):
+    def __init__(self,refine=False):
+        self.refine=bool(refine);self.target=.035 if refine else TARGET
         self.adjusted=0;self.slowed=0;self.stopped=0;self.unobserved=0
         self.clearance=None;self.reason='NOT_USED'
+    def distance(self,points,k,horizon):
+        return clearance(points,k,horizon,cap=.12,step=.04) if self.refine else clearance(points,k,horizon)
     def apply(self,v,w,state,points):
         self.clearance=None;self.reason='NO_MOVING_PATH'
         if v<=0:return v,w,state
@@ -69,34 +83,34 @@ class YellowGuard:
         k=w/v
         # 0.4-0.8m forward check, not a full braking-distance certificate.
         horizon=float(np.clip(.28+.20*v,.40,.80))
-        current=clearance(points,k,horizon);self.clearance=current
+        current=self.distance(points,k,horizon);self.clearance=current
         self.reason='YELLOW_CLEAR'
-        if current>=TARGET:return v,w,state
+        if current>=self.target:return v,w,state
         # Limited steering changes; no arbitrary branch or blind path extension.
         best=(current,k)
         choices=[k]+[float(np.clip(k+dk,-MAX_K,MAX_K)) for dk in (-.18,.18,-.36,.36,-.54,.54)]
         for q in choices[1:]:
-            d=clearance(points,q,horizon)
+            d=self.distance(points,q,horizon)
             if d>best[0]+.004:best=(d,q)
-            if best[0]>=TARGET:break
+            if best[0]>=self.target:break
         d,q=best;self.clearance=d
         crawl=False
         if d<=0:
             # If the full preview is unsafe, try only a short, observed crawl
             # corridor. Never proceed when the currently observed envelope overlaps.
-            short=[(clearance(points,q,.25),q) for q in choices]
+            short=[(self.distance(points,q,.25),q) for q in choices]
             d,q=max(short,key=lambda item:item[0]);self.clearance=d
-            if d<TARGET:
+            if d<self.target:
                 self.stopped+=1;self.reason='YELLOW_PREDICTED_OVERLAP'
                 return 0.,0.,'YELLOW_PATH_UNSAFE'
             crawl=True
         if q!=k:self.adjusted+=1;self.reason='YELLOW_STEER_GUARD'
         # Keep original plan cap; cautious approach if a correction is needed.
-        cap=min(v,.30 if crawl else (1.40 if d>=TARGET else .85))
+        cap=min(v,.30 if crawl else (1.40 if d>=self.target else .85))
         if crawl:self.reason='YELLOW_SHORT_CRAWL'
         if abs(q)>=.35:cap=min(cap,curve_speed(q))
         if cap<v:self.slowed+=1
         return cap,cap*q,state
     def evidence(self):
         return dict(yellow_guard_adjusted_frames=self.adjusted,yellow_guard_slowed_frames=self.slowed,
-                    yellow_guard_stop_frames=self.stopped,yellow_unobserved_frames=self.unobserved)
+                    yellow_guard_stop_frames=self.stopped,yellow_unobserved_frames=self.unobserved,yellow_guard_target_m=self.target,yellow_guard_refined=self.refine)

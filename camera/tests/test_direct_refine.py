@@ -1,0 +1,51 @@
+import math,sys,unittest
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+import numpy as np
+from yellow_envelope_control import clearance,YellowGuard
+from stage71_camera_control import straight_curvature
+from stage60_camera_control import MAX_K
+from direct_receiver_fps import input_metrics
+
+def line(y,x0=.2,x1=1.2):
+    x=np.linspace(x0,x1,101)
+    return np.column_stack((x,np.full_like(x,y)))
+
+class RefineTests(unittest.TestCase):
+    def test_clearance_pruning_exact_below_cap(self):
+        rng=np.random.default_rng(42)
+        p=rng.uniform([-.3,-1.],[2.,1.],(1200,2))
+        for k in (-MAX_K,-.9,0.,.9,MAX_K):
+            for horizon in (.25,.4,.8):
+                self.assertAlmostEqual(clearance(p,k,horizon,cap=.12,step=.04),
+                                       min(.12,clearance(p,k,horizon,step=.04)),places=12)
+    def test_far_points(self):
+        self.assertEqual(clearance(line(.8),0.,.4,cap=.12,step=.04),.12)
+    def test_clear_command(self):
+        g=YellowGuard(refine=True)
+        self.assertEqual(g.apply(2.,0.,'TRACKING',np.vstack((line(.225),line(-.225)))),(2.,0.,'TRACKING'))
+    def test_both_sides_correction(self):
+        for side in (-1,1):
+            g=YellowGuard(refine=True)
+            v,w,state=g.apply(1.5,0.,'TRACKING',line(side*.15,.65,1.2))
+            self.assertEqual(state,'TRACKING');self.assertGreater(v,0.)
+            self.assertLess(side*w,0.);self.assertLessEqual(abs(w),v*MAX_K)
+    def test_overlap_stop(self):
+        g=YellowGuard(refine=True)
+        self.assertEqual(g.apply(1.,0.,'TRACKING',line(.05,.20,.30)),(0.,0.,'YELLOW_PATH_UNSAFE'))
+    def test_heading_damping(self):
+        for sign in (-1,1):
+            a=straight_curvature(0.,sign*.05,1.2)
+            b=straight_curvature(0.,sign*.05,1.2,True)
+            self.assertGreater(abs(b),abs(a));self.assertGreater(sign*b,0.)
+        self.assertEqual(straight_curvature(.02,0.,1.2,True),straight_curvature(.02,0.,1.2))
+        self.assertLessEqual(abs(straight_curvature(.2,.8,.1,True)),MAX_K)
+    def test_receiver_sequence_span(self):
+        r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
+        self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')
+        r=input_metrics((1,1000000000,1000000000),(61,2200000000,2000000000))
+        self.assertEqual(r['input_fps_wall'],50.);self.assertEqual(r['input_fps_sim'],60.)
+        self.assertEqual(r['input_fps_status'],'FAIL')
+        self.assertEqual(input_metrics(None,None)['input_fps_status'],'FAIL')
+
+if __name__=='__main__':unittest.main()

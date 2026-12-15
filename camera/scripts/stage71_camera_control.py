@@ -29,8 +29,16 @@ def near_fit(a):
     if np.max(np.abs(res))>.018 or abs(offset)>.10 or abs(math.atan(slope))>.20:return None
     return float(offset),math.atan(slope)
 
+def straight_curvature(offset,heading,lookahead,refine=False):
+    e=math.copysign(max(0.,abs(offset)-.003),offset)
+    # Keep lateral restoring gain. Raise heading damping modestly to reduce
+    # overshoot, only for a confirmed straight fit; no new corner law.
+    gain=2.15 if refine else 1.8
+    return float(np.clip(1.6*e/lookahead**2+gain*math.sin(heading)/lookahead,-MAX_K,MAX_K))
+
 class Stage71Controller:
-    def __init__(self):
+    def __init__(self,refine=False):
+        self.refine=bool(refine)
         self.anchor=None;self.recovery=0;self.speed=0.;self.stamp=None
         self.clear_frames=0;self.straight_frames=0;self.stable_time=0.;self.fast_stable_time=0.
         self.straight=False;self.normal=False;self.fast=False;self.hold_s=0.;self.delta=0.;self.last_fit=None
@@ -88,8 +96,8 @@ class Stage71Controller:
         if self.straight and fit is not None:
             self.offset,self.heading=fit;self.last_fit=fit
             self.lookahead_m=float(np.interp(self.speed,[0.,FALLBACK,NORMAL_SPEED,MAX_SPEED],[.85,1.,1.25,1.50]))
-            e=math.copysign(max(0.,abs(self.offset)-.003),self.offset)
-            k0=float(np.clip(1.6*e/self.lookahead_m**2+1.8*math.sin(self.heading)/self.lookahead_m,-MAX_K,MAX_K))
+            k0=straight_curvature(self.offset,self.heading,self.lookahead_m,
+                                  self.refine and not entry and not relaxed)
             goal=math.atan(L*k0)
             if transition:
                 # Blend two CURRENT commands, not the previous corner angle.
