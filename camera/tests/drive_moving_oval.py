@@ -151,6 +151,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                             if pose_wait_since is None:
                                 pose_wait_since=now;pose_wait_events+=1
                                 controller.speed=0.
+                                if speed6:pace_gate=PaceEligibility();controller.speed6=False;yellow_guard.speed6=False
                                 if branch_control is not None:branch_control.v=0.;branch_control.stamp=None
                                 if overtake_trial is not None:
                                     overtake_trial.pause_for_sensor_loss()
@@ -185,6 +186,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 wp=scales[1]['paths']['paths'] if do_wide else []
                 lidar_age_ms=None
                 if lidar_guard is not None:
+                    lidar_read_wall=time.monotonic()
                     got=lib.bridge_read_lidar(handle,scan_ranges,scan_angles,scan_info,lidar_guard.seq)
                     if got<0:
                         # Last native message invalid: cannot reuse the older scan.
@@ -229,6 +231,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 pre_lidar_speed=v
                 camera_state=state
                 if lidar_guard is not None:
+                    # Recheck wall freshness after camera planning; moving the
+                    # scan read earlier must never weaken the final stale gate.
+                    age_s+=max(0.,time.monotonic()-lidar_read_wall)
+                    lidar_age_ms=age_s*1000 if np.isfinite(age_s) else None
                     if state=='RECOVERING_WIDE' and v>0 and controller.follow_points is None and getattr(controller,'monitor_wide',None) is not None:
                         # Current camera recovery path, in rear-axle coordinates.
                         controller.follow_points=np.asarray(controller.monitor_wide,float)+[.1285,0.]
