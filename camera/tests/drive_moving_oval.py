@@ -108,7 +108,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
-            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason','yellow_guard_ms','receiver_arrival_estimate_ns','straight_error_cap_mps','straight_predicted_offset_m','branch_reason','merge_reseed_reason','pre_yellow_speed_mps','pre_lidar_speed_mps','lidar_reason','lidar_gap_m','lidar_cap_mps','lidar_age_ms'])
+            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason','yellow_guard_ms','receiver_arrival_estimate_ns','straight_error_cap_mps','straight_predicted_offset_m','branch_reason','merge_reseed_reason','pre_yellow_speed_mps','pre_lidar_speed_mps','lidar_reason','lidar_gap_m','lidar_cap_mps','lidar_age_ms','overtake_phase','overtake_reason','return_front_proxy_m'])
             while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
                 if monitor is not None:
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
@@ -192,7 +192,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     if overtake_trial is not None:
                         v,w,state=overtake_trial.update(v,w,state,stamp=stamp,wide=wp,
                             follow=controller.follow_points,yellow=yellow,guard=lidar_guard,
-                            age=age_s,delta=delta_s,previous_speed=previous_speed)
+                            age=age_s,delta=delta_s,previous_speed=previous_speed,near=paths)
                         controller.trial_overtake_path=overtake_trial.path
                         controller.trial_overtake_reason=overtake_trial.reason
                         if overtake_trial.phase!='FOLLOW':
@@ -203,6 +203,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                 # A guard adjustment is not a validated lane-change path.
                                 if yellow_guard.reason!='YELLOW_CLEAR':
                                     v=w=0.;state='OVERTAKE_WAIT'
+                                    overtake_trial.reason='WAIT_'+yellow_guard.reason
+                                    controller.trial_overtake_reason=overtake_trial.reason
                     v,w,state=lidar_guard.apply(v,w,state,age_s,delta_s,controller.follow_points,previous_speed)
                     controller.speed=v
                     if branch_control is not None:branch_control.v=v
@@ -228,7 +230,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 last_output_stamp=stamp
                 if state in ('TRACKING','RECOVERING_WIDE'):good+=1;loss=0
                 else:loss+=1
-                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),yellow_guard.clearance if yellow_guard is not None else None,yellow_guard.reason if yellow_guard is not None else None,guard_ms,rx_last[1],getattr(controller,'error_cap_mps',None),getattr(controller,'predicted_offset_m',None),getattr(branch_control,'reason',None),getattr(branch_control,'reseed_reason',None),pre_yellow_speed,pre_lidar_speed,lidar_guard.reason if lidar_guard is not None else None,lidar_guard.gap if lidar_guard is not None else None,lidar_guard.cap if lidar_guard is not None else None,lidar_age_ms])
+                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),yellow_guard.clearance if yellow_guard is not None else None,yellow_guard.reason if yellow_guard is not None else None,guard_ms,rx_last[1],getattr(controller,'error_cap_mps',None),getattr(controller,'predicted_offset_m',None),getattr(branch_control,'reason',None),getattr(branch_control,'reseed_reason',None),pre_yellow_speed,pre_lidar_speed,lidar_guard.reason if lidar_guard is not None else None,lidar_guard.gap if lidar_guard is not None else None,lidar_guard.cap if lidar_guard is not None else None,lidar_age_ms,getattr(overtake_trial,'phase',None),getattr(overtake_trial,'reason',None),getattr(overtake_trial,'front_proxy',None)])
                 count+=1
                 if count%(120 if fast_path else 30)==1:
                     mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
@@ -239,7 +241,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                     'lidar',lidar_guard.reason if lidar_guard is not None else 'monitor',
                                     'scan',lidar_guard.scan_reason if lidar_guard is not None else '',
                                     'masked',lidar_guard.masked_count if lidar_guard is not None else 0,
-                                    'bad',lidar_guard.bad_count if lidar_guard is not None else 0,flush=True)
+                                    'bad',lidar_guard.bad_count if lidar_guard is not None else 0,
+                                    'maneuver',getattr(overtake_trial,'phase','-'),
+                                    'reason',getattr(overtake_trial,'reason','-'),
+                                    'return_proxy',getattr(overtake_trial,'front_proxy',None),flush=True)
                 if loss in (1,15):
                     cv2.imwrite(str(root/f'loss_{loss}_camera.jpg'),im)
                     cv2.imwrite(str(root/f'loss_{loss}_near.png'),overlay(scales[0]['im'],paths,near.resolution))
