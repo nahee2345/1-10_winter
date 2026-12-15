@@ -406,7 +406,7 @@ class RefineTests(unittest.TestCase):
             yellow=np.vstack([np.column_stack((yx,np.full_like(yx,y+shift))) for y in (-.675,.225)])
             p=[guide(shift),guide(-.45+shift)]
             result=t.update(1.85,0.,'TRACKING',stamp=i*100000000,wide=[] if short else p,
-                    near=p if short else [],follow=None,yellow=yellow,guard=g,age=.05,delta=.05,
+                    near=p if short else [],follow=np.column_stack((x,np.full_like(x,shift-.45 if t.phase=='RETURNING' else shift))),yellow=yellow,guard=g,age=.05,delta=.05,
                     previous_speed=1.85)
             t.confirm_command(True,result[0],result[2],.1)
             return result
@@ -459,6 +459,25 @@ class RefineTests(unittest.TestCase):
             self.assertEqual(t.phase,'MERGE_FOLLOW')
         for i in range(9,12):call(i,[guide(0.),guide(-.45)])
         self.assertEqual(t.phase,'FOLLOW');self.assertEqual(t.merge_released,1)
+    def test_passing_hands_steering_to_base_and_requires_matching_path(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial,base_matches,recover_local_guide
+        t=SingleTargetOvertakeTrial();t.phase='PASSING';t.last_fit=(0.,0.);t.side=1
+        g=C1FollowGuard();g.valid=True
+        x=np.linspace(.30,2.3,100);follow=np.column_stack((x,np.zeros_like(x)))
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist())
+        yx=np.linspace(.2,1.55,100)
+        yellow=np.vstack([np.column_stack((yx,np.full_like(yx,y))) for y in (-.675,.225)])
+        self.assertTrue(base_matches(follow,(0.,0.)))
+        self.assertFalse(base_matches(follow,(.45,0.)))
+        self.assertEqual(t.update(2.5,.1,'TRACKING',stamp=1000000000,wide=[guide(0.),guide(-.45)],
+            follow=follow,yellow=yellow,guard=g,age=.05,delta=.05,previous_speed=2.4),(2.5,.1,'TRACKING'))
+        self.assertIsNone(t.path);self.assertEqual(t.base_handoff_frames,1)
+        self.assertEqual(t.reason,'PASSING_BASE_TRACKING')
+        short_x=np.linspace(.30,.82,30)
+        def short(y):return dict(points_xy_m=np.column_stack((short_x-.1285,np.full_like(short_x,y))).tolist())
+        self.assertIsNotNone(recover_local_guide([short(.02)],[],(0.,0.)))
+        self.assertIsNone(recover_local_guide([short(.05),short(-.05)],[],(0.,0.)))
     def test_completion_requires_accepted_motion_and_stable_identity(self):
         from single_target_overtake_trial import SingleTargetOvertakeTrial
         t=SingleTargetOvertakeTrial();t.phase='CHANGING'
