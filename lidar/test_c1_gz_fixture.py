@@ -33,23 +33,28 @@ def generate():
     Path('results').mkdir(exist_ok=True)
     E.ElementTree(sdf).write('results/c1_fixture.sdf',encoding='utf-8',xml_declaration=True)
 
-def check():
+def check(rolling=False):
     records=[json.loads(x) for x in Path('results/c1_native.jsonl').read_text().splitlines()]
-    scans=[x for x in records if x.get('source')=='gazebo_native']
+    scans=[x for x in records if x.get('source')==('gazebo_rolling' if rolling else 'gazebo_native')]
     assert len(scans)>=20, len(scans)
-    assert all(s['scan_count']==500 and len(s['raw_ranges'])==500 for s in scans)
-    assert all(s['finite_returns']>0 and .97<=s['min_range_m']<=1.03 for s in scans)
+    assert all(len(s['raw_ranges'])==s['scan_count'] and (417<=s['scan_count']<=625 if rolling else s['scan_count']==500) for s in scans)
+    if rolling:
+        assert all(abs(s['acquisition_s']-(s['scan_count']-1)/5000)<1e-8 for s in scans)
+        assert all(s['source_missing']<.1*s['scan_count'] for s in scans)
+        assert sum(s['simulated_dropout'] for s in scans)>0
+    assert all(s['finite_returns']>0 and (.95 if rolling else .97)<=s['min_range_m']<=(1.05 if rolling else 1.03) for s in scans)
     assert all(len(s['sectors'])==360 and s['objects'] and not s['lane_change_allowed'] for s in scans)
     dt=[b['stamp']-a['stamp'] for a,b in zip(scans,scans[1:])]
-    assert all(d>0 for d in dt) and .095<=median(dt)<=.105,dt
+    assert all(d>0 for d in dt) and (.083 if rolling else .095)<=median(dt)<=(.125 if rolling else .105),dt
     assert all(s['health']=='RECEIVING' for s in scans[1:])
     report=dict(frames=len(scans),median_sim_period_s=median(dt),
                 median_range_m=median(s['min_range_m'] for s in scans),
                 max_processing_ms=max(s['processing_ms'] for s in scans),
-                dropped=scans[-1]['dropped'],source='actual native Gazebo GPU lidar static fixture')
+                dropped=scans[-1]['dropped'],source='rolling approximation from actual native Gazebo snapshots' if rolling else 'actual native Gazebo GPU lidar static fixture')
     Path('results/c1_native_summary.json').write_text(json.dumps(report,indent=2))
     print(json.dumps(report))
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('mode',choices=['generate','check'])
-    if p.parse_args().mode=='generate':generate()
-    else:check()
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=['generate','check','check-rolling'])
+    mode=p.parse_args().mode
+    if mode=='generate':generate()
+    else:check(mode=='check-rolling')
