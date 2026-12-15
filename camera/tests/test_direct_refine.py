@@ -692,6 +692,17 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(t.changed,0)
         for _ in range(4):t.confirm_command(True,1.,'TRACKING',.1)
         self.assertEqual(t.changed,1);self.assertEqual(t.phase,'PASSING')
+    def test_rear_encounter_retains_fast_approach_and_reduces_cruise(self):
+        from enable_moving_target import encounter_specs
+        blue,yellow=encounter_specs()
+        self.assertEqual(blue,(1,0,12.,4.5,None))
+        self.assertEqual(yellow,(2,1,-4.,12.,(8.,4.,3.5)))
+        _,_,_,initial,(hold,ramp,cruise)=yellow
+        # Nominal scripted travel with no traffic-induced slowing, using
+        # the same observed wall/sim duration from the completed trial.
+        duration=139.33
+        travel=(initial*hold+(initial+cruise)*ramp/2+cruise*(duration-hold-ramp))/3.6
+        self.assertLess(travel,170.)
     def test_rear_target_selects_distinct_guide_when_middle_coincides(self):
         from enable_moving_target import distinct_rear_guide
         # Near the actual track's start, right and mid slots coincide.
