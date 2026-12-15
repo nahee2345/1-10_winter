@@ -6,6 +6,7 @@ from yellow_envelope_control import clearance,YellowGuard
 from stage71_camera_control import straight_curvature,straight_error_cap,straight_predictive_cap,MAX_SPEED
 from stage60_camera_control import MAX_K
 from direct_receiver_fps import input_metrics
+from merge_raw_recovery import trace_raw,raw_merge_candidate
 from variable_branch_control import BranchControl,raster_corroborates,strong_branch_prefix,trace_near_prefix,unique_reseed,common_observed_prefix,reseed_with_common,near_only_reseed
 from stage71_camera_control import Stage71Controller
 
@@ -225,6 +226,35 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(run(False)[0].near_only_frames,0)
         self.assertEqual(run(True,600_000_000)[0].near_only_frames,0)
         self.assertEqual(straight_curvature(.03,.05,1.2,7),straight_curvature(.03,.05,1.2,3))
+    def test_r8_raw_y_and_restart(self):
+        def obs(res,forward,lateral,merge=True):
+            h=round(forward/res);w=round(2*lateral/res)
+            x=(h-np.arange(h)-.5)*res
+            y=(w/2-np.arange(w)-.5)*res
+            # Synthetic measured-scale Y: 30mm stripes, 50mm initial
+            # separation, merging to a single stripe near x=.50m.
+            sep=np.maximum(.0,.05-.20*(x-.285)) if merge else np.full_like(x,.05)
+            m=(np.abs(y[None,:]-sep[:,None]/2)<=.015)|(np.abs(y[None,:]+sep[:,None]/2)<=.015)
+            mask=m.astype(np.uint8)*255
+            return mask,np.full_like(mask,255),res
+        n=obs(.0025,1.,.8);wide=obs(.005,3.5,1.5)
+        result,reason=raw_merge_candidate(n,wide,0.,0.)
+        self.assertEqual(reason,'RAW_Y_CONFIRMED');self.assertIsNotNone(result)
+        self.assertIsNone(raw_merge_candidate(obs(.0025,1.,.8,False),wide,0.,0.)[0])
+        self.assertIsNone(raw_merge_candidate(n,(wide[0],np.zeros_like(wide[1]),wide[2]),0.,0.)[0])
+        self.assertIsNone(raw_merge_candidate(n,wide,0.,1.5)[0])
+        c=BranchControl(Stage71Controller(refine=8),enhanced=True,merge_fast=True,reseed=True,common_prefix=True,near_only=True,raw_merge=True)
+        x=np.linspace(.29,.95,40);p=dict(points_xy_m=np.column_stack((x,np.zeros_like(x))).tolist(),length_m=.66)
+        c.update([p],3.,[p],30_000_000,boundary_visible=True)
+        c.v=c.base.speed=0.;c.stamp=1_000_000_000
+        for i in range(1,4):
+            v,w,state=c.update([],3.,[],1_000_000_000+i*17_000_000,boundary_visible=True,raw_observations=(n,wide))
+            if i<3:self.assertEqual(v,0.)
+        self.assertEqual(c.reason,'MERGE_RAW_Y');self.assertEqual(c.raw_frames,1)
+        self.assertGreater(v,0.);self.assertLessEqual(v,.85)
+        v,w,state=c.update([],3.,[],1_068_000_000,boundary_visible=False,raw_observations=(n,wide))
+        self.assertEqual(v,0.);self.assertEqual(c.raw_streak,0)
+        self.assertEqual(straight_curvature(.03,.05,1.2,8),straight_curvature(.03,.05,1.2,7))
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')

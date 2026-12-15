@@ -196,7 +196,7 @@ def near_only_reseed(observation,anchor,near,wide,previous_k):
     return (p,a,cap),'NEAR_ONLY'
 
 class BranchControl:
-    def __init__(self,base,enhanced=False,merge_fast=False,reseed=False,common_prefix=False,near_only=False):
+    def __init__(self,base,enhanced=False,merge_fast=False,reseed=False,common_prefix=False,near_only=False,raw_merge=False):
         self.base=base;self.enhanced=enhanced;self.anchor=None;self.previous_k=0.;self.v=0.;self.stamp=None
         self.selected=0;self.recovered=0;self.guarded=0
         self.reason='BASE'
@@ -205,7 +205,8 @@ class BranchControl:
         self.reseed=bool(reseed);self.reseed_attempts=0;self.reseed_frames=0;self.reseed_reason='NOT_NEEDED'
         self.common_prefix=bool(common_prefix);self.common_frames=0
         self.near_only=bool(near_only);self.near_only_frames=0;self.near_only_attempts=0
-    def update(self,paths,speed,wide,stamp,boundary_visible=False,near_observation=None):
+        self.raw_merge=bool(raw_merge);self.raw_attempts=0;self.raw_frames=0;self.raw_streak=0;self.raw_previous=None;self.raw_last=None
+    def update(self,paths,speed,wide,stamp,boundary_visible=False,near_observation=None,raw_observations=None):
         dt=.03 if self.stamp is None else max(0.,min(.15,(stamp-self.stamp)/1e9))
         fresh=self.stamp is not None and 0<stamp-self.stamp<=150_000_000
         self.stamp=stamp;self.reason='BASE'
@@ -238,7 +239,7 @@ class BranchControl:
             if matched is None and matched_wide(a,wide) is None:matched=wide_match(a,wide)
             if matched is not None:
                 wide_in=[matched];self.reason='BRANCH_CONTINUITY'
-        reseeded=False;near_only_cap=None
+        reseeded=False;near_only_cap=None;raw_accepted=False
         if self.reseed and fresh and boundary_visible and self.last_tracking is not None and 0<stamp-self.last_tracking<=500_000_000 and command(near_in,BASE_SPEED)[2] in ('CENTRAL_PATH_UNCERTAIN','LOOKAHEAD_NOT_OBSERVED'):
             self.reseed_attempts+=1
             recover=reseed_with_common if self.common_prefix else unique_reseed
@@ -268,6 +269,33 @@ class BranchControl:
                             self.reseed_reason='CONTRADICTORY_NEAR'
                         else:near_in=[p];wide_in=[matched];chosen=(p,a);reseeded=True
                     else:near_in=[p];wide_in=[matched];chosen=(p,a);reseeded=True
+        # R8 only: when the regular recovery fails, independently verify the
+        # visible Y using pre-component-filter masks in both BEV scales.
+        # After a long stop the old anchor is a search hint, not a path.
+        recent_raw=self.raw_last is not None and 0<stamp-self.raw_last<=150_000_000
+        recent_tracking=self.last_tracking is not None and 0<stamp-self.last_tracking<=500_000_000
+        if self.raw_merge and not reseeded and fresh and boundary_visible and raw_observations is not None and previous_anchor is not None and (self.v<=.30 or recent_tracking or recent_raw) and command(near_in,BASE_SPEED)[2] in ('CENTRAL_PATH_UNCERTAIN','LOOKAHEAD_NOT_OBSERVED'):
+            from merge_raw_recovery import raw_merge_candidate
+            self.raw_attempts+=1
+            result,self.reseed_reason=raw_merge_candidate(*raw_observations,previous_anchor,self.previous_k)
+            if result is not None:
+                p,a,cap=result
+                conflict=False
+                for _,b in near+arrays(wide):
+                    if abs(b[0,1]-previous_anchor)>.09:continue
+                    d=overlap(a,b)
+                    if d is None or d.max()>.055:conflict=True;break
+                if conflict:
+                    self.raw_streak=0;self.raw_previous=None;self.reseed_reason='RAW_PATH_CONFLICT'
+                else:
+                    d=overlap(a,self.raw_previous) if self.raw_previous is not None else None
+                    self.raw_streak=self.raw_streak+1 if d is not None and d.max()<=.025 else 1
+                    self.raw_previous=a
+                    if self.raw_streak>=3:
+                        near_in=[p];wide_in=[];near_only_cap=cap;reseeded=True;raw_accepted=True
+                    else:self.reseed_reason='RAW_CONFIRMING'
+            else:self.raw_streak=0;self.raw_previous=None
+        else:self.raw_streak=0;self.raw_previous=None
         v,w,state=self.base.update(near_in,speed,wide_in,stamp)
         if state=='TRACKING' and v>0:
             self.anchor=self.base.anchor
@@ -280,7 +308,9 @@ class BranchControl:
                 self.reseed_frames+=1;self.reason='MERGE_COMMON_PREFIX' if common else 'MERGE_RESEEDED'
                 if common:self.common_frames+=1
                 if near_only_cap is not None:
-                    self.reason='MERGE_NEAR_ONLY';self.near_only_frames+=1
+                    if raw_accepted:
+                        self.reason='MERGE_RAW_Y';self.raw_frames+=1;self.raw_last=stamp
+                    else:self.reason='MERGE_NEAR_ONLY';self.near_only_frames+=1
             # Preserve normal Stage71 unless a branch was disambiguated.
             if self.reason=='BRANCH_CONTINUITY':
                 # No increase if the current yellow observation is absent.

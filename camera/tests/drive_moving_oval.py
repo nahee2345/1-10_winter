@@ -49,7 +49,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     # Avoid first-frame OpenCV color conversion initialization in timing.
     if fast_path:cv2.cvtColor(np.zeros((8,8,3),np.uint8),cv2.COLOR_BGR2LAB)
     direct_refine=int(os.environ.get('TT02_DIRECT_REFINE','0'))
-    if direct_refine not in (0,1,2,3,4,5,6,7):raise ValueError('invalid direct refinement')
+    if direct_refine not in (0,1,2,3,4,5,6,7,8):raise ValueError('invalid direct refinement')
     proc=ScaleProcessor(True);controller=Stage71Controller(refine=direct_refine) if stage71 else Stage70Controller() if stage70 else Stage68Controller(fast=stage69) if stage68 or stage69 else (Stage67Controller() if stage67 else (Stage66Controller(baseline=baseline) if stage66 or baseline else (AccuracyController() if accuracy else CameraController())))
     lib=C.CDLL(str(root/'live_bridge.so'))
     lib.bridge_open.argtypes=[C.c_char_p,C.c_char_p];lib.bridge_open.restype=C.c_void_p
@@ -67,7 +67,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if os.environ.get('TT02_VARIABLE_BRANCH')=='1':
         if not stage71 or meta.get('track',{}).get('model')!='track_variable_100m':raise ValueError('branch mode requires variable track Stage71')
         from variable_branch_control import BranchControl
-        branch_control=BranchControl(controller,enhanced=boundary_mode,merge_fast=direct_refine in (4,5,6,7),reseed=direct_refine in (5,6,7),common_prefix=direct_refine in (6,7),near_only=direct_refine==7)
+        branch_control=BranchControl(controller,enhanced=boundary_mode,merge_fast=direct_refine in (4,5,6,7,8),reseed=direct_refine in (5,6,7,8),common_prefix=direct_refine in (6,7,8),near_only=direct_refine in (7,8),raw_merge=direct_refine==8)
     if os.environ.get('TT02_TWO_LAP_TRIAL')=='1':
         if not stage71 or meta.get('track',{}).get('name')!='track_3lane_100m':raise ValueError('two-lap supervisor requires 100m Stage71')
         sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -128,8 +128,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 if branch_control is not None:
                     guard_start=time.perf_counter()
                     yellow=observed_points(scales,near.resolution,wide.resolution) if yellow_guard is not None else None
-                    near_observation=(scales[0]['result']['center'],scales[0]['valid'],near.resolution) if direct_refine in (4,5,6,7) else None
-                    v,w,state=branch_control.update(paths,speed,wp,stamp,boundary_visible=yellow is not None and visible_near_boundary(yellow),near_observation=near_observation)
+                    near_observation=(scales[0]['result']['center'],scales[0]['valid'],near.resolution) if direct_refine in (4,5,6,7,8) else None
+                    raw_observations=tuple((q['result']['center_raw'],q['valid'],res) for q,res in zip(scales,(near.resolution,wide.resolution))) if direct_refine==8 and do_wide else None
+                    v,w,state=branch_control.update(paths,speed,wp,stamp,boundary_visible=yellow is not None and visible_near_boundary(yellow),near_observation=near_observation,raw_observations=raw_observations)
                     pre_yellow_speed=v
                     if yellow_guard is not None:
                         v,w,state=yellow_guard.apply(v,w,state,yellow)
@@ -171,6 +172,11 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 if loss in (1,15):
                     cv2.imwrite(str(root/f'loss_{loss}_camera.jpg'),im)
                     cv2.imwrite(str(root/f'loss_{loss}_near.png'),overlay(scales[0]['im'],paths,near.resolution))
+                    if direct_refine==8:
+                        for name,q in zip(('near','wide'),scales):
+                            cv2.imwrite(str(root/f'loss_{loss}_{name}_raw.png'),q['result']['center_raw'])
+                            cv2.imwrite(str(root/f'loss_{loss}_{name}_filtered.png'),q['result']['center'])
+                            cv2.imwrite(str(root/f'loss_{loss}_{name}_valid.png'),q['valid'])
                     if last_wide is not None:cv2.imwrite(str(root/f'loss_{loss}_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))
                     (root/f'loss_{loss}_paths.json').write_text(json.dumps(dict(sequence=seq,stamp_ns=stamp,state=state,anchor=controller.anchor,near=paths,wide=last_wide['paths']['paths'] if do_wide else []),indent=2))
                 if loss>=15 and monitor is None:end='PERCEPTION_LOSS';break
@@ -194,12 +200,12 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                   processed_fps_sim=(count-1)/sim if sim and sim>0 else None,
                   fps_target=50.,fps_status='PASS' if fps is not None and fps>=50. else 'FAIL')
     if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True)
-    if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded,merge_raster_confirmed_frames=branch_control.raster_confirmed_frames,merge_fast_branch_frames=branch_control.fast_branch_frames,merge_reseed_attempts=branch_control.reseed_attempts,merge_reseed_frames=branch_control.reseed_frames,merge_common_prefix_frames=branch_control.common_frames,merge_near_only_attempts=branch_control.near_only_attempts,merge_near_only_frames=branch_control.near_only_frames)
+    if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded,merge_raster_confirmed_frames=branch_control.raster_confirmed_frames,merge_fast_branch_frames=branch_control.fast_branch_frames,merge_reseed_attempts=branch_control.reseed_attempts,merge_reseed_frames=branch_control.reseed_frames,merge_common_prefix_frames=branch_control.common_frames,merge_near_only_attempts=branch_control.near_only_attempts,merge_near_only_frames=branch_control.near_only_frames,merge_raw_attempts=branch_control.raw_attempts,merge_raw_frames=branch_control.raw_frames)
     if yellow_guard is not None:result.update(yellow_guard.evidence())
     from direct_receiver_fps import input_metrics
     result.update(input_metrics(rx_first,rx_last))
     result.update(transport='direct',perception_backend='cuda',package_commit=meta['camera_sha'],
-                  controller_revision={0:'stage73_direct_baseline',1:'stage73_direct_refine_r1',2:'stage73_direct_refine_r2',3:'stage73_direct_refine_r3',4:'stage73_direct_refine_r4',5:'stage73_direct_refine_r5',6:'stage73_direct_refine_r6',7:'stage73_direct_refine_r7'}[direct_refine],
+                  controller_revision={0:'stage73_direct_baseline',1:'stage73_direct_refine_r1',2:'stage73_direct_refine_r2',3:'stage73_direct_refine_r3',4:'stage73_direct_refine_r4',5:'stage73_direct_refine_r5',6:'stage73_direct_refine_r6',7:'stage73_direct_refine_r7',8:'stage73_direct_refine_r8'}[direct_refine],
                   straight_error_limited_frames=getattr(controller,'error_limited_frames',0),
                   straight_predictive_limited_frames=getattr(controller,'predictive_limited_frames',0),
                   receiver_rate_basis='valid native receiver sequence span / estimated monotonic arrival span')
