@@ -657,6 +657,12 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(t.changed,0)
         for _ in range(4):t.confirm_command(True,1.,'TRACKING',.1)
         self.assertEqual(t.changed,1);self.assertEqual(t.phase,'PASSING')
+    def test_all_target_pass_requires_ahead_then_alongside_then_behind(self):
+        from evaluate_moving_traffic import forward_pass_events
+        self.assertEqual(forward_pass_events([-4,-3,-2,-1],[0,0,0,0]),(0,False))
+        self.assertEqual(forward_pass_events([-4,0,2,1,.2,-.2,-1],[0,1,0,0,1,1,0]),(1,True))
+        self.assertEqual(forward_pass_events([3,1,0,-1],[0,0,0,0]),(0,True))
+        self.assertEqual(forward_pass_events([3,1,0,-1],[0,0,1,0]),(1,True))
     def test_closed_loop_progress_rejects_wrap_as_extra_lap(self):
         from evaluate_moving_traffic import lap_progress
         np.testing.assert_allclose(lap_progress([98,99,0,1,0,99],100),[0,1,2,3,2,1])
