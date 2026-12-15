@@ -275,7 +275,17 @@ class RefineTests(unittest.TestCase):
                     self.assertGreaterEqual(c,6.5/3.6-1e-12)
                     self.assertGreaterEqual(p,oldp)
                     self.assertEqual(straight_r9_cap(-off,-h,v),(c,p))
-        self.assertLess(straight_r9_cap(.025,.04,MAX_SPEED)[0],straight_predictive_cap(.025,.04,MAX_SPEED)[0])
+        # Compare in the unsaturated region, and independently require the
+        # shared floor in the original saturated regression case.
+        for sign in (-1,1):
+            off,h=sign*.025,sign*.015
+            c,_=straight_r9_cap(off,h,MAX_SPEED)
+            old,_=straight_predictive_cap(off,h,MAX_SPEED)
+            self.assertGreater(c,6.5/3.6)
+            self.assertLess(c,old)
+            self.assertLess(old,MAX_SPEED)
+            self.assertAlmostEqual(straight_r9_cap(sign*.025,sign*.04,MAX_SPEED)[0],6.5/3.6)
+            self.assertAlmostEqual(straight_predictive_cap(sign*.025,sign*.04,MAX_SPEED)[0],6.5/3.6)
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')
