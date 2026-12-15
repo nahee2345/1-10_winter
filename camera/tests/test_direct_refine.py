@@ -503,6 +503,42 @@ class RefineTests(unittest.TestCase):
         g.points=np.array([[.48,0.]])
         t=trial();self.assertEqual(call(t,[guide])[0],0.)
         self.assertEqual(t.near_abort_frames,0)
+    def test_recovery_confirms_target_identity_not_abort_or_original_lane(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial,lane_signature
+        x=np.linspace(.30,2.3,100);yx=np.linspace(.20,1.55,90)
+        follow=np.column_stack((x,np.zeros_like(x)))
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist(),length_m=2.)
+        def yellow(lo,hi):return np.vstack([np.column_stack((yx,np.full_like(yx,y))) for y in (lo,hi)])
+        initial=yellow(-.225,.675)
+        g=C1FollowGuard();g.valid=True
+        def trial():
+            t=SingleTargetOvertakeTrial();t.phase='CHANGING';t.side=1;t.last_stamp=1000000000
+            t.target_signature=lane_signature(initial,(.45,0.))
+            self.assertIsNotNone(t.target_signature)
+            t.merge_follow(.4,0.,'TRACKING',follow,initial,g,'MANEUVER_ABORT_BASE_TRACKING')
+            self.assertEqual(t.changed,0)
+            return t
+        def call(t,i,correct=True,accepted=True,shrink=False):
+            y=yellow(-.675,.225) if correct else initial
+            if shrink:y=yellow(-.225,.225)
+            p=[guide(0.),guide(-.45 if correct else .45)] if not shrink else [guide(0.)]
+            v,w,state=t.update(.8,0.,'TRACKING',stamp=1000000000+i*100000000,wide=p,near=p,
+                follow=follow,yellow=y,guard=g,age=.05,delta=.05,previous_speed=.8)
+            t.confirm_command(accepted,v,state,.1)
+        t=trial()
+        for i in range(1,5):call(t,i,correct=False)
+        self.assertEqual(t.changed,0)
+        for i in range(5,9):call(t,i,accepted=False)
+        self.assertEqual(t.changed,0)
+        for i in range(9,13):call(t,i)
+        self.assertEqual(t.changed,1);self.assertEqual(t.recovered_changes,1)
+        self.assertEqual(t.phase,'PASSING')
+        t=trial();call(t,1,shrink=True)
+        self.assertEqual(t.recovery_identity_expired,1);self.assertIsNone(t.pending_signature)
+        self.assertEqual(t.changed,0)
+        t=trial();call(t,26)
+        self.assertIsNone(t.pending_signature);self.assertEqual(t.changed,0)
     def test_completion_requires_accepted_motion_and_stable_identity(self):
         from single_target_overtake_trial import SingleTargetOvertakeTrial
         t=SingleTargetOvertakeTrial();t.phase='CHANGING'
