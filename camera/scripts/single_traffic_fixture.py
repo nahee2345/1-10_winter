@@ -1,6 +1,7 @@
-"""Evaluation-only stationary second TT02; no target data in controller."""
-import copy,math
-import xml.etree.ElementTree as E
+"""Stationary reuse of original lidar traffic_1 model; evaluation only."""
+import math
+from lidar_traffic_original import target,TARGETS
+SOURCE_SHA="0328dcf92a0884a2efe62e1c8d35a56d92f332f8"
 
 def append_target(world,car,records,case):
     if case not in ('same','adjacent'):raise ValueError('unknown traffic case')
@@ -14,17 +15,18 @@ def append_target(world,car,records,case):
               if abs(r[i]-r[4])<=.006 and abs(r[i+1]-r[5]-.45)<=.006]
     if not adjacent:raise ValueError('fixture requires distinct adjacent guide at +0.45m')
     x,y=r[4:6] if case=='same' else adjacent[0]
-    other=copy.deepcopy(car);other.set('name','traffic_1')
-    pose=other.find('pose');pose.attrib.clear();pose.text=f'{x} {y} .0335 0 0 0'
-    static=other.find('static')
-    if static is None:static=E.SubElement(other,'static')
-    static.text='true'
-    for p in other.findall('plugin'):other.remove(p)
-    for l in other.findall('link'):
-        for p in l.findall('sensor')+l.findall('plugin'):l.remove(p)
+    name,_,original_kmh,color=TARGETS[0]
+    if world.find(f"model[@name='{name}']") is not None:raise ValueError('duplicate target')
+    # Exact upstream geometry/visual function used by lidar C1 CI. Only
+    # placement and stationary test condition differ from moving traffic.
+    target(world,name,(x,y,0.),color)
+    other=world.find(f"model[@name='{name}']")
+    assert other.findtext('static')=='true'
     assert not other.findall('.//sensor') and not other.findall('.//plugin')
-    if world.find("model[@name='traffic_1']") is not None:raise ValueError('duplicate target')
-    world.append(other)
-    return dict(case=case,target_name='traffic_1',target_count=1,target_static=True,
-                rear_axle_pose=[x,y,.0335,0.,0.,0.],front_extent_m=.377,rear_extent_m=.12,half_width_m=.0945,
-                scope='stationary full TT02 visual/collision fixture; evaluation only')
+    size=tuple(map(float,other.findtext("link/collision[@name='body_collision']/geometry/box/size").split()))
+    cx,cy,cz,*_=map(float,other.findtext("link/collision[@name='body_collision']/pose").split())
+    if size!=(.5,.25,.3) or (cx,cy,cz)!=(.1285,0.,.15):raise ValueError('upstream traffic geometry mismatch')
+    return dict(case=case,target_name=name,target_count=1,target_static=True,
+                rear_axle_pose=[x,y,0.,0.,0.,0.],front_extent_m=cx+size[0]/2,rear_extent_m=size[0]/2-cx,half_width_m=size[1]/2,
+                target_dimensions_m=list(size),target_source_sha=SOURCE_SHA,target_source_speed_kmh=original_kmh,
+                scope='original lidar traffic_1 stationary variant; evaluation only')

@@ -410,6 +410,14 @@ class RefineTests(unittest.TestCase):
         self.assertIsNone(world.find("model[@name='traffic_1']/plugin"))
         self.assertIsNone(world.find("model[@name='traffic_1']//sensor"))
         self.assertIsNotNone(car.find('plugin'))
+        other=world.find("model[@name='traffic_1']")
+        self.assertEqual(other.findtext('link/collision/geometry/box/size'),'.500 .250 .300')
+        self.assertEqual(other.findtext('link/visual/material/diffuse'),'.8 .15 .1 1')
+        self.assertEqual(len(other.findall('link/visual')),5)
+        self.assertAlmostEqual(meta['front_extent_m'],.3785)
+        self.assertAlmostEqual(meta['rear_extent_m'],.1215)
+        self.assertAlmostEqual(meta['half_width_m'],.125)
+        self.assertEqual(meta['target_source_sha'],'0328dcf92a0884a2efe62e1c8d35a56d92f332f8')
     def test_single_traffic_coincident_guide_slots(self):
         from single_traffic_fixture import append_target
         # Actual pinned map initial straight: right and mid coincide;

@@ -5,14 +5,14 @@ import csv,json,math,sys
 from pathlib import Path
 import numpy as np
 
-def overlap(x,y,yaw,tx,ty):
+def overlap(x,y,yaw,tx,ty,target_front=.377,target_rear=.12,target_half_width=.0945):
     # Conservative original envelope, fixed target heading 0.
     c,s=math.cos(yaw),math.sin(yaw)
-    center=np.array([x+.1285*c,y+.1285*s]);target=np.array([tx+.1285,ty])
+    center=np.array([x+.1285*c,y+.1285*s]);target=np.array([tx+(target_front-target_rear)/2,ty])
     d=center-target
     u=np.array([c,s]);v=np.array([-s,c]);ex=np.array([1.,0.]);ey=np.array([0.,1.])
     for axis in (u,v,ex,ey):
-        r=.2485*abs(axis@u)+.0945*abs(axis@v)+.2485*abs(axis@ex)+.0945*abs(axis@ey)
+        r=.2485*abs(axis@u)+.0945*abs(axis@v)+(target_front+target_rear)/2*abs(axis@ex)+target_half_width*abs(axis@ey)
         if abs(axis@d)>r:return False
     return True
 
@@ -21,6 +21,7 @@ def evaluate(root):
     if not all((root/f).is_file() for f in required):return dict(status='BLOCKED',reason='missing traffic evidence')
     fixture=json.loads((root/'traffic_fixture.json').read_text())
     run=json.loads((root/'run_summary.json').read_text());tx,ty,*_=fixture['rear_axle_pose']
+    front,rear,half_width=(float(fixture[k]) for k in ('front_extent_m','rear_extent_m','half_width_m'))
     with (root/'poses.csv').open() as f:rows=list(csv.DictReader(f))
     with (root/'perception.csv').open() as f:cmd=list(csv.DictReader(f))
     if not cmd or len(rows)<2:return dict(status='BLOCKED',reason='insufficient pose/control evidence')
@@ -37,7 +38,7 @@ def evaluate(root):
     ts=np.array(sorted(poses),dtype=np.int64);p=np.array([poses[int(t)] for t in ts])
     if not np.isfinite(p).all():return dict(status='FAIL',reason='nonfinite pose')
     gap_ms=float(np.diff(ts).max()/1e6)
-    collisions=sum(overlap(x,y,yaw,tx,ty) for x,y,yaw in p)
+    collisions=sum(overlap(x,y,yaw,tx,ty,front,rear,half_width) for x,y,yaw in p)
     hits=0;valid=0
     for line in (root/'traffic_scan_points.jsonl').read_text().splitlines():
         r=json.loads(line)
@@ -50,12 +51,12 @@ def evaluate(root):
         if not r['points_m']:continue
         z=np.array(r['points_m']);x,y,h=p[i];c,s=math.cos(h),math.sin(h)
         xx=x+c*z[:,0]-s*z[:,1];yy=y+s*z[:,0]+c*z[:,1]
-        if np.any((xx>=tx-.12-.08)&(xx<=tx+.377+.08)&(np.abs(yy-ty)<=.0945+.08)):hits+=1
+        if np.any((xx>=tx-rear-.08)&(xx<=tx+front+.08)&(np.abs(yy-ty)<=half_width+.08)):hits+=1
     reasons=[r['lidar_reason'] for r in cmd]
     slow=reasons.count('LIDAR_OBSERVED_SLOW');stop=reasons.count('LIDAR_OBSERVED_STOP')
     tail=p[ts>=ts[-1]-1_000_000_000]
     stopped=bool(len(tail)>=2 and np.linalg.norm(np.diff(tail[:,:2],axis=0),axis=1).sum()<=.05)
-    remaining=float(tx-.12-(p[-1,0]+.377))
+    remaining=float(tx-rear-(p[-1,0]+.377))
     passed=bool(np.max(p[:,0])>=tx+1.)
     common=bool(run.get('end')=='TIME_LIMIT' and not run.get('error') and run.get('lidar_control_enabled') and run.get('lidar_scan_status')=='PASS' and gap_ms<=250 and hits>=2 and collisions==0 and run.get('min_yellow_clearance_m',0)>0)
     if fixture['case']=='same':
@@ -63,7 +64,7 @@ def evaluate(root):
     else:
         ok=common and passed and slow==0 and stop==0
     return dict(status='PASS' if ok else 'FAIL',case=fixture['case'],target_count=1,
-        target_static=True,observed_target_scan_frames=hits,aligned_valid_scans=valid,
+        target_static=True,target_source_sha=fixture.get('target_source_sha'),target_dimensions_m=fixture.get('target_dimensions_m'),observed_target_scan_frames=hits,aligned_valid_scans=valid,
         sampled_envelope_overlaps=collisions,pose_max_gap_ms=gap_ms,
         lidar_obstacle_slow_frames=slow,lidar_obstacle_stop_frames=stop,
         actual_stationary_last_second=stopped,final_longitudinal_gap_m=remaining,
