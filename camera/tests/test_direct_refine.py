@@ -515,6 +515,24 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(call(3,follow=None),(0.,0.,'OVERTAKE_WAIT'))
         self.assertEqual(call(4),(.4,.12,'TRACKING'))
         self.assertIsNone(t.path);self.assertEqual(t.started,0)
+    def test_multi_target_never_uses_single_target_return_proxy(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        x=np.linspace(.30,2.3,100);follow=np.column_stack((x,np.zeros_like(x)))
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist())
+        yx=np.linspace(.20,1.55,100)
+        yellow=np.vstack([np.column_stack((yx,np.full_like(yx,y))) for y in (-.675,.225)])
+        g=C1FollowGuard();g.valid=True
+        for count in (2,3):
+            t=SingleTargetOvertakeTrial(target_count=count);t.phase='PASSING';t.side=1
+            t.side_scans=3;t.front_proxy=-1.
+            result=t.update(1.5,0.,'TRACKING',stamp=1000000000,
+                wide=[guide(0.),guide(-.45)],follow=follow,yellow=yellow,guard=g,
+                age=.05,delta=.05,previous_speed=1.5)
+            self.assertEqual(result,(1.5,0.,'TRACKING'))
+            self.assertEqual(t.phase,'FOLLOW');self.assertIsNone(t.path)
+            self.assertEqual(t.return_started,0);self.assertIsNone(t.front_proxy)
+            self.assertEqual(t.evidence()['return_progress_source'],'DISABLED_MULTI_TARGET')
     def test_passing_hands_steering_to_base_and_requires_matching_path(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import SingleTargetOvertakeTrial,base_matches,recover_local_guide
