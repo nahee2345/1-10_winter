@@ -85,6 +85,25 @@ class ScanRecoveryGate:
             self.paused=False;self.recovered+=1;return 'RECOVERED'
         self.wait_frames+=1;return 'WAIT'
 
+def straight_pace_support(paths,wide_paths):
+    """Current unique near/wide stripe, centered and straight over >=2.8 m.
+    Used only to exclude distant lateral returns from the optional pace gate.
+    The final C1 swept-footprint check still receives ALL points.
+    """
+    from moving_camera_control import candidates,matched_wide,CAMERA_X
+    pool=[a for a in candidates(paths) if abs(a[0,1])<=.20]
+    if len(pool)!=1:return False
+    a=pool[0];b=matched_wide(a,wide_paths)
+    if b is None:return False
+    b=b.copy();b[:,0]+=CAMERA_X
+    if b[0,0]>.50 or b[-1,0]<2.80 or np.any(np.diff(b[:,0])<-.005):return False
+    x=b[:,0];y=b[:,1]
+    if np.ptp(x)<2.30:return False
+    slope,offset=np.polyfit(x,y,1)
+    if abs(slope)>.035 or abs(offset)>.025 or np.max(np.abs(y-(offset+slope*x)))>.035:return False
+    near=a+[CAMERA_X,0.]
+    return bool(np.max(np.abs(near[:,1]-(offset+slope*near[:,0])))<=.035)
+
 class PaceEligibility:
     """Opt-in speed increment gate; absence of returns never certifies rear safety.
     Keep the proven baseline near observed traffic, during maneuvers and
@@ -93,22 +112,34 @@ class PaceEligibility:
     def __init__(self):
         self.quiet_since=None;self.last_stamp=None;self.last_seq=None;self.scans=0
         self.reason='WAIT';self.enabled_frames=0;self.blocked_frames=0
-    def update(self,stamp,guard,age,delta,phase):
+        self.reason_counts={};self.lateral_ignored_frames=0
+    def update(self,stamp,guard,age,delta,phase,paths=(),wide_paths=()):
         fresh=guard.valid and 0<=age<=.15 and -.10<=delta<=.15
         continuous=self.last_stamp is None or 0<stamp-self.last_stamp<=150_000_000
         self.last_stamp=stamp
         points=guard.points
-        close=bool(len(points) and np.any(np.linalg.norm(points,axis=1)<=4.0))
+        close=False
+        if len(points):
+            local=points[np.linalg.norm(points,axis=1)<=4.0]
+            close=bool(len(local))
+            if close and fresh and continuous and phase=='FOLLOW':
+                # Keep every nearby object and a broad forward/side corridor.
+                # Only distant lateral returns on a confirmed straight may
+                # cease blocking the optional pace increment.
+                hazard=(np.linalg.norm(local,axis=1)<=1.5)|(np.abs(local[:,1])<=1.1)|(local[:,0]<=0.)
+                if not hazard.any() and straight_pace_support(paths,wide_paths):
+                    close=False;self.lateral_ignored_frames+=1
         if not fresh or not continuous or phase!='FOLLOW' or close:
             self.quiet_since=None;self.last_seq=None;self.scans=0
             self.reason='SENSOR' if not fresh or not continuous else 'MANEUVER' if phase!='FOLLOW' else 'OBSERVED_TRAFFIC'
-            self.blocked_frames+=1;return False
+            self.blocked_frames+=1;self.reason_counts[self.reason]=self.reason_counts.get(self.reason,0)+1;return False
         if self.quiet_since is None:self.quiet_since=stamp
         if self.last_seq!=guard.seq:
             self.last_seq=guard.seq;self.scans+=1
         allowed=self.scans>=3 and stamp-self.quiet_since>=800_000_000
         self.reason='ELIGIBLE_OBSERVED_ONLY' if allowed else 'STABILIZING'
         self.enabled_frames+=int(allowed);self.blocked_frames+=int(not allowed)
+        self.reason_counts[self.reason]=self.reason_counts.get(self.reason,0)+1
         return allowed
 
 class C1FollowGuard:
