@@ -7,6 +7,7 @@ import numpy as np
 from stage60_camera_control import CAMERA_X,MAX_K
 from c1_follow_guard import swept_gap,MAX_AGE
 from c1_core import FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
+from yellow_envelope_control import clearance as yellow_arc_clearance, X_MIN, X_MAX, HALF_WIDTH
 
 def straight_fit(a,min_end=1.70):
     a=np.asarray(a,dtype=float)
@@ -36,7 +37,7 @@ def transition(offset,slope,horizon=1.65):
     y=(offset+slope*x)*blend
     return np.column_stack((x,y))
 
-def path_clearance(points,path):
+def path_clearance(points,path,envelope=None):
     points=np.asarray(points,float)
     if not len(points):return math.inf
     # Signed distance to swept rectangle, including orientation changes.
@@ -45,7 +46,8 @@ def path_clearance(points,path):
     c=np.cos(h)[:,None];s=np.sin(h)[:,None]
     dx=points[None,:,0]-path[:,0,None];dy=points[None,:,1]-path[:,1,None]
     u=c*dx+s*dy;v=-s*dx+c*dy
-    du=np.maximum(-REAR_EXTENT-u,u-FRONT_EXTENT);dv=np.abs(v)-CAR_WIDTH/2
+    lo,hi,half=envelope if envelope is not None else (-REAR_EXTENT,FRONT_EXTENT,CAR_WIDTH/2)
+    du=np.maximum(lo-u,u-hi);dv=np.abs(v)-half
     return float(np.min(np.hypot(np.maximum(du,0),np.maximum(dv,0))+np.minimum(np.maximum(du,dv),0)))
 
 def boundaries_visible(yellow,path,required=2):
@@ -59,9 +61,38 @@ def boundaries_visible(yellow,path,required=2):
         if len(b)>=8 and np.ptp(b[:,0])>=.20:sides+=1
     return sides>=required
 
+def tracking_curvature(fit):
+    # Lateral offset and heading error, rather than repeatedly pursuing the
+    # shallow initial segment of a newly reset cubic transition.
+    offset,slope=fit
+    look=.95
+    y=offset+slope*look
+    return float(np.clip(2*y/(look*look+y*y),-.95,.95))
+
+def boundary_support(yellow,fit):
+    # Straight boundary lines from currently observed pixels only.
+    # Require both boundaries for lane-change entry, with no map extrapolation
+    # across a taper or curve. Used to cover the camera's near blind region.
+    if yellow is None or len(yellow)<16:return None
+    a=np.asarray(yellow,float);x=a[:,0];y=a[:,1]
+    a=a[(x>=.30)&(x<=1.40)]
+    models=[]
+    for sign in (-1,1):
+        b=a[sign*(a[:,1]-fit[0]-fit[1]*a[:,0])>.13]
+        if len(b)<8 or np.ptp(b[:,0])<.25:return None
+        k,z=np.polyfit(b[:,0],b[:,1],1)
+        if abs(k-fit[1])>.15 or np.max(np.abs(b[:,1]-k*b[:,0]-z))>.055:return None
+        # Extend only a verified straight local line into the near blind area;
+        # the current observed endpoint remains the forward limit.
+        q=np.linspace(-.15,min(1.40,float(b[:,0].max())),80)
+        models.append(np.column_stack((q,z+k*q)))
+    return np.vstack(models)
+
 class SingleTargetOvertakeTrial:
     # Only for the scripted 3 km/h single target. Command-based progress is
     # an unverified proxy, NOT rear visibility or measured ego velocity.
+    ENTRY_SPEED=.95
+    CHANGE_SPEED=.90
     TARGET_MAX=1.0
     EGO_FACTOR=.80
     RETURN_FRONT_LIMIT=-REAR_EXTENT-.10-.15
@@ -71,12 +102,13 @@ class SingleTargetOvertakeTrial:
         self.reason='FOLLOW';self.commanded_frames=0
         self.side=0;self.spacing=.45;self.front_proxy=None;self.side_scans=0
         self.last_scan=None;self.return_started=0;self.return_completed=0
+        self.prepared=0;self.entry_fit=None;self.slow_entry_frames=0;self.guard_clearance=None
     def wait(self,reason):
         self.waited+=1;self.reason=reason
         return 0.,0.,'OVERTAKE_WAIT'
     def safe(self,path,yellow,guard,required=2):
         return (boundaries_visible(yellow,path,required) and
-                path_clearance(yellow,path)>=.025 and path_clearance(guard.points,path)>=.13)
+                path_clearance(yellow,path,(X_MIN,X_MAX,HALF_WIDTH))>=.035 and path_clearance(guard.points,path)>=.13)
     def progress(self,fit,guard,dt,previous_speed):
         # After an actual adjacent-side observation, estimate a conservative
         # front-position proxy. Missing returns alone never certify passage.
@@ -112,13 +144,20 @@ class SingleTargetOvertakeTrial:
             self.front_proxy+=(self.TARGET_MAX-self.EGO_FACTOR*max(0.,previous_speed))*dt
         fits=guides(wide)
         if self.phase=='RETURN_COMPLETE':self.phase='FOLLOW'
-        if self.phase=='FOLLOW':
-            self.reason='FOLLOW'
-            if follow is None or v<=0:return v,w,state
+        if self.phase in ('FOLLOW','PREPARE'):
+            preparing=self.phase=='PREPARE'
+            self.reason='FOLLOW' if not preparing else 'PREPARE_DECEL'
+            if follow is None or v<=0:
+                if preparing:return self.wait('PREPARE_CURRENT_GUIDE_LOST')
+                return v,w,state
             current=straight_fit(follow)
-            if current is None or abs(current[0])>.10 or abs(current[1])>.15 or abs(w/v)>.35:return v,w,state
+            if current is None or abs(current[0])>.10 or abs(current[1])>.15 or abs(w/v)>.35:
+                if preparing:return self.wait('PREPARE_CURRENT_GUIDE_UNCERTAIN')
+                return v,w,state
             gap=swept_gap(guard.points,w/v,4.,follow)
-            if gap is None or not 1.0<=gap<=4.:return v,w,state
+            if gap is None or not .85<=gap<=4.:
+                self.phase='FOLLOW';self.prepared=0
+                return v,w,state
             options=[]
             for fit in fits:
                 d=fit[0]-current[0]
@@ -127,9 +166,17 @@ class SingleTargetOvertakeTrial:
                 if self.safe(path,yellow,guard):
                     options.append((abs(abs(d)-.45),fit,path,d))
             if not options:
+                self.phase='FOLLOW';self.prepared=0
                 self.reason='NO_OBSERVED_SAFE_ADJACENT_GUIDE';return v,w,state
             options.sort(key=lambda item:item[0])
-            _,self.last_fit,self.path,d=options[0]
+            _,fit,plan,d=options[0]
+            if previous_speed>self.ENTRY_SPEED or preparing:
+                if not preparing:self.prepared=0;self.entry_fit=fit
+                self.phase='PREPARE';self.slow_entry_frames+=1
+                self.prepared=self.prepared+1 if previous_speed<=self.ENTRY_SPEED else 0
+                if self.prepared<8:
+                    cap=min(v,self.ENTRY_SPEED);return cap,cap*w/v,state
+            self.last_fit=fit;self.path=plan
             self.side=1 if d>0 else -1;self.spacing=abs(d)
             self.phase='CHANGING';self.started+=1;self.centered=0
             self.front_proxy=None;self.side_scans=0;self.last_scan=None
@@ -142,7 +189,10 @@ class SingleTargetOvertakeTrial:
             options=matching(fits);short=False
             if not options:
                 options=matching(guides(list(wide)+list(near),.90));short=True
-            if not options:return self.wait('TARGET_GUIDE_LOST')
+            if not options:
+                # A fresh adjacent stripe may identify the target by the measured
+                # lane spacing, but cannot itself authorize steering to an unseen stripe.
+                return self.wait('TARGET_GUIDE_LOST')
             fit=options[0]
             path=transition(*fit,horizon=.90 if short else 1.65)
             if not self.safe(path,yellow,guard,required=1):
@@ -183,12 +233,29 @@ class SingleTargetOvertakeTrial:
                     # frame returns control to ordinary camera tracking.
                     self.phase='RETURN_COMPLETE';self.return_completed+=1
         self.reason='TRIAL_'+self.phase
-        x=.65;y=float(np.interp(x,self.path[:,0],self.path[:,1]))
-        k=float(np.clip(2*y/(x*x+y*y),-MAX_K,MAX_K))
-        limit=1.85 if self.phase=='PASSING' else 1.20
+        k=tracking_curvature(self.last_fit)
+        limit=1.85 if self.phase=='PASSING' else self.CHANGE_SPEED
         if self.path[-1,0]<1.0:limit=min(limit,.60)
         speed=min(limit,max(0.,previous_speed)+.8*dt)
         if speed<=0:return self.wait('WAIT_SPEED_RAMP')
+        # Check actual commanded arc against the conservative yellow envelope,
+        # including estimated braking distance. Do not blindly trust the display path.
+        horizon=min(1.35,max(.35,previous_speed*.35+previous_speed**2/3.+.15))
+        boundary=boundary_support(yellow,self.last_fit)
+        if boundary is None:
+            boundary=yellow
+            speed=min(speed,.45)
+        if boundary is None or len(boundary)<8:return self.wait('YELLOW_SUPPORT_LOST')
+        self.guard_clearance=yellow_arc_clearance(boundary,k,horizon,cap=.15,step=.025)
+        if self.guard_clearance<.055:
+            # Only accept alternatives with independently checked obstacle clearance.
+            alternatives=[]
+            for q in (k*.75,k*.5,0.,-.25,.25):
+                d=yellow_arc_clearance(boundary,q,horizon,cap=.15,step=.025)
+                if d>=.055 and swept_gap(guard.points,q,horizon) is None:
+                    alternatives.append((abs(q-k),q,d))
+            if not alternatives:return self.wait('PREDICTED_YELLOW_UNSAFE')
+            _,k,self.guard_clearance=min(alternatives);speed=min(speed,.45)
         self.commanded_frames+=1
         return speed,speed*k,'TRACKING'
     def evidence(self):
@@ -197,7 +264,7 @@ class SingleTargetOvertakeTrial:
             experimental_overtake_started=self.started,experimental_lane_change_completed=self.changed,
             experimental_overtake_commanded_frames=self.commanded_frames,
             experimental_overtake_wait_frames=self.waited,experimental_overtake_phase=self.phase,
-            experimental_overtake_reason=self.reason,experimental_return_started=self.return_started,
+            experimental_overtake_reason=self.reason,experimental_slow_entry_frames=self.slow_entry_frames,experimental_return_started=self.return_started,
             experimental_return_completed=self.return_completed,
             return_progress_source='SIDE_SCAN_AND_UNVERIFIED_COMMAND_PROXY',
             return_allowed=False)
