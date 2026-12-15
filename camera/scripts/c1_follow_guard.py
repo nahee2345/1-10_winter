@@ -13,6 +13,8 @@ REACTION=.25
 MAX_AGE=.20
 PAD=.045
 STEP=.025
+SAFETY_GAP=.10
+STOP_MARGIN=.05
 # Only the pinned simulation hardware-c1 model c94ae0d: power proxy
 # center (.185,.020,.055), size (.070,.050,.035), intersects scan z=.0713.
 # Relative to sensor (.225,0), its near edge is x=-.005m, y=-.005..+.045.
@@ -106,11 +108,11 @@ class C1FollowGuard:
         if self.gap is None:
             self.reason='NO_OBSERVED_CONFLICT_UNKNOWN';self.unknown+=1
             return v,w,state
-        gap=max(0.,self.gap-STEP-.10)
+        gap=max(0.,self.gap-STEP-SAFETY_GAP-STOP_MARGIN)
         self.cap=max(0.,math.sqrt((BRAKE*reaction)**2+2*BRAKE*gap)-BRAKE*reaction)
         cap=min(v,self.cap)
         # A small ramp command at standstill is not an obstacle stop.
-        if self.cap<=.05:
+        if self.cap<=.05 or (previous_speed>.05 and gap<=previous_speed*reaction+previous_speed**2/(2*BRAKE)):
             self.reason='LIDAR_OBSERVED_STOP';self.stopped+=1
             return 0.,0.,'LIDAR_OBSTACLE_STOP'
         if cap<v-1e-9:
