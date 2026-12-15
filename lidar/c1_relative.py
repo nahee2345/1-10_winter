@@ -3,7 +3,7 @@ An all-moving scene has no observable absolute ego motion. Track and TTC
 are relative to the changing ego axes; turn/occlusion uncertainty is retained.
 Never equate no observed conflict with a clear path or authorize actuation.
 """
-from math import cos,sin,pi,hypot,isfinite,inf
+from math import cos,sin,pi,hypot,isfinite,inf,atan2
 from statistics import median
 from c1_core import Scan,MIN_RANGE,MAX_RANGE
 from c1_tracking import Cluster,ScanFrame
@@ -87,13 +87,14 @@ def earliest(points,v,body,pad,horizon=1.):
 class RelativeC1:
     def __init__(self,boxes=SHADOWS):
         self.boxes=tuple(boxes);self.tracker=MultiTracker(retention=.3)
-        self.hist={};self.last=None;self.evidence={}
-    def ingest(self,scan):
+        self.hist={};self.last=None;self.evidence={};self.previous_velocity={}
+    def ingest(self,scan,acquisition_s=0.):
+        if not isfinite(acquisition_s) or not 0<=acquisition_s<=.2:raise ValueError('invalid acquisition period')
         if not valid_geometry(scan) or (self.last is not None and scan.stamp<=self.last):raise ValueError('invalid scan')
         now=scan.stamp;dt=None if self.last is None else now-self.last
-        if dt is not None and dt>.25:self.tracker=MultiTracker(retention=.3);self.hist={};self.evidence={}
+        if dt is not None and dt>.25:self.tracker=MultiTracker(retention=.3);self.hist={};self.evidence={};self.previous_velocity={}
         f=clusters(scan,self.boxes);tracks=self.tracker.update(f);self.last=now
-        old=self.hist;old_evidence=self.evidence;self.hist={};self.evidence={};objects=[];nominal=[];possible=[]
+        old=self.hist;old_evidence=self.evidence;old_velocity=self.previous_velocity;self.previous_velocity={};self.hist={};self.evidence={};objects=[];nominal=[];possible=[]
         for t in tracks:
             age=now-t.stamp
             h=old.get(t.id,[])
@@ -114,7 +115,23 @@ class RelativeC1:
                 if spread<=.45 and hypot(*m)<=7.:v=m
             # Immediate observed footprint intersection is never gated by track age/hits.
             observed=earliest(t.points,(0.,0.),NOMINAL,.035,0.) if fresh else None
-            prediction=earliest(t.points,v,NOMINAL,.035) if fresh and v is not None else None
+            # Approximate per-object scan-end alignment from the previous
+            # confirmed apparent velocity only. Raw returns are never changed.
+            # This is NOT ego rotation compensation or global scan deskew.
+            q=old_velocity.get(t.id)
+            corrected=t.points
+            if fresh and q is not None and v is not None and hypot(q[0]-v[0],q[1]-v[1])<=.45 and acquisition_s>0:
+                aligned=[]
+                for x,y in t.points:
+                    angle=atan2(y,x-MOUNT_X)
+                    progress=((angle-scan.angle_min)*(1 if scan.angle_increment>0 else -1))%(2*pi)
+                    f=min(1.,max(0.,progress/(abs(scan.angle_increment)*(len(scan.ranges)-1))))
+                    lag=acquisition_s*(1-f)
+                    aligned.append((x+q[0]*lag,y+q[1]*lag))
+                corrected=tuple(aligned)
+            if fresh and v is not None:self.previous_velocity[t.id]=v
+            raw_prediction=earliest(t.points,v,NOMINAL,.035) if fresh and v is not None else None
+            prediction=earliest(corrected,v,NOMINAL,.035) if fresh and v is not None else None
             # Do not promote a centroid jump or rotating side surface into
             # nominal collision. Require decreasing body gap plus repeated
             # TTC evidence. Immediate observed overlap bypasses persistence.
@@ -134,15 +151,15 @@ class RelativeC1:
                 near=min(hypot(max(-.12-x,0.,x-.377),max(abs(y)-.0945,0.)) for x,y in t.points)
                 if near<=1.0 and p is None:p=0.
             if n is not None:nominal.append(n)
-            if p is not None or prediction is not None:possible.append(0. if p is None else p)
+            if p is not None or prediction is not None or raw_prediction is not None:possible.append(0. if p is None else p)
             objects.append(dict(id=t.id,points=t.points,center=t.center,fresh=fresh,hits=t.hits,
                 apparent_velocity_mps=v,velocity_spread_mps=spread,nominal_ttc_s=n,
-                possible_review=p is not None or prediction is not None,raw_predicted_ttc_s=prediction,observed_overlap=observed is not None,closing_evidence=decreasing,confirmation_streak=streak,age_s=age))
+                possible_review=p is not None or prediction is not None or raw_prediction is not None,raw_predicted_ttc_s=raw_prediction,relative_time_alignment_applied=corrected is not t.points,observed_overlap=observed is not None,closing_evidence=decreasing,confirmation_streak=streak,age_s=age))
         return dict(stamp=now,objects=objects,masked_fraction=f.masked_fraction,
           nominal_ttc_s=min(nominal,default=None),possible_review=bool(possible or nominal),
           health='DEGRADED' if self.tracker.overloaded or not f.clusters or (dt is not None and dt>.15) else 'RECEIVING',
           ego_pose=None,ego_motion_observable=False,velocity_frame='apparent_moving_ego',
-          deskew_applied=False,absolute_velocity_available=False,visibility_verified=False,
+          relative_time_alignment_objects=sum(o['relative_time_alignment_applied'] for o in objects),deskew_applied=False,absolute_velocity_available=False,visibility_verified=False,
           overtake_allowed=False,lane_change_allowed=False,risk='OBSERVED_OR_RELATIVE_CONFLICT' if nominal else 'UNKNOWN_REVIEW')
 
 def self_test():
