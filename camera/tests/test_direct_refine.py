@@ -410,6 +410,21 @@ class RefineTests(unittest.TestCase):
         self.assertIsNone(world.find("model[@name='traffic_1']/plugin"))
         self.assertIsNone(world.find("model[@name='traffic_1']//sensor"))
         self.assertIsNotNone(car.find('plugin'))
+    def test_single_traffic_coincident_guide_slots(self):
+        from single_traffic_fixture import append_target
+        # Actual pinned map initial straight: right and mid coincide;
+        # the distinct neighboring guide is stored in the left slot.
+        row=(4.997596517845686,0.,-.225,.675,4.997596517845686,0.,4.997596517845686,0.,4.997596517845686,.45)
+        for case,expected_y in (('same',0.),('adjacent',.45)):
+            world=E.fromstring('<world><model name="tt02_bumperless"><pose>0 0 .0355 0 0 0</pose><link name="base"/></model></world>')
+            car=world.find('model')
+            meta=append_target(world,car,[row],case)
+            self.assertAlmostEqual(meta['rear_axle_pose'][0],row[4])
+            self.assertAlmostEqual(meta['rear_axle_pose'][1],expected_y)
+            self.assertEqual(len(world.findall('model')),2)
+        world=E.fromstring('<world><model name="tt02_bumperless"><pose>0 0 .0355 0 0 0</pose></model></world>')
+        with self.assertRaises(ValueError):
+            append_target(world,world.find('model'),[row[:8]+(row[4],0.)],'adjacent')
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')

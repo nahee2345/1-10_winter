@@ -6,9 +6,14 @@ def append_target(world,car,records,case):
     if case not in ('same','adjacent'):raise ValueError('unknown traffic case')
     # A station on the first straight, 5m ahead of the starting rear axle.
     r=min(records,key=lambda q:abs(q[4]-5.)+abs(q[5]))
-    if len(r)!=10 or abs(r[4]-5.)>.006 or abs(r[5])>.006 or abs(r[6]-r[4])>.006 or abs(r[7]-r[5]-.45)>.006:
-        raise ValueError('fixture must be on two distinct parallel guides')
-    x,y=r[4:6] if case=='same' else r[6:8]
+    if len(r)!=10 or not all(map(math.isfinite,r)) or abs(r[4]-5.)>.006 or abs(r[5])>.006:
+        raise ValueError('fixture must be on the initial straight')
+    # The variable map keeps three guide slots even where two coincide.
+    # Select a physically distinct adjacent guide, not a fixed slot index.
+    adjacent=[(r[i],r[i+1]) for i in (6,8)
+              if abs(r[i]-r[4])<=.006 and abs(r[i+1]-r[5]-.45)<=.006]
+    if not adjacent:raise ValueError('fixture requires distinct adjacent guide at +0.45m')
+    x,y=r[4:6] if case=='same' else adjacent[0]
     other=copy.deepcopy(car);other.set('name','traffic_1')
     pose=other.find('pose');pose.attrib.clear();pose.text=f'{x} {y} .0335 0 0 0'
     static=other.find('static')
