@@ -35,7 +35,7 @@ def straight_curvature(offset,heading,lookahead,refine=False):
     # overshoot, only for a confirmed straight fit; no new corner law.
     gain=2.15 if refine else 1.8
     lateral_gain=1.6
-    if refine in (2,3,4,5,6):
+    if refine in (2,3,4,5,6,7):
         # Preserve R1 around the center. Increase restoring and damping gains
         # together as the fitted deviation grows; no abrupt gain switch.
         blend=smoothstep((abs(offset)-.015)/.025)
@@ -65,7 +65,7 @@ def straight_predictive_cap(offset,heading,previous_speed):
 
 class Stage71Controller:
     def __init__(self,refine=False):
-        if refine not in (0,1,2,3,4,5,6):raise ValueError('invalid direct refinement')
+        if refine not in (0,1,2,3,4,5,6,7):raise ValueError('invalid direct refinement')
         self.refine=int(refine)
         self.error_cap_mps=None;self.error_limited_frames=0
         self.predicted_offset_m=None;self.predictive_limited_frames=0
@@ -158,9 +158,9 @@ class Stage71Controller:
             if self.fast_stable_time>=.7:self.fast=True
             if relaxed or transition or not known or self.preview_m<FAST_PREVIEW or abs(self.offset)>.025 or abs(self.heading)>math.radians(3):self.fast=False
             if not self.fast:cap=min(cap,NORMAL_SPEED)
-            if self.refine in (2,3,4,5,6) and not relaxed and not transition:
+            if self.refine in (2,3,4,5,6,7) and not relaxed and not transition:
                 self.error_cap_mps=straight_error_cap(self.offset,self.heading)
-                if self.refine in (3,4,5,6):
+                if self.refine in (3,4,5,6,7):
                     previous_cap=self.error_cap_mps
                     self.error_cap_mps,self.predicted_offset_m=straight_predictive_cap(
                         self.offset,self.heading,self.speed)

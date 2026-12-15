@@ -6,7 +6,7 @@ from yellow_envelope_control import clearance,YellowGuard
 from stage71_camera_control import straight_curvature,straight_error_cap,straight_predictive_cap,MAX_SPEED
 from stage60_camera_control import MAX_K
 from direct_receiver_fps import input_metrics
-from variable_branch_control import BranchControl,raster_corroborates,strong_branch_prefix,trace_near_prefix,unique_reseed,common_observed_prefix,reseed_with_common
+from variable_branch_control import BranchControl,raster_corroborates,strong_branch_prefix,trace_near_prefix,unique_reseed,common_observed_prefix,reseed_with_common,near_only_reseed
 from stage71_camera_control import Stage71Controller
 
 def line(y,x0=.2,x1=1.2):
@@ -196,6 +196,35 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(run(False)[0].common_frames,0)
         self.assertEqual(run(True,600_000_000)[0].common_frames,0)
         self.assertEqual(straight_curvature(.03,.05,1.2,6),straight_curvature(.03,.05,1.2,3))
+    def test_r7_near_only_without_fabricated_wide(self):
+        res=.0025;h,w=400,640;mask=np.zeros((h,w),np.uint8);valid=np.full_like(mask,255)
+        mask[:,w//2-6:w//2+7]=255
+        obs=(mask,valid,res)
+        result,reason=near_only_reseed(obs,0.,[],[],0.)
+        self.assertEqual(reason,'NEAR_ONLY')
+        self.assertGreater(result[2],.30);self.assertLessEqual(result[2],1.10)
+        x=np.linspace(.29,1.1,60)
+        conflict=dict(points_xy_m=np.column_stack((x,.06+.2*(x-.29))).tolist(),length_m=.81)
+        self.assertIsNone(near_only_reseed(obs,0.,[],[conflict],0.)[0])
+        self.assertIsNone(near_only_reseed(obs,0.,[],[],1.)[0])
+        self.assertIsNone(near_only_reseed((mask,np.zeros_like(valid),res),0.,[],[],0.)[0])
+        short=mask.copy();short[:145]=0
+        self.assertIsNone(near_only_reseed((short,valid,res),0.,[],[],0.)[0])
+        def run(boundary=True,stamp=46_000_000):
+            c=BranchControl(Stage71Controller(refine=7),enhanced=True,merge_fast=True,reseed=True,common_prefix=True,near_only=True)
+            n=trace_near_prefix(obs,0.)[0]
+            c.update([n],3.,[n],30_000_000,boundary_visible=True)
+            c.v=c.base.speed=1.
+            v,w,state=c.update([],3.,[],stamp,boundary_visible=boundary,near_observation=obs)
+            return c,v,state
+        c,v,state=run()
+        self.assertEqual(state,'TRACKING');self.assertEqual(c.reason,'MERGE_NEAR_ONLY')
+        self.assertEqual(c.near_only_frames,1)
+        self.assertEqual(c.base.preview_m,0.)
+        self.assertGreater(v,.30);self.assertLessEqual(v,1.10)
+        self.assertEqual(run(False)[0].near_only_frames,0)
+        self.assertEqual(run(True,600_000_000)[0].near_only_frames,0)
+        self.assertEqual(straight_curvature(.03,.05,1.2,7),straight_curvature(.03,.05,1.2,3))
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')

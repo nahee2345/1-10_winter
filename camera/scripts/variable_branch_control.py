@@ -3,7 +3,7 @@ import math
 import numpy as np
 from stage60_camera_control import command,MAX_SPEED as BASE_SPEED
 from moving_camera_control import candidates,matched_wide,CAMERA_X
-from stage67_camera_control import plan,ACCEL
+from stage67_camera_control import plan,ACCEL,BRAKE
 
 def arrays(paths):
     return [(p,a[0]) for p in paths if (a:=candidates([p]))]
@@ -165,8 +165,38 @@ def reseed_with_common(observation,anchor,wide,previous_k):
     # arbitrary distant branch tails to the velocity planner.
     return (p,a,p),'COMMON_PREFIX'
 
+def near_only_reseed(observation,anchor,near,wide,previous_k):
+    """Fresh observed near stripe only; never fabricate far preview.
+    Permit a short, bounded recovery when a matching wide path is missing.
+    """
+    seed=trace_near_prefix(observation,anchor)
+    if seed is None:return None,'NO_NEAR_PREFIX'
+    p,a=seed
+    if abs(a[0,1]-anchor)>.045 or a[-1,0]-a[0,0]<.38:
+        return None,'NEAR_SUPPORT_SHORT'
+    v,w,state=command([p],BASE_SPEED)
+    if state!='TRACKING' or abs(w/v-previous_k)>.45:
+        return None,'NEAR_CURVATURE_DISAGREEMENT'
+    # Contradictory plausible near or wide geometry is not a missing path.
+    # An adjacent stripe with a distinctly different start is not a candidate.
+    for _,b in list(near)+arrays(wide):
+        if abs(float(b[0,1])-anchor)>.09:continue
+        d=overlap(a,b)
+        if d is not None and d.max()>.055:
+            return None,'NEAR_CONFLICT'
+        if d is None and b[0,0]<=a[0,0]+.075:
+            return None,'NEAR_CONFLICT'
+    support=float(np.linalg.norm(a[-1]+[CAMERA_X,0.]))
+    if support<.78:return None,'NEAR_SUPPORT_SHORT'
+    # Conservative distance budget: subtract front envelope (.38m) and
+    # latency/uncertainty reserve (.25m). No clearance beyond observed stripe.
+    # This uses the existing provisional deceleration, not certified braking.
+    cap=min(1.10,math.sqrt(2*BRAKE*max(0.,support-.63)))
+    if cap<=.30:return None,'NEAR_BRAKE_SUPPORT_SHORT'
+    return (p,a,cap),'NEAR_ONLY'
+
 class BranchControl:
-    def __init__(self,base,enhanced=False,merge_fast=False,reseed=False,common_prefix=False):
+    def __init__(self,base,enhanced=False,merge_fast=False,reseed=False,common_prefix=False,near_only=False):
         self.base=base;self.enhanced=enhanced;self.anchor=None;self.previous_k=0.;self.v=0.;self.stamp=None
         self.selected=0;self.recovered=0;self.guarded=0
         self.reason='BASE'
@@ -174,6 +204,7 @@ class BranchControl:
         self.raster_streak=0;self.raster_confirmed_frames=0;self.fast_branch_frames=0
         self.reseed=bool(reseed);self.reseed_attempts=0;self.reseed_frames=0;self.reseed_reason='NOT_NEEDED'
         self.common_prefix=bool(common_prefix);self.common_frames=0
+        self.near_only=bool(near_only);self.near_only_frames=0;self.near_only_attempts=0
     def update(self,paths,speed,wide,stamp,boundary_visible=False,near_observation=None):
         dt=.03 if self.stamp is None else max(0.,min(.15,(stamp-self.stamp)/1e9))
         fresh=self.stamp is not None and 0<stamp-self.stamp<=150_000_000
@@ -207,11 +238,17 @@ class BranchControl:
             if matched is None and matched_wide(a,wide) is None:matched=wide_match(a,wide)
             if matched is not None:
                 wide_in=[matched];self.reason='BRANCH_CONTINUITY'
-        reseeded=False
+        reseeded=False;near_only_cap=None
         if self.reseed and fresh and boundary_visible and self.last_tracking is not None and 0<stamp-self.last_tracking<=500_000_000 and command(near_in,BASE_SPEED)[2] in ('CENTRAL_PATH_UNCERTAIN','LOOKAHEAD_NOT_OBSERVED'):
             self.reseed_attempts+=1
             recover=reseed_with_common if self.common_prefix else unique_reseed
             result,self.reseed_reason=recover(near_observation,previous_anchor,wide,self.previous_k)
+            if self.near_only and result is None and self.reseed_reason=='WIDE_MISSING':
+                self.near_only_attempts+=1
+                local,self.reseed_reason=near_only_reseed(near_observation,previous_anchor,near,wide,self.previous_k)
+                if local is not None:
+                    p,a,near_only_cap=local
+                    near_in=[p];wide_in=[];chosen=(p,a);reseeded=True
             if result is not None:
                 p,a,matched=result
                 # Reject contradicting central candidates unless their observed
@@ -239,9 +276,11 @@ class BranchControl:
                 # A reconstructed path is not normal tracking: retain modest
                 # speed, original acceleration and the independent yellow guard.
                 common=self.reseed_reason=='COMMON_PREFIX'
-                cap=min(v,1.10);w=w*cap/v;v=cap
+                cap=min(v,near_only_cap if near_only_cap is not None else 1.10);w=w*cap/v;v=cap
                 self.reseed_frames+=1;self.reason='MERGE_COMMON_PREFIX' if common else 'MERGE_RESEEDED'
                 if common:self.common_frames+=1
+                if near_only_cap is not None:
+                    self.reason='MERGE_NEAR_ONLY';self.near_only_frames+=1
             # Preserve normal Stage71 unless a branch was disambiguated.
             if self.reason=='BRANCH_CONTINUITY':
                 # No increase if the current yellow observation is absent.
