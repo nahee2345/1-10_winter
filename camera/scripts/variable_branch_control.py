@@ -24,15 +24,64 @@ def wide_match(a,wide):
     if len(ranked)==1 or (len(ranked)>1 and ranked[1][0]-ranked[0][0]>=.025):return ranked[0][1]
     return None
 
+def raster_corroborates(a,observation):
+    """Confirm a wide stripe against contiguous CURRENT near-mask evidence.
+    No extrapolation and no acceptance of invalid or ambiguous rows.
+    Coordinates are camera BEV, not rear axle or global map.
+    """
+    if observation is None:return False
+    mask,valid,res=observation
+    if mask.ndim!=2 or mask.shape!=valid.shape or not math.isfinite(res) or res<=0:return False
+    if len(a)<4 or not np.isfinite(a).all() or np.any(np.diff(a[:,0])<-.005):return False
+    h,w=mask.shape
+    lo=max(.285,float(a[0,0]));hi=min(.90,float(a[-1,0]),(h-.5)*res)
+    if lo>.43 or hi-lo<.30:return False
+    # Use actual row centers and require a continuous .30m prefix.
+    rows=np.unique(np.rint(h-.5-np.linspace(lo,lo+.30,13)/res).astype(int))
+    if len(rows)!=13 or rows.min()<0 or rows.max()>=h:return False
+    for row in rows:
+        x=(h-row-.5)*res
+        if x<a[0,0]-.5*res or x>a[-1,0]+.5*res:return False
+        y=float(np.interp(x,a[:,0],a[:,1]))
+        center=w/2-y/res-.5
+        left=max(0,int(math.floor(center-.11/res)))
+        right=min(w,int(math.ceil(center+.11/res))+1)
+        if right<=left:return False
+        cols=np.flatnonzero((mask[row,left:right]>0)&(valid[row,left:right]==255))+left
+        runs=np.split(cols,np.flatnonzero(np.diff(cols)>1)+1)
+        matches=[]
+        for run in runs:
+            if not len(run):continue
+            width=len(run)*res
+            if .010<=width<=.085 and abs(float(np.mean(run))-center)*res<=.025:
+                matches.append(run)
+        if len(matches)!=1:return False
+        # An adjacent plausible stripe near the same predicted location is
+        # ambiguous; cropped runs at search edge cannot certify a match.
+        run=matches[0]
+        if run[0]<=left or run[-1]>=right-1:return False
+        if any(len(r) and r is not run and abs(float(np.mean(r))-center)*res<=.065 for r in runs):return False
+    return True
+
+def strong_branch_prefix(a,wide,anchor,k,preview,boundary_visible):
+    if wide is None or anchor is None or not boundary_visible or abs(k)>.45 or preview<1.20:return False
+    if abs(float(a[0,1])-anchor)>.04:return False
+    d=overlap(a,wide)
+    return d is not None and float(d.max())<=.025
+
 class BranchControl:
-    def __init__(self,base,enhanced=False):
+    def __init__(self,base,enhanced=False,merge_fast=False):
         self.base=base;self.enhanced=enhanced;self.anchor=None;self.previous_k=0.;self.v=0.;self.stamp=None
         self.selected=0;self.recovered=0;self.guarded=0
         self.reason='BASE'
-    def update(self,paths,speed,wide,stamp,boundary_visible=False):
+        self.merge_fast=bool(merge_fast);self.last_tracking=None
+        self.raster_streak=0;self.raster_confirmed_frames=0;self.fast_branch_frames=0
+    def update(self,paths,speed,wide,stamp,boundary_visible=False,near_observation=None):
         dt=.03 if self.stamp is None else max(0.,min(.15,(stamp-self.stamp)/1e9))
         fresh=self.stamp is not None and 0<stamp-self.stamp<=150_000_000
         self.stamp=stamp;self.reason='BASE'
+        previous_anchor=self.anchor;previous_streak=self.raster_streak if fresh else 0
+        self.raster_streak=0
         near=[(p,a) for p,a in arrays(paths) if abs(a[0,1])<=.20]
         chosen=None;matched=None
         if len(near)==1:chosen=near[0]
@@ -62,11 +111,17 @@ class BranchControl:
                 wide_in=[matched];self.reason='BRANCH_CONTINUITY'
         v,w,state=self.base.update(near_in,speed,wide_in,stamp)
         if state=='TRACKING' and v>0:
-            self.anchor=self.base.anchor
+            self.anchor=self.base.anchor;self.last_tracking=stamp
             # Preserve normal Stage71 unless a branch was disambiguated.
             if self.reason=='BRANCH_CONTINUITY':
                 # No increase if the current yellow observation is absent.
-                cap=min(v,1.67 if self.enhanced and boundary_visible else 1.25);w=w*cap/v;v=cap
+                limit=1.67 if self.enhanced and boundary_visible else 1.25
+                if self.merge_fast and fresh and chosen is not None and len(near)==1 and matched is not None:
+                    aa=chosen[1];bb=arrays([matched])
+                    if bb and strong_branch_prefix(aa,bb[0][1],previous_anchor,w/v,self.base.preview_m,boundary_visible):
+                        limit=1.95
+                        if v>1.67:self.fast_branch_frames+=1
+                cap=min(v,limit);w=w*cap/v;v=cap
             # Slow ahead of a strong curve, including an approach to a taper.
             if self.base.tight_preview:
                 cap=min(v,1.10);w=w*cap/v;v=cap;self.guarded+=1
@@ -81,11 +136,22 @@ class BranchControl:
                 pool.append((p,a,vv,ww,corroborated))
             if len(pool)==1:
                 p,a,vv,ww,confirmed=pool[0]
-                limit=(1.50 if self.enhanced and boundary_visible else 1.10) if confirmed else .30
+                raster=False
+                # A single current wide candidate already passed the original
+                # anchor, curvature and uniqueness tests. Do not override a
+                # contradictory near path, stale tracking or missing boundary.
+                if self.merge_fast and not confirmed and not near and boundary_visible and self.last_tracking is not None and 0<stamp-self.last_tracking<=500_000_000:
+                    raster=raster_corroborates(a,near_observation)
+                    if raster:self.raster_streak=previous_streak+1
+                qualified=raster and self.raster_streak>=3
+                limit=(1.50 if self.enhanced and boundary_visible else 1.10) if confirmed else (1.10 if qualified else .30)
                 cap,known,_,_=plan(a,[p],ww/vv,max_speed=limit)
                 if known and cap>0:
                     v=min(cap,speed,self.v+ACCEL*dt);w=ww/vv*v
-                    if v>0:state='RECOVERING_WIDE';self.recovered+=1;self.reason='BRANCH_WIDE_CONFIRMED' if confirmed else 'WIDE_CRAWL'
+                    if v>0:
+                        state='RECOVERING_WIDE';self.recovered+=1
+                        self.reason='BRANCH_WIDE_CONFIRMED' if confirmed else ('WIDE_RASTER_CONFIRMED' if qualified else 'WIDE_CRAWL')
+                        if qualified:self.raster_confirmed_frames+=1
         self.v=v;self.base.speed=v
         if v>0:self.previous_k=w/v
         self.base.mode_reason=self.reason if self.reason!='BASE' else self.base.mode_reason

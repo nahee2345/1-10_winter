@@ -6,6 +6,8 @@ from yellow_envelope_control import clearance,YellowGuard
 from stage71_camera_control import straight_curvature,straight_error_cap,straight_predictive_cap,MAX_SPEED
 from stage60_camera_control import MAX_K
 from direct_receiver_fps import input_metrics
+from variable_branch_control import BranchControl,raster_corroborates,strong_branch_prefix
+from stage71_camera_control import Stage71Controller
 
 def line(y,x0=.2,x1=1.2):
     x=np.linspace(x0,x1,101)
@@ -78,6 +80,52 @@ class RefineTests(unittest.TestCase):
                     self.assertLessEqual(c,straight_error_cap(off,h))
                     self.assertGreaterEqual(c,6.5/3.6-1e-12)
                 self.assertEqual(straight_curvature(off,h,1.2,3),straight_curvature(off,h,1.2,2))
+    def test_r4_raster_current_support(self):
+        res=.0025;h,w=400,640
+        x=np.linspace(.29,1.2,60);a=np.column_stack((x,np.full_like(x,.02)))
+        mask=np.zeros((h,w),np.uint8);valid=np.full_like(mask,255)
+        col=round(w/2-.02/res-.5)
+        mask[:,col-6:col+7]=255
+        self.assertTrue(raster_corroborates(a,(mask,valid,res)))
+        bad=mask.copy();bad[210:250]=0
+        self.assertFalse(raster_corroborates(a,(bad,valid,res)))
+        bad=valid.copy();bad[210:250]=0
+        self.assertFalse(raster_corroborates(a,(mask,bad,res)))
+        self.assertFalse(raster_corroborates(a,(np.roll(mask,25,axis=1),valid,res)))
+        ambiguous=mask.copy();ambiguous[:,col+15:col+20]=255
+        self.assertFalse(raster_corroborates(a,(ambiguous,valid,res)))
+    def test_r4_recovery_requires_fresh_raster_and_unique_wide(self):
+        res=.0025;h,w=400,640
+        mask=np.zeros((h,w),np.uint8);valid=np.full_like(mask,255)
+        mask[:,w//2-6:w//2+7]=255
+        def p(length):
+            x=np.linspace(.29,length,60)
+            return dict(points_xy_m=np.column_stack((x,np.zeros_like(x))).tolist(),length_m=length-.29)
+        near=p(.95);wide=p(2.)
+        def run(obs,boundary=True,duplicate=False,stale=False):
+            c=BranchControl(Stage71Controller(refine=4),enhanced=True,merge_fast=True)
+            c.update([near],3.,[wide],30_000_000,boundary_visible=True)
+            c.v=1.;c.base.speed=1.
+            for i in range(1,5):
+                stamp=30_000_000+i*16_000_000+(500_000_000 if stale else 0)
+                v,w,state=c.update([],3.,[wide,wide] if duplicate else [wide],stamp,boundary_visible=boundary,near_observation=obs)
+            return c,v,state
+        c,v,state=run((mask,valid,res))
+        self.assertGreater(c.raster_confirmed_frames,0)
+        self.assertEqual(state,'RECOVERING_WIDE')
+        self.assertLessEqual(v,1.10)
+        for obs,boundary,duplicate,stale in ((None,True,False,False),((mask,valid,res),False,False,False),((mask,valid,res),True,True,False),((mask,valid,res),True,False,True)):
+            c,v,state=run(obs,boundary,duplicate,stale)
+            self.assertEqual(c.raster_confirmed_frames,0)
+            self.assertLessEqual(v,.30)
+    def test_r4_branch_prefix_requires_visibility_and_agreement(self):
+        x=np.linspace(.29,1.2,50);a=np.column_stack((x,np.zeros_like(x)))
+        self.assertTrue(strong_branch_prefix(a,a,0.,.2,1.5,True))
+        self.assertFalse(strong_branch_prefix(a,a,0.,.2,1.5,False))
+        self.assertFalse(strong_branch_prefix(a,a,0.,.6,1.5,True))
+        self.assertFalse(strong_branch_prefix(a,a+[0.,.04],0.,.2,1.5,True))
+        self.assertFalse(strong_branch_prefix(a,a,0.,.2,.8,True))
+        self.assertEqual(straight_curvature(.03,.05,1.2,4),straight_curvature(.03,.05,1.2,3))
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')
