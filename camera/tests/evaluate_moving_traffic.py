@@ -17,6 +17,21 @@ def lap_progress(station,length):
     if len(a)<2 or not np.isfinite(a).all() or not math.isfinite(length) or length<=0:return np.zeros(len(a))
     return np.r_[0.,np.cumsum((np.diff(a)+length/2)%length-length/2)]
 
+def forward_pass_events(delta,alongside,threshold=.7):
+    """An initially rearward target must first get ahead, then be passed.
+    Require observed side-by-side geometry between positive and negative
+    relative progress, not merely a wrapped station or a pre-existing lead.
+    """
+    armed=False;side=False;events=0;ever_ahead=False
+    for d,near in zip(delta,alongside):
+        if d>=threshold:
+            armed=True;side=False;ever_ahead=True
+        elif armed:
+            side=side or bool(near)
+            if d<=-threshold:
+                events+=int(side);armed=False;side=False
+    return events,ever_ahead
+
 def evaluate_target(root,target_name=None):
     required=('traffic_fixture.json','traffic_truth.csv','run_summary.json','poses.csv','perception.csv')
     if not all((root/f).is_file() for f in required):return dict(status='BLOCKED',reason='missing moving target evidence')
@@ -58,6 +73,8 @@ def evaluate_target(root,target_name=None):
         progress_m=float(progress[-1]);steps=np.linalg.norm(np.diff(ego_xy,axis=0),axis=1)
         lap_verified=bool(run.get('end')=='TWO_LAPS' and run.get('supervisor_progress_m',0)>=2*ref.lap-1e-6 and progress_m>=2*ref.lap-.20 and steps.max()<=.20)
         completed_laps=2 if lap_verified else max(0,int(progress_m/ref.lap))
+    encounter_profile=fixture.get('encounter_profile')=='close_front_and_fast_rear_v1'
+    pass_events=0;ever_ahead=False;encountered=False
     passed=any(z<-.7 for z in longitudinal[1:]) and longitudinal[0]>.7 if longitudinal else False
     # Independently verify return to the moving target's original guide after passing.
     # Require a sustained aligned relative pose, not the controller's state alone.
@@ -66,9 +83,18 @@ def evaluate_target(root,target_name=None):
     # For a long trial, reject unrelated passes across the closed-loop seam.
     if track.is_file():
         tp=lap_progress(ref.project(target_xy)[0],ref.lap)
-        initial=(ref.project(target_xy[:1])[0][0]-station[0])%ref.lap if fixture.get('target_count',1)>1 else (ref.project(target_xy[:1])[0][0]-station[0]+ref.lap/2)%ref.lap-ref.lap/2
+        initial=(ref.project(target_xy[:1])[0][0]-station[0]+ref.lap/2)%ref.lap-ref.lap/2 if encounter_profile or fixture.get('target_count',1)==1 else (ref.project(target_xy[:1])[0][0]-station[0])%ref.lap
         delta_station=initial+tp-progress
         passed=bool(initial>.7 and np.any(delta_station<-.7))
+        if encounter_profile:
+            diff=np.asarray(target_xy)-np.asarray(ego_xy)
+            th=np.asarray(target_yaw);eh=np.asarray(ego_yaw)
+            dx=diff[:,0]*np.cos(th)+diff[:,1]*np.sin(th)
+            dy=-diff[:,0]*np.sin(th)+diff[:,1]*np.cos(th)
+            alongside=(np.abs(delta_station)<=.65)&(np.abs(dx)<=.70)&(np.abs(dy)>=.25)&(np.abs(dy)<=1.2)&(np.cos(eh-th)>.85)
+            pass_events,ever_ahead=forward_pass_events(delta_station,alongside)
+            encountered=bool(np.any(np.linalg.norm(diff,axis=1)<=2.))
+            passed=pass_events>0
         station_by_time=dict(zip(times,station));delta_by_time=dict(zip(times,delta_station))
         meta=json.loads((root/'mount.json').read_text()) if (root/'mount.json').is_file() else {}
         transitions=meta.get('track',{}).get('transitions_m',[])
@@ -121,9 +147,9 @@ def evaluate_target(root,target_name=None):
         clearance_status='PASS' if safe and coverage else 'FAIL',aligned_pose_coverage=bool(coverage),
         required_laps=2 if required_two else None,completed_laps=completed_laps,lap_progress_m=progress_m,lap_length_m=lap_length,
         two_lap_status='PASS' if lap_verified else 'FAIL' if required_two else 'NOT_REQUIRED',
-        passed_target=bool(passed),actual_lane_change_status='PASS' if changed else 'FAIL',
+        passed_target=bool(passed),pass_events=pass_events,target_ever_ahead=ever_ahead,close_encounter=encountered,actual_lane_change_status='PASS' if changed else 'FAIL',
         lane_change_aligned_duration_s=change_duration,returned_to_original_guide=bool(returned),
-        actual_return_status='PASS' if returned and safe and coverage else 'UNVERIFIED',actual_overtake_status='PASS' if passed and changed and safe and coverage else 'UNVERIFIED',
+        actual_return_status='PASS' if returned and safe and coverage else 'UNVERIFIED',actual_overtake_status='PASS' if passed and (encounter_profile or changed) and safe and coverage else 'UNVERIFIED',
         lane_change_allowed=bool(run.get('lidar_lane_change_allowed')),termination=run.get('end'),
         scope='scripted moving envelope; sampled geometry only, no continuous-time certification')
 
@@ -141,11 +167,12 @@ def evaluate(root):
     completed=all(r.get('two_lap_status')=='PASS' for r in results)
     safe=all(r.get('clearance_status')=='PASS' for r in results)
     moving=all(r.get('target_distance_m',0)>1 for r in results)
-    ok=bool(completed and safe and moving and run.get('lidar_scan_status')=='PASS'
+    all_passed=all(r.get('actual_overtake_status')=='PASS' for r in results)
+    ok=bool(completed and safe and moving and all_passed and run.get('lidar_scan_status')=='PASS'
             and not run.get('error') and run.get('min_yellow_clearance_m',0)>0)
     gaps=[r['minimum_sampled_clearance_lower_bound_m'] for r in results if 'minimum_sampled_clearance_lower_bound_m' in r]
-    return dict(status='PASS' if ok else 'FAIL',scope='multi-target two-lap endurance; sampled ego-to-target clearance; intentional return not required',
-        target_count=count,required_laps=2,completed_laps=min(r.get('completed_laps',0) for r in results),
+    return dict(status='PASS' if ok else 'FAIL',scope='multi-target two-lap endurance and all-target passing; sampled ego-to-target clearance; intentional return not required',
+        target_count=count,all_targets_overtaken=all_passed,required_laps=2,completed_laps=min(r.get('completed_laps',0) for r in results),
         two_lap_status='PASS' if completed else 'FAIL',clearance_status='PASS' if safe else 'FAIL',
         minimum_sampled_clearance_lower_bound_m=min(gaps) if gaps else None,required_safety_gap_m=.10,
         lidar_scan_status=run.get('lidar_scan_status'),fps_status=run.get('fps_status'),
