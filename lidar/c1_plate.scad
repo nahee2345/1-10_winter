@@ -19,9 +19,8 @@ difference(){
       translate([x,y,-1]) cylinder(h=thickness+2,d=sensor_clearance);
   for (side=[-1,1]){
     // Supports need matching measured anchor or fabricated adapter.
-    translate([25,side*18,-1]) cylinder(h=thickness+2,d=front_hole);
+    translate([25,side*12,-1]) cylinder(h=thickness+2,d=front_hole);
     translate([-20,side*57,-1]) cylinder(h=thickness+2,d=rear_hole);
   }
 }
-// The nearby front and sensor holes have very little ligament; DO NOT
-// fabricate this draft until front support location/fastener fit is revised.
+// Draft: verify hole locations, fastener heads and bracket strength before printing.
