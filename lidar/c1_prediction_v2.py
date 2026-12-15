@@ -125,6 +125,15 @@ def ego_box(p,pad):
 def moved(b,dx,dy,pad):
     return Box(b.x+dx,b.y+dy,b.yaw,b.half_l+pad,b.half_w+pad)
 
+def shape_radius(center,boxes):
+    """Circle enclosing every oriented box, centered at track centroid."""
+    return max(hypot(b.x-center[0],b.y-center[1])+hypot(b.half_l,b.half_w) for b in boxes)
+
+def broad_possible(ego,cx,cy,radius,pad):
+    # Adding pad to both half-extents increases circle radius by <=sqrt(2)*pad.
+    rr=hypot(ego.half_l,ego.half_w)+radius+1.4142135623730951*pad+1e-8
+    return (ego.x-cx)**2+(ego.y-cy)**2<=rr*rr
+
 def predict(tracks,knots,now,scan_stamp,*,ego_speed=0.,frame='odom'):
     if frame!='odom':raise ValueError('requires ego-motion compensated odom tracks')
     if not all(map(isfinite,(now,scan_stamp,ego_speed))) or ego_speed<0:
@@ -141,6 +150,7 @@ def predict(tracks,knots,now,scan_stamp,*,ego_speed=0.,frame='odom'):
         observed,boxes=envelope_candidates(tr)
         # Unclassified objects retain observed envelope even if no TT02 fit.
         boxes=(observed,)+boxes
+        radius=shape_radius(tr.center,boxes)
         n_hit=p_hit=None;mode=None
         for future,ego,dist in samples:
             elapsed=age+future
@@ -151,7 +161,8 @@ def predict(tracks,knots,now,scan_stamp,*,ego_speed=0.,frame='odom'):
                     n_hit=future
             if p_hit is None:
                 for name,dx,dy,unc in motions:
-                    if any(overlap(ego,moved(b,dx,dy,unc)) for b in boxes):
+                    if (broad_possible(ego,tr.center[0]+dx,tr.center[1]+dy,radius,unc)
+                            and any(overlap(ego,moved(b,dx,dy,unc)) for b in boxes)):
                         p_hit=future;mode=name;break
             if n_hit is not None and p_hit is not None:break
         if n_hit is not None:nominal_hit=n_hit if nominal_hit is None else min(nominal_hit,n_hit)
