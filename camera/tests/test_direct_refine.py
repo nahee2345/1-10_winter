@@ -486,6 +486,17 @@ class RefineTests(unittest.TestCase):
             self.assertEqual(t.phase,'MERGE_FOLLOW')
         for i in range(9,12):call(i,[guide(0.),guide(-.45)])
         self.assertEqual(t.phase,'FOLLOW');self.assertEqual(t.merge_released,1)
+    def test_observed_side_clearance_stops_even_without_forward_conflict(self):
+        from c1_follow_guard import C1FollowGuard
+        g=C1FollowGuard();g.valid=True
+        g.points=np.array([[.10,.17]])
+        self.assertEqual(g.apply(.6,0.,'TRACKING',.05,.05),(0.,0.,'LIDAR_OBSTACLE_STOP'))
+        self.assertEqual(g.near_stops,1)
+        self.assertAlmostEqual(g.near_clearance,.0755)
+        g.points=np.array([[.10,.35]])
+        self.assertEqual(g.apply(.6,0.,'TRACKING',.05,.05),(.6,0.,'TRACKING'))
+        g.points=np.empty((0,2))
+        self.assertEqual(g.apply(.6,0.,'TRACKING',.25,.05),(0.,0.,'LIDAR_UNAVAILABLE'))
     def test_merge_does_not_reject_ordinary_curved_path(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import SingleTargetOvertakeTrial
