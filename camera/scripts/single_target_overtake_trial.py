@@ -267,8 +267,8 @@ class SingleTargetOvertakeTrial:
             return 0.,0.,'OVERTAKE_WAIT'
         return self.wait(reason)
     def merge_follow(self,v,w,state,follow,yellow,guard,reason):
-        # Only a completed lateral change can hand over to the ordinary
-        # branch controller; no blind lateral jump during CHANGING/RETURNING.
+        # Merge is a passive rearm/identity state, not a steering controller.
+        # Entry from an unfinished maneuver requires guarded recovery or zero command.
         if self.phase!='MERGE_FOLLOW':
             # Preserve a bounded chance to independently re-identify the
             # target after aborting its steering. Never count the abort itself.
@@ -279,16 +279,20 @@ class SingleTargetOvertakeTrial:
         self.path=None;self.front_proxy=None;self.side_scans=0
         self.centered_time=0.;self.completion_pending=False
         self.reason=reason
+        # The ordinary branch controller has already qualified its own
+        # current near/wide/curved path, and the yellow guard has run. Do not
+        # reapply straight-maneuver geometry gates here: doing so caused a
+        # stop/ramp oscillation on single-lane bends after a successful pass.
+        # Preserve all base stops, including missing vision, and let the
+        # caller apply the same final C1 gate as ordinary FOLLOW.
+        if v<=0 or state not in ('TRACKING','RECOVERING_WIDE'):
+            self.merge_wait_frames+=1
+            return v,w,state
         a=np.asarray(follow,float) if follow is not None else np.empty((0,2))
-        if (v<=0 or state not in ('TRACKING','RECOVERING_WIDE') or
-            a.ndim!=2 or a.shape[1]!=2 or len(a)<4 or not np.isfinite(a).all() or
-            not .15<=a[0,0]<=.65 or abs(a[0,1])>.20 or
-            a[-1,0]-a[0,0]<.20 or np.any(np.diff(a[:,0])<-.005) or
-            yellow is None or len(yellow)<8):
+        if (a.ndim!=2 or a.shape[1]!=2 or len(a)<2 or not np.isfinite(a).all()
+            or yellow is None or len(yellow)<8):
             self.merge_wait_frames+=1
             return self.wait('MERGE_WAIT_CURRENT_CAMERA_PATH')
-        # Base command has already passed camera/branch and yellow checks.
-        # Final C1 braking still runs in the caller on this current path.
         self.merge_follow_frames+=1
         return v,w,state
     def progress(self,fit,guard,dt,previous_speed):
