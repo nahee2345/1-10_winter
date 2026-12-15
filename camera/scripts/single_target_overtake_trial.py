@@ -217,6 +217,18 @@ class SingleTargetOvertakeTrial:
         self.front_trigger_frames=0;self.candidate_generated=0;self.no_front_frames=0;self.no_adjacent_frames=0
         self.blocked_since=None;self.retry_after=0;self.blocked_aborts=0
         self.candidate_rejection=None;self.candidate_yellow_clearance=None;self.candidate_obstacle_clearance=None
+    def pause_for_sensor_loss(self):
+        # The next command must come from freshly validated ordinary camera
+        # control, never a stale transition or an interrupted completion.
+        if self.phase not in ('FOLLOW','MERGE_FOLLOW'):
+            self.phase='MERGE_FOLLOW';self.merge_entries+=1;self.handoff_aborts+=1
+        self.path=None;self.recovery_follow=None;self.last_fit=None
+        self.front_proxy=None;self.side_scans=0;self.last_scan=None
+        self.pending_signature=None;self.target_signature=None;self.recovery_deadline=None
+        self.centered_time=0.;self.completion_pending=False;self.recovery_pending=False
+        self.recovery_time=0.;self.merge_clear_time=0.;self.prepared=0.;self.blocked_since=None
+        self.retry_after=max(self.retry_after,(self.last_stamp or 0)+1_000_000_000)
+        self.reason='SUPERVISOR_SENSOR_PAUSE'
     def wait(self,reason):
         self.centered_time=0.;self.waited+=1;self.reason=reason
         return 0.,0.,'OVERTAKE_WAIT'
