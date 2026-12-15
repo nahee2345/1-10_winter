@@ -17,7 +17,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        motion: [straight, turn]
+        include:
+          - motion: straight
+            height: 104.8
+            label: straight-104
+          - motion: turn
+            height: 104.8
+            label: turn-104
+          - motion: closing
+            height: 104.8
+            label: closing-104
+          - motion: straight
+            height: 120
+            label: straight-120
+          - motion: closing
+            height: 120
+            label: closing-120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,7 +42,9 @@ jobs:
           git fetch origin validation/lidar-moving-traffic production/track-3lane-100m production/hardware-c1
           git worktree add --detach /tmp/c1-traffic 0328dcf92a0884a2efe62e1c8d35a56d92f332f8
           git worktree add --detach /tmp/c1-map 987e6d248183a027b4b1267a65dcabbfa9ce3a00
-          git worktree add --detach /tmp/c1-hardware c94ae0dd0a19e7a92e4f2e7bc1ce53b9365d9af7
+          git worktree add --detach /tmp/c1-hardware 715aaf459105a63915d5f219c4d01a63f0b416f9
+      - name: C1-only synthetic regression
+        run: python3 lidar/c1_relative.py
       - name: Install native Harmonic
         run: |
           for f in /etc/apt/sources.list.d/*; do
@@ -44,17 +61,17 @@ jobs:
           cmake -S /tmp/c1-traffic/camera/tests/traffic_build -B /tmp/c1-traffic-build -DCMAKE_BUILD_TYPE=Release
           cmake --build /tmp/c1-traffic-build --parallel 2
           /usr/bin/python3 /tmp/c1-map/gazebo_track_3lane/generate_variable_meshes.py
-          (cd /tmp/c1-hardware; export TT02_C1_ROLLING=1; python3 scripts/generate_hardware_variants.py; python3 scripts/generate_wishbone.py; python3 scripts/generate_full_hardware.py; python3 scripts/generate_physics_drive.py)
+          (cd /tmp/c1-hardware; export TT02_C1_ROLLING=1 TT02_C1_SCAN_HEIGHT_MM='${{ matrix.height }}'; python3 scripts/generate_hardware_variants.py; python3 scripts/generate_wishbone.py; python3 scripts/generate_full_hardware.py; python3 scripts/generate_physics_drive.py)
           mkdir -p /tmp/c1-drive
           g++ -std=c++17 -O2 -shared -fPIC /tmp/c1-hardware/scripts/tt02_drive_system.cc -o /tmp/c1-drive/libtt02_drive.so $(pkg-config --cflags --libs gz-sim8 gz-plugin2 gz-transport13 gz-msgs10) -pthread
           g++ -std=c++17 -O2 /tmp/c1-hardware/scripts/publish_drive_command.cc -o /tmp/c1-drive/send $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
           /usr/bin/python3 scripts/generate_model.py --mass 3kg --lidar-realistic-source --lidar-occluders
-          /usr/bin/python3 lidar/c1_gz_relative_trial.py build results/c1_moving --hardware /tmp/c1-hardware --traffic /tmp/c1-traffic --maproot /tmp/c1-map --plugin /tmp/c1-traffic-build/libtt02_scripted_traffic.so
+          /usr/bin/python3 lidar/c1_gz_relative_trial.py build results/c1_moving --hardware /tmp/c1-hardware --traffic /tmp/c1-traffic --maproot /tmp/c1-map --plugin /tmp/c1-traffic-build/libtt02_scripted_traffic.so --height-mm '${{ matrix.height }}' --scenario '${{ matrix.motion }}'
           gz sdf -k results/c1_moving/moving_traffic.sdf
       - name: Native C1-only perception and independent truth recording
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
-          GZ_PARTITION: c1-relative-${{ github.run_id }}-${{ matrix.motion }}
+          GZ_PARTITION: c1-relative-${{ github.run_id }}-${{ matrix.label }}
         run: |
           set -euo pipefail
           export GZ_SIM_RESOURCE_PATH="/tmp/c1-hardware/models:$PWD/models"
@@ -74,7 +91,7 @@ jobs:
           test "$ready" = 1
           /usr/bin/python3 lidar/c1_gz_relative_trial.py collect "$out" > "$out/measure.log" 2>&1 &
           measure=$!
-          timeout 260s /usr/bin/python3 lidar/c1_gz_direct.py --realistic --relative-only --frames 60 --timeout 250 --watchdog 3 > "$out/scans.jsonl" &
+          timeout 260s /usr/bin/python3 lidar/c1_gz_direct.py --realistic --relative-only --relative-height-mm '${{ matrix.height }}' --frames 60 --timeout 250 --watchdog 3 > "$out/scans.jsonl" &
           recv=$!
           sleep 2
           w=0
@@ -93,7 +110,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: c1-relative-${{ matrix.motion }}
+          name: c1-relative-${{ matrix.label }}
           path: |
             results/c1_moving/
             results/integration/
