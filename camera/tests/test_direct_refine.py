@@ -500,6 +500,23 @@ class RefineTests(unittest.TestCase):
         self.assertIsNone(aligned_base_handoff(1.2,0.,'TRACKING',follow,(0.,0.),yellow,g,2.0))
         g.points=np.array([[.90,.20]])
         self.assertIsNone(aligned_base_handoff(1.2,0.,'TRACKING',follow,(0.,0.),yellow,g,.6))
+    def test_pose_recovery_requires_continuous_fresh_progress(self):
+        from track100m_trial import PoseRecoveryGate
+        g=PoseRecoveryGate()
+        self.assertEqual(g.update(0.,True,10_000_000,1_000_000_000),'READY')
+        self.assertEqual(g.update(.1,True,151_000_000,1_000_000_000),'WAIT')
+        # Repeated isolated arrivals cannot restart the timeout budget.
+        for i in range(1,10):
+            t=.1+i*.18
+            self.assertEqual(g.update(t,True,5_000_000,1_000_000_000+i*1_000_000),'WAIT')
+            self.assertEqual(g.update(t+.05,True,151_000_000,1_000_000_000+i*1_000_000),'WAIT')
+        self.assertEqual(g.update(2.11,True,5_000_000,2_000_000_000),'TIMEOUT')
+        g=PoseRecoveryGate()
+        self.assertEqual(g.update(0.,False,0,0),'WAIT')
+        for i in range(6):
+            self.assertEqual(g.update(.1+i*.04,True,5_000_000,1_000_000_000+i*20_000_000),'WAIT')
+        self.assertEqual(g.update(.37,True,5_000_000,1_140_000_000),'RECOVERED')
+        self.assertEqual(g.update(.38,True,149_000_000,1_140_000_000),'READY')
     def test_predicted_lateral_margin_and_sensor_pause(self):
         from c1_follow_guard import C1FollowGuard,swept_gap
         from single_target_overtake_trial import SingleTargetOvertakeTrial
