@@ -132,14 +132,17 @@ class Tracker:
     Velocity from odom-frame observed surface centroid, not vehicle center.
     Tentative/missed tracks remain hazards, never positive clearance evidence.
     """
-    def __init__(self):
+    def __init__(self, max_speed=5.0, retention=MAX_TRACK_AGE):
+        if not isfinite(max_speed) or not 0<max_speed<=12 or not isfinite(retention) or not .1<=retention<=.6:
+            raise ValueError('invalid tracker limits')
+        self.max_speed=max_speed;self.retention=retention
         self.tracks=[];self.last_stamp=None;self.next_id=1
 
     def update(self,frame:ScanFrame)->tuple[Track,...]:
         if not isfinite(frame.stamp) or (self.last_stamp is not None and frame.stamp<=self.last_stamp):
             raise ValueError('non-monotonic scan')
         self.last_stamp=frame.stamp
-        old=[t for t in self.tracks if frame.stamp-t.stamp<=MAX_TRACK_AGE]
+        old=[t for t in self.tracks if frame.stamp-t.stamp<=self.retention]
         cs=frame.clusters
         centers=[c.center for c in cs]
         by_old=[[] for _ in old]
@@ -148,7 +151,7 @@ class Tracker:
             dt=frame.stamp-t.stamp
             vx,vy=t.velocity or (0.,0.)
             px,py=t.center[0]+vx*dt,t.center[1]+vy*dt
-            gate=min(.65,.08+4.*dt) if t.velocity is None else min(.40,.10+1.5*dt)
+            gate=min(1.25,.08+min(self.max_speed,8.)*dt) if t.velocity is None else min(.55,.10+2.*dt)
             for j,(cx,cy) in enumerate(centers):
                 d=hypot(cx-px,cy-py)
                 if d<=gate:
@@ -167,7 +170,7 @@ class Tracker:
             t=old[pairs[j]];dt=frame.stamp-t.stamp
             v=((c.center[0]-t.center[0])/dt,(c.center[1]-t.center[1])/dt)
             # Reject implausible centroid jumps; retain track as unknown velocity.
-            if hypot(*v)>5.0: v=None
+            if hypot(*v)>self.max_speed: v=None
             elif t.velocity is not None:
                 v=tuple(.65*a+.35*b for a,b in zip(v,t.velocity))
             new.append(Track(t.id,c.points,c.center,frame.stamp,v,t.hits+1))
