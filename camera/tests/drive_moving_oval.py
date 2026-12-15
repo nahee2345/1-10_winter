@@ -236,7 +236,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     end='SAFETY_STOP_TIMEOUT' if state=='ROS_SAFETY_STOP' else 'PERCEPTION_LOSS';send_command(handle,0.,0.,0,0)
                     cv2.imwrite(str(root/'terminal_loss_camera.jpg'),im)
                     cv2.imwrite(str(root/'terminal_loss_yellow.png'),scales[0]['result']['yellow'])
-                    (root/'terminal_loss_paths.json').write_text(json.dumps(dict(sequence=seq,stamp_ns=stamp,state=state,near=paths,wide=wp,ros_safety_reason=why,period_ms=period*1000,age_ms=age/1e6,yellow_clearance=yellow_guard.clearance if yellow_guard is not None else None),indent=2));break
+                    (root/'terminal_loss_paths.json').write_text(json.dumps(dict(sequence=seq,stamp_ns=stamp,state=state,near=paths,wide=wp,ros_safety_reason=why,period_ms=period*1000,age_ms=age/1e6,yellow_clearance=yellow_guard.clearance if yellow_guard is not None else None,yellow_point_count=len(yellow) if yellow_guard is not None else None,boundary_visible=bool(observed) if yellow_guard is not None else None,branch_reason=getattr(branch_control,'reason',None),arc_rejected=getattr(corridor,'arc_failed',None)),indent=2));break
                 if loss>=15 and monitor is None:end='PERCEPTION_LOSS';break
     except Exception as exc:
         error=f'{type(exc).__name__}: {exc}'
