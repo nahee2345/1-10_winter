@@ -25,4 +25,4 @@ echo 'Open http://127.0.0.1:8765'
 if [[ "${TT02_MONITOR_OPEN:-1}" == 1 ]] && command -v xdg-open >/dev/null; then
     xdg-open http://127.0.0.1:8765 >/dev/null 2>&1 &
 fi
-bash camera/tests/run_camera_direct.sh "${1:-normal}"
+bash camera/tests/run_camera_direct.sh "${1:-normal}" "${2:-normal}"
