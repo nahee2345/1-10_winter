@@ -390,9 +390,9 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(call(t),(1.2,0.,'TRACKING'));self.assertEqual(t.phase,'FOLLOW')
         g.points=np.column_stack((np.full(9,2.3),np.linspace(-.125,.125,9)))
         t=SingleTargetOvertakeTrial();v,w,state=call(t,previous=3.)
-        self.assertEqual(t.phase,'PREPARE');self.assertLessEqual(v,.95);self.assertEqual(w,0.)
+        self.assertEqual(t.phase,'PREPARE');self.assertLessEqual(v,t.ENTRY_SPEED);self.assertEqual(w,0.)
         for i in range(1,6):
-            v,w,state=call(t,previous=.95,stamp=1000000000+i*100000000)
+            v,w,state=call(t,previous=t.ENTRY_SPEED,stamp=1000000000+i*100000000)
             self.assertEqual(t.phase,'PREPARE');self.assertEqual(w,0.)
     def test_single_target_return_requires_observed_side_then_progress(self):
         from c1_follow_guard import C1FollowGuard
@@ -405,9 +405,11 @@ class RefineTests(unittest.TestCase):
             yx=np.linspace(.2,1.55,100)
             yellow=np.vstack([np.column_stack((yx,np.full_like(yx,y+shift))) for y in (-.675,.225)])
             p=[guide(shift),guide(-.45+shift)]
-            return t.update(1.,0.,'TRACKING',stamp=i*100000000,wide=[] if short else p,
+            result=t.update(1.85,0.,'TRACKING',stamp=i*100000000,wide=[] if short else p,
                     near=p if short else [],follow=None,yellow=yellow,guard=g,age=.05,delta=.05,
                     previous_speed=1.85)
+            t.confirm_command(True,result[0],result[2],.1)
+            return result
         for i in range(1,12):
             g.seq=i;self.assertGreater(call(i)[0],0.)
         self.assertEqual(t.phase,'PASSING');self.assertIsNone(t.front_proxy)
@@ -421,11 +423,26 @@ class RefineTests(unittest.TestCase):
         while t.phase=='PASSING' and i<60:
             g.seq=i;call(i);i+=1
         self.assertEqual(t.phase,'RETURNING');self.assertEqual(t.return_started,1)
-        for shift in (.10,.20,.30,.39,.41,.42,.43,.44,.45,.45):
+        for shift in (.10,.20,.30,.39,.41,.42,.43,.44,.45,.45,.45,.45,.45):
             g.seq=i;call(i,shift);i+=1
         self.assertEqual(t.return_completed,1)
         self.assertIn(t.phase,('RETURN_COMPLETE','FOLLOW'))
         self.assertFalse(t.evidence()['return_allowed'])
+    def test_completion_requires_accepted_motion_and_stable_identity(self):
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        t=SingleTargetOvertakeTrial();t.phase='CHANGING'
+        for _ in range(8):
+            t.completion_pending=False;t.confirm_command(True,1.,'TRACKING',.1)
+        self.assertEqual(t.changed,0)
+        t.completion_pending=True
+        for _ in range(8):t.confirm_command(False,1.,'TRACKING',.1)
+        self.assertEqual(t.changed,0)
+        for _ in range(3):t.confirm_command(True,1.,'TRACKING',.1)
+        self.assertEqual(t.changed,0)
+        t.confirm_command(True,0.,'OVERTAKE_WAIT',.1)
+        self.assertEqual(t.changed,0)
+        for _ in range(4):t.confirm_command(True,1.,'TRACKING',.1)
+        self.assertEqual(t.changed,1);self.assertEqual(t.phase,'PASSING')
     def test_moving_traffic_clearance_geometry(self):
         from evaluate_moving_traffic import separation
         self.assertAlmostEqual(separation(0,0,0,.5985,0,0,.3785,.1215,.125),.10)
