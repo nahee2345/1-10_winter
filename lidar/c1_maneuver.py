@@ -15,6 +15,8 @@ class ManeuverAdvisor:
         if self.last is not None and now<=self.last:raise ValueError('non-monotonic decision')
         if phase not in ('FOLLOW','CHANGING','PASSING','RETURNING','STOPPED'):
             raise ValueError('invalid maneuver phase')
+        if self.last is not None and now-self.last>.25:
+            self.clear_since=None;self.blocked_since=None
         self.last=now
         risks=report.get('path_risks',{})
         def blocked(p):
@@ -26,7 +28,7 @@ class ManeuverAdvisor:
                         and not blocked(p))
         follow=risks.get('follow',{})
         obstacle=blocked(follow)
-        healthy=report.get('health')=='RECEIVING' and report.get('boundary_valid') and bool(follow)
+        healthy=report.get('health')=='RECEIVING' and report.get('boundary_valid') and bool(follow) and follow.get('within_observed_boundary',False)
         alternatives=[k for k in ('left','right') if candidate(k)]
         if obstacle:
             if self.blocked_since is None:self.blocked_since=now
@@ -80,8 +82,10 @@ def self_test():
     assert a.update(.1,r(follow=hit,left=good,active=hit,abort=good),speed=1.,phase='CHANGING')['state']=='ABORT_REVIEW'
     assert a.update(.2,r(follow=good,active=good,**{'return':good}),speed=1.,phase='PASSING',passed_confirmed=True)['state']=='RETURN_REVIEW'
     assert a.update(.3,r(follow=hit),speed=0.)['state']=='FOLLOW_BLOCKED'
+    for i in range(4,20):a.update(i/10,r(follow=hit,left=good),speed=0.)
     assert a.update(2.,r(follow=hit,left=good),speed=0.)['state']=='CONGESTION'
     assert a.update(2.1,r(follow=good),speed=0.,phase='STOPPED')['state']=='WAIT_RECHECK'
+    for i in range(22,27):a.update(i/10,r(follow=good),speed=0.,phase='STOPPED')
     o=a.update(2.7,r(follow=good),speed=0.,phase='STOPPED')
     assert o['state']=='RESTART_REVIEW' and not o['restart_allowed']
     assert a.update(2.8,{},speed=0.)['state']=='SENSOR_OR_PATH_UNKNOWN'
