@@ -835,6 +835,31 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(gate.update(.51,g,.02,.02),'RECOVERED')
         self.assertEqual(gate.update(.52,g,.03,.03),'READY')
         self.assertEqual((gate.events,gate.recovered),(1,1))
+    def test_speed6_lateral_returns_require_long_current_straight(self):
+        from c1_follow_guard import C1FollowGuard,PaceEligibility,straight_pace_support
+        def guide(end,offset=0.,bend=False):
+            x=np.linspace(.18,end,100)
+            y=np.full_like(x,offset)
+            if bend:y+=.15*np.maximum(x-1.,0.)**2
+            return dict(points_xy_m=np.column_stack((x,y)).tolist(),length_m=float(end-.18))
+        paths=[guide(.95)];wide=[guide(3.2)]
+        self.assertTrue(straight_pace_support(paths,wide))
+        self.assertFalse(straight_pace_support(paths,[guide(1.5)]))
+        self.assertFalse(straight_pace_support(paths,[guide(3.2,bend=True)]))
+        self.assertFalse(straight_pace_support(paths,wide+wide))
+        g=C1FollowGuard();g.valid=True;gate=PaceEligibility()
+        g.points=np.array([[2.5,1.5]])
+        for i in range(41):
+            g.seq=i//5+1
+            result=gate.update(i*20_000_000,g,.04,.04,'FOLLOW',paths,wide)
+        self.assertTrue(result)
+        self.assertEqual(gate.lateral_ignored_frames,41)
+        self.assertFalse(gate.update(820_000_000,g,.04,.04,'FOLLOW',paths,[guide(1.5)]))
+        g.points=np.array([[2.5,.7]])
+        self.assertFalse(gate.update(840_000_000,g,.04,.04,'FOLLOW',paths,wide))
+        g.points=np.array([[.2,1.2]])
+        self.assertFalse(gate.update(860_000_000,g,.04,.04,'FOLLOW',paths,wide))
+        self.assertEqual(gate.reason,'OBSERVED_TRAFFIC')
     def test_speed6_requires_fresh_quiet_observation(self):
         from c1_follow_guard import C1FollowGuard,PaceEligibility
         g=C1FollowGuard();g.valid=True
