@@ -83,8 +83,8 @@ def ray_evidence(scan,point,pose,mask=DEFAULT_MASK,*,range_margin=.08):
 def path_visibility(scan,knots,pose,mask=DEFAULT_MASK):
     """Sample future padded footprints, including side/rear during turns.
     Current self-footprint omitted. No aggregate visibility certification."""
-    counts={};seen=0
-    for t,p,_ in dense_path(knots):
+    counts={};seen=0;first_unknown=None;first_occluded=None
+    for t,p,dist in dense_path(knots):
         if t<.05:continue
         for x in (-.12,0.,.2,.377):
             for y in (-.14,0.,.14):
@@ -95,8 +95,11 @@ def path_visibility(scan,knots,pose,mask=DEFAULT_MASK):
                 if -.12<=xx<=.377 and abs(yy)<=.0945:continue
                 k=ray_evidence(scan,q,pose,mask)
                 counts[k]=counts.get(k,0)+1;seen+=1
+                if k!='RAY_TRAVERSED' and first_unknown is None:first_unknown=dist
+                if k in ('OCCLUDED','MASKED') and first_occluded is None:first_occluded=dist
     unknown=sum(v for k,v in counts.items() if k!='RAY_TRAVERSED')
     return dict(samples=seen,evidence=counts,unknown_fraction=unknown/seen if seen else 1.,
+                first_unknown_path_m=first_unknown,first_occluded_path_m=first_occluded,
                 visibility_verified=False)
 
 def interval(times,step=.025):
@@ -124,7 +127,10 @@ def merge_windows(tracks,knots,conflict_box,now,rates=None,ego_speed=0.,buffer_s
         w=interval(times)
         if w is not None:
             clash=ew is not None and ew[0]<=w[1]+buffer_s and w[0]<=ew[1]+buffer_s
-            out.append(dict(id=tr.id,window_s=w,conflict=clash))
+            order=('NO_EGO_ENTRY' if ew is None else 'TARGET_FIRST' if w[1]+buffer_s<ew[0]
+                   else 'EGO_FIRST_CANDIDATE' if ew[1]+buffer_s<w[0] else 'OVERLAP_OR_UNCERTAIN')
+            out.append(dict(id=tr.id,window_s=w,conflict=clash,arrival_order=order))
+    out.sort(key=lambda x:x['window_s'][0])
     return dict(ego_window_s=ew,targets=out,conflict=any(x['conflict'] for x in out),
                 merge_permission=False)
 
