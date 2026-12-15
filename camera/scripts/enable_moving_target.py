@@ -6,6 +6,21 @@ from pathlib import Path
 import xml.etree.ElementTree as E
 from lidar_traffic_original import add,routes,sample,TARGETS,target
 
+def distinct_rear_guide(paths,station,arc_at_station):
+    """Select a physically separate white guide, not a coincident lane slot."""
+    def at(path,s):
+        return sample(path[2],path[3],arc_at_station(path,s))
+    candidates=[]
+    for path in paths[1:]:
+        # Check the start and the next two metres, including the closure.
+        gaps=[math.dist(at(paths[0],station+d)[:2],at(path,station+d)[:2])
+              for d in (0.,.5,1.,1.5,2.)]
+        if min(gaps)>=.40:
+            candidates.append((gaps[0],path))
+    if not candidates:
+        raise ValueError('rear encounter requires a distinct adjacent guide')
+    return min(candidates,key=lambda item:item[0])[1]
+
 def configure(out,plugin):
     fixture_path=out/'traffic_fixture.json'
     fixture=json.loads(fixture_path.read_text())
@@ -41,14 +56,10 @@ def configure(out,plugin):
         return arc[j]+(arc[j+1]-arc[j])*(q-cs[j])/(cs[j+1]-cs[j])
     for index,lane,station,kmh,profile in encounter_specs[:count-1]:
         name,_,_,color=TARGETS[index]
-        path=paths[lane];g,f,arc,points=path
+        path=distinct_rear_guide(paths,station,arc_at_station) if station<0 else paths[lane]
+        g,f,arc,points=path
         offset=arc_at_station(path,station)
         pose=sample(arc,points,offset)
-        if station<0:
-            # Rear fast car must start on a physically separate guide.
-            right=sample(paths[0][2],paths[0][3],arc_at_station(paths[0],station))
-            if math.hypot(pose[0]-right[0],pose[1]-right[1])<.40:
-                raise ValueError('rear encounter requires a distinct adjacent guide')
         if w.find(f"model[@name='{name}']") is not None:raise ValueError('duplicate moving target')
         target(w,name,pose,color)
         a=add(system,'target');add(a,'name',name);add(a,'route',str(f));add(a,'offset',offset);add(a,'speed',kmh/3.6)
