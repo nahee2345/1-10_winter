@@ -42,6 +42,7 @@ parser=argparse.ArgumentParser()
 parser.add_argument('--mass',choices=['bare','3kg'],default='3kg')
 parser.add_argument('--collision',choices=['compound16','compound24','compound32','solid','quad','triangle'],default='compound24')
 parser.add_argument('--lidar-scan-height-mm',type=float,default=104.8)
+parser.add_argument('--lidar-realistic-source',action='store_true',help='100Hz, 1000-ray internal snapshots for rolling C1 adapter; not delivered C1 frames')
 parser.add_argument('--lidar-occluders',action='store_true',help='Display approximate payload outlines for occlusion study only')
 args=parser.parse_args()
 # Nominal ground = tire contact, not initial 2 mm spawn gap.
@@ -239,12 +240,13 @@ if args.mass=='3kg':
     c1=add(b,'sensor',name='rplidar_c1',type='gpu_lidar')
     pose(c1,C1_X,0,C1_SCAN)
     add(c1,'always_on','true')
-    add(c1,'update_rate',10)
-    add(c1,'topic','/lidar/c1/scan')
+    source_n=1000 if args.lidar_realistic_source else 500
+    add(c1,'update_rate',100 if args.lidar_realistic_source else 10)
+    add(c1,'topic','/lidar/c1/snapshot' if args.lidar_realistic_source else '/lidar/c1/scan')
     add(c1,'visualize','true')
     lidar=add(c1,'lidar')
     horizontal=add(add(lidar,'scan'),'horizontal')
-    for key,value in [('samples',500),('resolution',1),('min_angle',-math.pi),('max_angle',math.pi-2*math.pi/500)]:
+    for key,value in [('samples',source_n),('resolution',1),('min_angle',-math.pi),('max_angle',math.pi-2*math.pi/source_n)]:
         add(horizontal,key,value)
     rr=add(lidar,'range')
     for key,value in [('min',.05),('max',12.),('resolution',.001)]:
@@ -319,7 +321,7 @@ for l in m.findall('link'):
         name=l.attrib['name']; collision=c.attrib['name']
         manifest.append({'link':name,'collision':collision,'topic':f'/world/bench/model/tt02_bumperless/link/{name}/sensor/{collision}_contact/contact','wheel':name.endswith('_wheel') and (collision=='tire_collision' or collision.startswith('tire_segment_'))})
 (out/'contact_manifest.json').write_text(json.dumps(manifest,indent=2))
-report['c1_mount']={'enabled':args.mass=='3kg','rear_axle_x_m':C1_X,'y_m':0,'base_ground_m':C1_BASE+D/2,'scan_ground_m':C1_SCAN+D/2,'top_ground_m':C1_BASE+D/2+.0413,'sensor_mass_kg':.110,'hole_pitch_mm':43,'thread':'M2.5','max_engagement_mm':4,'occluder_proxies':args.lidar_occluders,'status':'prototype; no runtime, mechanical, optical or actual fit validation'}
+report['c1_mount']={'enabled':args.mass=='3kg','rear_axle_x_m':C1_X,'y_m':0,'base_ground_m':C1_BASE+D/2,'scan_ground_m':C1_SCAN+D/2,'top_ground_m':C1_BASE+D/2+.0413,'sensor_mass_kg':.110,'hole_pitch_mm':43,'thread':'M2.5','max_engagement_mm':4,'occluder_proxies':args.lidar_occluders,'rolling_source':args.lidar_realistic_source,'status':'prototype; no runtime, mechanical, optical or actual fit validation'}
 (out/'model_parameters.json').write_text(json.dumps(report,indent=2))
 assert abs(total-(3.0 if args.mass=='3kg' else 1.14))<1e-9
 print(json.dumps(report,indent=2))
