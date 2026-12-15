@@ -41,7 +41,22 @@ import argparse,json
 parser=argparse.ArgumentParser()
 parser.add_argument('--mass',choices=['bare','3kg'],default='3kg')
 parser.add_argument('--collision',choices=['compound16','compound24','compound32','solid','quad','triangle'],default='compound24')
+parser.add_argument('--lidar-scan-height-mm',type=float,default=104.8)
+parser.add_argument('--lidar-occluders',action='store_true',help='Display approximate payload outlines for occlusion study only')
 args=parser.parse_args()
+# Nominal ground = tire contact, not initial 2 mm spawn gap.
+C1_X=.225
+C1_BASE=args.lidar_scan_height_mm/1000-.0298-D/2
+C1_SCAN=C1_BASE+.0298
+if not math.isfinite(C1_BASE) or not 95<=args.lidar_scan_height_mm<=120:
+    parser.error('This location supports scan heights 95..120 mm only; lower heights need a different bracket')
+# 110 g datasheet sensor, 40 g estimated bracket, 50 g installation
+# reserve replace previous 200 g placeholder, preserving 3 kg.
+PAYLOAD=[p for p in PAYLOAD if p[0]!='lidar']+[
+    ('c1_sensor',.110,(C1_X,0,C1_BASE+.02065),(.0556,.0556,.0413)),
+    ('c1_bracket_estimate',.040,(C1_X,0,(.025+C1_BASE)/2),(.064,.120,C1_BASE-.025)),
+    ('c1_installation_reserve',.050,(C1_X,0,C1_BASE-.003),(.064,.064,.003)),
+]
 def aggregate(l,parts):
     total=sum(p[1] for p in parts)
     center=[sum(p[1]*p[2][j] for p in parts)/total for j in range(3)]
@@ -199,6 +214,40 @@ for axle,x in [('rear',0),('front',L)]:
         shape(w,'wheel_center',(0,sign*.012,0),(.010,.003),'0.5 0.5 0.5 1','cylinder',True,(math.pi/2,0,0))
         shape(w,'rim',(0,sign*W/2,0),(0.022,0.002),'0.65 0.65 0.65 1','cylinder',False,(math.pi/2,0,0))
         joint(m,n+'_spin',parent,n+'_wheel','0 1 0')
+# C1 mount candidate; actual attachment holes and strength unverified.
+if args.mass=='3kg':
+    dark='0.08 0.09 0.10 1'
+    green='0.10 0.42 0.22 1'
+    shape(b,'c1_base',(C1_X,0,C1_BASE+.01155),(.0556,.0556,.0231),dark)
+    # Simplified optical enclosure: open scan band, no optical physics.
+    shape(b,'c1_upper_lower',(C1_X,0,C1_BASE+.0251),(.025,.004),dark,'cylinder')
+    shape(b,'c1_upper_cap',(C1_X,0,C1_BASE+.0378),(.025,.007),dark,'cylinder')
+    shape(b,'c1_plate',(C1_X,0,C1_BASE-.0015),(.064,.064,.003),green)
+    # Rear crossbar spans existing tub walls; front feet on gearbox cover.
+    shape(b,'c1_rear_crossbar',(.205,0,.0265),(.012,.120,.003),green)
+    for side in (-1,1):
+        for name,x,y in [('rear',.205,side*.025),('front',.250,side*.018)]:
+            h=C1_BASE-.003-.028
+            if h>0:
+                shape(b,'c1_'+name+'_standoff_'+str(side),(x,y,.028+h/2),(.005,h),green,'cylinder')
+    if args.lidar_occluders:
+        for name,mass,xyz,size in PAYLOAD:
+            if name in ('battery','jetson','power','camera'):
+                shape(b,'proxy_'+name,xyz,size,'0.35 0.42 0.50 1','box',False)
+        shape(b,'proxy_camera_post',(.1285,0,.140),(.010,.010,.230),'0.35 0.42 0.50 1','box',False)
+    c1=add(b,'sensor',name='rplidar_c1',type='gpu_lidar')
+    pose(c1,C1_X,0,C1_SCAN)
+    add(c1,'always_on','true')
+    add(c1,'update_rate',10)
+    add(c1,'topic','/lidar/c1/scan')
+    add(c1,'visualize','true')
+    lidar=add(c1,'lidar')
+    horizontal=add(add(lidar,'scan'),'horizontal')
+    for key,value in [('samples',500),('resolution',1),('min_angle',-math.pi),('max_angle',math.pi-2*math.pi/500)]:
+        add(horizontal,key,value)
+    rr=add(lidar,'range')
+    for key,value in [('min',.05),('max',12.),('resolution',.001)]:
+        add(rr,key,value)
 # Evaluation-only instrumentation. Not exposed as autonomy inputs.
 plugin=add(m,'plugin',filename='gz-sim-joint-state-publisher-system',name='gz::sim::systems::JointStatePublisher')
 add(plugin,'topic','/evaluation/joints')
@@ -269,6 +318,7 @@ for l in m.findall('link'):
         name=l.attrib['name']; collision=c.attrib['name']
         manifest.append({'link':name,'collision':collision,'topic':f'/world/bench/model/tt02_bumperless/link/{name}/sensor/{collision}_contact/contact','wheel':name.endswith('_wheel') and (collision=='tire_collision' or collision.startswith('tire_segment_'))})
 (out/'contact_manifest.json').write_text(json.dumps(manifest,indent=2))
+report['c1_mount']={'enabled':args.mass=='3kg','rear_axle_x_m':C1_X,'y_m':0,'base_ground_m':C1_BASE+D/2,'scan_ground_m':C1_SCAN+D/2,'top_ground_m':C1_BASE+D/2+.0413,'sensor_mass_kg':.110,'hole_pitch_mm':43,'thread':'M2.5','max_engagement_mm':4,'occluder_proxies':args.lidar_occluders,'status':'prototype; no runtime, mechanical, optical or actual fit validation'}
 (out/'model_parameters.json').write_text(json.dumps(report,indent=2))
 assert abs(total-(3.0 if args.mass=='3kg' else 1.14))<1e-9
 print(json.dumps(report,indent=2))
