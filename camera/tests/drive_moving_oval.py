@@ -196,6 +196,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                         v,w,state=overtake_trial.update(v,w,state,stamp=stamp,wide=wp,
                             follow=controller.follow_points,yellow=yellow,guard=lidar_guard,
                             age=age_s,delta=delta_s,previous_speed=previous_speed,near=paths)
+                        if overtake_trial.recovery_follow is not None:
+                            controller.follow_points=overtake_trial.recovery_follow
                         controller.trial_overtake_path=overtake_trial.path
                         controller.trial_overtake_reason=overtake_trial.reason
                         if overtake_trial.phase!='FOLLOW':
