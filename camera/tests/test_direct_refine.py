@@ -394,6 +394,33 @@ class RefineTests(unittest.TestCase):
         for i in range(1,6):
             v,w,state=call(t,previous=t.ENTRY_SPEED,stamp=1000000000+i*100000000)
             self.assertEqual(t.phase,'PREPARE');self.assertEqual(w,0.)
+    def test_overtake_generation_requires_front_and_available_adjacent(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        from unittest.mock import patch
+        x=np.linspace(.30,2.4,100);follow=np.column_stack((x,np.zeros_like(x)))
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist(),length_m=2.)
+        yx=np.linspace(.20,1.55,100)
+        yellow=np.vstack([np.column_stack((yx,np.full_like(yx,y))) for y in (-.225,.675)])
+        front=np.column_stack((np.full(9,2.3),np.linspace(-.12,.12,9)))
+        g=C1FollowGuard();g.valid=True
+        def call(points,wide):
+            t=SingleTargetOvertakeTrial();g.points=points
+            result=t.update(1.2,0.,'TRACKING',stamp=1000000000,wide=wide,near=wide,
+                follow=follow,yellow=yellow,guard=g,age=.05,delta=.05,previous_speed=.8)
+            return t,result
+        with patch('single_target_overtake_trial.transition',side_effect=AssertionError('unnecessary transition')):
+            for points,wide in ((np.empty((0,2)),[guide(0.),guide(.45)]),
+                                (np.array([[2.3,.45]]),[guide(0.),guide(.45)]),
+                                (np.array([[-.4,0.]]),[guide(0.),guide(.45)]),
+                                (front,[guide(0.)]),
+                                (np.vstack((front,[[1.2,.45]])),[guide(0.),guide(.45)])):
+                t,result=call(points,wide)
+                self.assertEqual(result,(1.2,0.,'TRACKING'))
+                self.assertEqual(t.started,0);self.assertIsNone(t.path)
+        t,result=call(front,[guide(0.),guide(.45)])
+        self.assertEqual(t.phase,'CHANGING');self.assertEqual(t.candidate_generated,1)
+        self.assertIsNotNone(t.path);self.assertGreater(result[0],0.)
     def test_single_target_return_requires_observed_side_then_progress(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import SingleTargetOvertakeTrial
@@ -554,6 +581,9 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(t.changed,0)
         for _ in range(4):t.confirm_command(True,1.,'TRACKING',.1)
         self.assertEqual(t.changed,1);self.assertEqual(t.phase,'PASSING')
+    def test_closed_loop_progress_rejects_wrap_as_extra_lap(self):
+        from evaluate_moving_traffic import lap_progress
+        np.testing.assert_allclose(lap_progress([98,99,0,1,0,99],100),[0,1,2,3,2,1])
     def test_moving_traffic_clearance_geometry(self):
         from evaluate_moving_traffic import separation
         self.assertAlmostEqual(separation(0,0,0,.5985,0,0,.3785,.1215,.125),.10)
