@@ -1,0 +1,72 @@
+name: C1 three moving traffic vehicles
+on:
+  push:
+    branches: [production/lidar-c1]
+    paths:
+      - 'lidar/c1_gz_traffic_trial.py'
+      - 'lidar/c1_gz_direct.py'
+      - '.github/workflows/lidar-c1-three-traffic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  three-traffic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Checkout existing traffic and track revisions
+        run: |
+          git fetch origin validation/lidar-moving-traffic production/track-3lane-100m
+          git worktree add --detach /tmp/c1-traffic 0328dcf92a0884a2efe62e1c8d35a56d92f332f8
+          git worktree add --detach /tmp/c1-map 987e6d248183a027b4b1267a65dcabbfa9ce3a00
+      - name: Install native Gazebo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl gnupg lsb-release
+          sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
+          sudo apt-get update
+          sudo apt-get install -y gz-harmonic python3-gz-transport13 python3-gz-msgs10 libgz-sim8-dev libgz-plugin2-dev cmake g++ xvfb xauth libgl1-mesa-dri
+      - name: Build original traffic system and mounted C1 world
+        run: |
+          cmake -S /tmp/c1-traffic/camera/tests/traffic_build -B /tmp/c1-traffic-build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/c1-traffic-build --parallel 2
+          /usr/bin/python3 /tmp/c1-map/gazebo_track_3lane/generate_variable_meshes.py
+          /usr/bin/python3 scripts/generate_model.py --mass 3kg --lidar-realistic-source --lidar-occluders
+          /usr/bin/python3 lidar/c1_gz_traffic_trial.py build /tmp/c1-traffic /tmp/c1-map /tmp/c1-traffic-build/libtt02_scripted_traffic.so results/c1_traffic
+          gz sdf -k results/c1_traffic/traffic.sdf
+      - name: Run real moving traffic and parked ego V3 subscriber
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          GZ_PARTITION: c1-traffic-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          export GZ_SIM_RESOURCE_PATH="$PWD/models"
+          out=results/c1_traffic
+          xvfb-run -a gz sim -v 4 -s "$out/traffic.sdf" > "$out/gz.log" 2>&1 &
+          sim=$!
+          receiver=""
+          trap 'kill "$sim" 2>/dev/null || true; if [ -n "$receiver" ]; then kill "$receiver" 2>/dev/null || true; fi' EXIT
+          ready=0
+          for i in $(seq 1 60); do
+            kill -0 "$sim"
+            if timeout 3s gz service -l | grep -Fxq /world/bench/control; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" = 1
+          timeout 240s /usr/bin/python3 lidar/c1_gz_direct.py --realistic --stationary-v3 --frames 50 --timeout 230 --watchdog 2 > "$out/scans.jsonl" &
+          receiver=$!
+          sleep 2
+          gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: false' > "$out/control.log"
+          grep -Eq 'data: true' "$out/control.log"
+          wait "$receiver"
+          gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: true' > "$out/pause.log"
+          /usr/bin/python3 lidar/c1_gz_traffic_trial.py check "$out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c1-three-traffic-evidence
+          path: results/c1_traffic/
