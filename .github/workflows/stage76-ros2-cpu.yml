@@ -27,6 +27,7 @@ jobs:
         shell: bash
         env:
           TT02_CPU_CI: '1'
+          TT02_STAGE77: '1'
           TT02_GUI: '0'
           TT02_ROS_IMAGE_BACKEND: intra
           ROS_DOMAIN_ID: '76'
