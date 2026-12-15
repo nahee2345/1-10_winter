@@ -3,7 +3,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import numpy as np
 from yellow_envelope_control import clearance,YellowGuard
-from stage71_camera_control import straight_curvature,straight_error_cap,straight_predictive_cap,MAX_SPEED
+from stage71_camera_control import straight_curvature,straight_error_cap,straight_predictive_cap,straight_r9_cap,MAX_SPEED
 from stage60_camera_control import MAX_K
 from direct_receiver_fps import input_metrics
 from merge_raw_recovery import trace_raw,raw_merge_candidate
@@ -255,6 +255,27 @@ class RefineTests(unittest.TestCase):
         v,w,state=c.update([],3.,[],1_068_000_000,boundary_visible=False,raw_observations=(n,wide))
         self.assertEqual(v,0.);self.assertEqual(c.raw_streak,0)
         self.assertEqual(straight_curvature(.03,.05,1.2,8),straight_curvature(.03,.05,1.2,7))
+    def test_r9_small_error_and_restoring_gain(self):
+        for off in (-.018,-.005,0.,.005,.018):
+            for h in (-.05,0.,.05):
+                self.assertEqual(straight_curvature(off,h,1.2,9),straight_curvature(off,h,1.2,8))
+        for sign in (-1,1):
+            self.assertGreater(abs(straight_curvature(sign*.04,0.,1.2,9)),abs(straight_curvature(sign*.04,0.,1.2,8)))
+            self.assertGreater(abs(straight_curvature(sign*.04,sign*.05,1.2,9)),abs(straight_curvature(sign*.04,sign*.05,1.2,8)))
+        self.assertAlmostEqual(straight_curvature(-.04,-.05,1.2,9),-straight_curvature(.04,.05,1.2,9))
+        self.assertLessEqual(abs(straight_curvature(.2,.8,.1,9)),MAX_K)
+    def test_r9_predictive_cap(self):
+        self.assertEqual(straight_r9_cap(.005,.005,MAX_SPEED)[0],MAX_SPEED)
+        for off in (-.08,-.03,-.02,0.,.02,.03,.08):
+            for h in (-.15,0.,.15):
+                for v in (0.,1.,MAX_SPEED):
+                    c,p=straight_r9_cap(off,h,v)
+                    old,oldp=straight_predictive_cap(off,h,v)
+                    self.assertLessEqual(c,old)
+                    self.assertGreaterEqual(c,6.5/3.6-1e-12)
+                    self.assertGreaterEqual(p,oldp)
+                    self.assertEqual(straight_r9_cap(-off,-h,v),(c,p))
+        self.assertLess(straight_r9_cap(.025,.04,MAX_SPEED)[0],straight_predictive_cap(.025,.04,MAX_SPEED)[0])
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')

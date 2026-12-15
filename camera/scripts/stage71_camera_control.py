@@ -35,12 +35,18 @@ def straight_curvature(offset,heading,lookahead,refine=False):
     # overshoot, only for a confirmed straight fit; no new corner law.
     gain=2.15 if refine else 1.8
     lateral_gain=1.6
-    if refine in (2,3,4,5,6,7,8):
+    if refine in (2,3,4,5,6,7,8,9):
         # Preserve R1 around the center. Increase restoring and damping gains
         # together as the fitted deviation grows; no abrupt gain switch.
         blend=smoothstep((abs(offset)-.015)/.025)
         lateral_gain+=.30*blend
         gain+=.20*blend
+    if refine==9:
+        # Preserve the R8 small-error region and increase restoring action
+        # together with heading damping as the lateral fit moves away.
+        recovery=smoothstep((abs(offset)-.018)/.022)
+        lateral_gain+=.45*recovery
+        gain+=.32*recovery
     return float(np.clip(lateral_gain*e/lookahead**2+gain*math.sin(heading)/lookahead,-MAX_K,MAX_K))
 
 def straight_error_cap(offset,heading):
@@ -63,12 +69,23 @@ def straight_predictive_cap(offset,heading,previous_speed):
     predictive=MAX_SPEED+(6.5/3.6-MAX_SPEED)*risk
     return min(baseline,predictive),projected
 
+def straight_r9_cap(offset,heading,previous_speed):
+    """Earlier correction only for confirmed straight fit; never raise R8 cap.
+    Current-frame fit and prior command, not ground truth or measured braking.
+    """
+    base,projected=straight_predictive_cap(offset,heading,previous_speed)
+    drift=max(0.,math.copysign(1.,offset)*math.sin(heading)) if abs(offset)>=.012 else 0.
+    risk_offset=abs(offset)+.28*max(0.,min(MAX_SPEED,previous_speed))*drift
+    risk=smoothstep((risk_offset-.022)/.020)
+    cap=MAX_SPEED+(6.5/3.6-MAX_SPEED)*risk
+    return min(base,cap),max(projected,risk_offset)
+
 class Stage71Controller:
     def __init__(self,refine=False):
-        if refine not in (0,1,2,3,4,5,6,7,8):raise ValueError('invalid direct refinement')
+        if refine not in (0,1,2,3,4,5,6,7,8,9):raise ValueError('invalid direct refinement')
         self.refine=int(refine)
         self.error_cap_mps=None;self.error_limited_frames=0
-        self.predicted_offset_m=None;self.predictive_limited_frames=0
+        self.predicted_offset_m=None;self.predictive_limited_frames=0;self.r9_limited_frames=0
         self.anchor=None;self.recovery=0;self.speed=0.;self.stamp=None
         self.clear_frames=0;self.straight_frames=0;self.stable_time=0.;self.fast_stable_time=0.
         self.straight=False;self.normal=False;self.fast=False;self.hold_s=0.;self.delta=0.;self.last_fit=None
@@ -158,14 +175,18 @@ class Stage71Controller:
             if self.fast_stable_time>=.7:self.fast=True
             if relaxed or transition or not known or self.preview_m<FAST_PREVIEW or abs(self.offset)>.025 or abs(self.heading)>math.radians(3):self.fast=False
             if not self.fast:cap=min(cap,NORMAL_SPEED)
-            if self.refine in (2,3,4,5,6,7,8) and not relaxed and not transition:
+            if self.refine in (2,3,4,5,6,7,8,9) and not relaxed and not transition:
                 self.error_cap_mps=straight_error_cap(self.offset,self.heading)
-                if self.refine in (3,4,5,6,7,8):
+                if self.refine in (3,4,5,6,7,8,9):
                     previous_cap=self.error_cap_mps
                     self.error_cap_mps,self.predicted_offset_m=straight_predictive_cap(
                         self.offset,self.heading,self.speed)
                     if self.error_cap_mps<min(speed,cap,previous_cap)-1e-9:
                         self.predictive_limited_frames+=1
+                if self.refine==9:
+                    old=self.error_cap_mps
+                    self.error_cap_mps,self.predicted_offset_m=straight_r9_cap(self.offset,self.heading,self.speed)
+                    if self.error_cap_mps<min(speed,cap,old)-1e-9:self.r9_limited_frames+=1
                 if self.error_cap_mps<min(speed,cap):self.error_limited_frames+=1
                 cap=min(cap,self.error_cap_mps)
         else:
