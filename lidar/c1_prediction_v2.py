@@ -5,6 +5,7 @@ This is a diagnostic risk layer, not a maneuver authorization.
 """
 from dataclasses import dataclass
 from math import hypot, sin, cos, atan2, pi, isfinite, sqrt
+from functools import lru_cache
 from c1_tracking import Pose, Track, dense_path, xy, MAX_SCAN_AGE
 from c1_core import FRONT_EXTENT, REAR_EXTENT, CAR_WIDTH
 
@@ -22,6 +23,7 @@ class Box:
     half_l:float
     half_w:float
 
+@lru_cache(maxsize=4096)
 def axes(yaw):
     return ((cos(yaw),sin(yaw)),(-sin(yaw),cos(yaw)))
 
@@ -29,8 +31,11 @@ def dot(a,b):return a[0]*b[0]+a[1]*b[1]
 
 def overlap(a,b):
     """Separating-axis test, touching counts as overlap."""
-    aa,bb=axes(a.yaw),axes(b.yaw)
     d=(b.x-a.x,b.y-a.y)
+    # Circumscribed-circle rejection is exact as a broad phase; SAT unchanged.
+    rr=hypot(a.half_l,a.half_w)+hypot(b.half_l,b.half_w)+1e-8
+    if d[0]*d[0]+d[1]*d[1]>rr*rr:return False
+    aa,bb=axes(a.yaw),axes(b.yaw)
     for u in (*aa,*bb):
         ar=a.half_l*abs(dot(u,aa[0]))+a.half_w*abs(dot(u,aa[1]))
         br=b.half_l*abs(dot(u,bb[0]))+b.half_w*abs(dot(u,bb[1]))
@@ -44,6 +49,7 @@ def surface_box(points,yaw,pad=.025):
     return Box(cx*u[0]+cy*v[0],cx*u[1]+cy*v[1],yaw,
                (max(xx)-min(xx))/2+pad,(max(yy)-min(yy))/2+pad)
 
+@lru_cache(maxsize=512)
 def envelope_candidates(track):
     """Observed box + possible similar-vehicle boxes, not a known full shape.
     For each heading, cover center ranges consistent with all measured points.
@@ -91,7 +97,7 @@ def motion(track,t):
     All values provisional; abrupt changes outside the model are possible.
     """
     if track.velocity is None:
-        return [('UNKNOWN_VELOCITY',0.,0.,min(1.5,MAX_OBJECT_SPEED*t))]
+        return [('UNKNOWN_VELOCITY',0.,0.,MAX_OBJECT_SPEED*t)]
     vx,vy=track.velocity;speed=hypot(vx,vy)
     if speed>MAX_OBJECT_SPEED:return [('UNKNOWN_VELOCITY',0.,0.,min(1.5,MAX_OBJECT_SPEED*t))]
     yaw=atan2(vy,vx) if speed>.1 else 0.
@@ -126,7 +132,7 @@ def predict(tracks,knots,now,scan_stamp,*,ego_speed=0.,frame='odom'):
     if not 0<=now-scan_stamp<=MAX_SCAN_AGE:
         return dict(state='STALE',nominal_ttc_s=None,possible_ttc_s=None,
                     overtake_allowed=False,visibility_verified=False)
-    samples=dense_path(knots)
+    samples=[(t,ego_box(p,BASE_MARGIN+.01*ego_speed+.01*t),d) for t,p,d in dense_path(knots)]
     nominal_hit=possible_hit=None
     details=[]
     for tr in tracks:
@@ -134,14 +140,13 @@ def predict(tracks,knots,now,scan_stamp,*,ego_speed=0.,frame='odom'):
         if not 0<=age<=MAX_AGE:continue
         observed,boxes=envelope_candidates(tr)
         # Unclassified objects retain observed envelope even if no TT02 fit.
-        boxes=boxes or (observed,)
+        boxes=(observed,)+boxes
         n_hit=p_hit=None;mode=None
-        for future,p,dist in samples:
-            ego=ego_box(p,BASE_MARGIN+.01*ego_speed+.01*future)
+        for future,ego,dist in samples:
             elapsed=age+future
             motions=motion(tr,elapsed)
             _,dx,dy,unc=motions[0]
-            if tr.velocity is not None or future==0:
+            if (tr.velocity is not None and hypot(*tr.velocity)<=MAX_OBJECT_SPEED) or future==0:
                 if n_hit is None and overlap(ego,moved(observed,dx,dy,.02+age*.1)):
                     n_hit=future
             if p_hit is None:
@@ -180,5 +185,6 @@ def self_test():
     try:predict([],p,0.,0.,frame='apparent_moving_ego')
     except ValueError:pass
     else:raise AssertionError('wrong frame accepted')
+    assert motion(Track(9,((0.,0.),),(0.,0.),0.,None,1),1.)[0][3]>=7.
     print('C1 shape and motion hypothesis checks passed')
 if __name__=='__main__':self_test()
