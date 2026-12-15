@@ -145,6 +145,22 @@ def boundary_support(yellow,fit):
         models.append(np.column_stack((q,z+k*q)))
     return np.vstack(models)
 
+def lane_signature(yellow,fit):
+    """Observed distances to BOTH outer boundaries, perpendicular to stripe.
+    A local identity cue only; it does not certify rear visibility or topology.
+    """
+    support=boundary_support(yellow,fit)
+    if support is None:return None
+    y=support[:,1]-fit[0]-fit[1]*support[:,0]
+    scale=math.hypot(1.,fit[1])
+    left=y[y>0];right=-y[y<0]
+    if not len(left) or not len(right):return None
+    d=(float(np.median(right)/scale),float(np.median(left)/scale))
+    return d if min(d)>.13 else None
+
+def same_lane_signature(a,b):
+    return a is not None and b is not None and max(abs(x-y) for x,y in zip(a,b))<=.085 and abs(sum(a)-sum(b))<=.10
+
 class SingleTargetOvertakeTrial:
     # Only for the scripted 3 km/h single target. Command-based progress is
     # an unverified proxy, NOT rear visibility or measured ego velocity.
@@ -168,6 +184,8 @@ class SingleTargetOvertakeTrial:
         self.local_recovered=0;self.base_handoff_frames=0;self.handoff_aborts=0;self.recovery_pending=False;self.recovery_time=0.
         self.recovery_phase=None
         self.early_base_frames=0;self.recovery_follow=None;self.near_abort_frames=0
+        self.target_signature=None;self.pending_signature=None;self.recovery_deadline=None
+        self.recovered_changes=0;self.recovery_identity_frames=0;self.recovery_identity_expired=0
     def wait(self,reason):
         self.centered_time=0.;self.waited+=1;self.reason=reason
         return 0.,0.,'OVERTAKE_WAIT'
@@ -178,6 +196,11 @@ class SingleTargetOvertakeTrial:
         # Only a completed lateral change can hand over to the ordinary
         # branch controller; no blind lateral jump during CHANGING/RETURNING.
         if self.phase!='MERGE_FOLLOW':
+            # Preserve a bounded chance to independently re-identify the
+            # target after aborting its steering. Never count the abort itself.
+            self.pending_signature=self.target_signature if self.phase=='CHANGING' and reason.startswith('MANEUVER_ABORT') else None
+            self.recovery_deadline=self.last_stamp+2_500_000_000 if self.pending_signature is not None else None
+            self.recovery_time=0.
             self.phase='MERGE_FOLLOW';self.merge_entries+=1;self.merge_clear_time=0.
         self.path=None;self.front_proxy=None;self.side_scans=0
         self.centered_time=0.;self.completion_pending=False
@@ -219,10 +242,12 @@ class SingleTargetOvertakeTrial:
         if not healthy:
             if self.phase!='FOLLOW':
                 self.prepared=0.;self.front_proxy=None;self.side_scans=0
+                self.pending_signature=None;self.recovery_time=0.;self.merge_clear_time=0.
                 return self.wait('STALE_SCAN')
             return v,w,state
         if raw_dt>.15 or raw_dt<0:
             self.centered_time=0.;self.prepared=0.;self.front_proxy=None;self.side_scans=0
+            self.pending_signature=None;self.recovery_time=0.;self.merge_clear_time=0.
         if self.front_proxy is not None and self.phase in ('PASSING','RETURNING'):
             # Count closing motion even when the current guide is temporarily lost.
             # No forward credit after a missed frame or during a stopped command.
@@ -258,6 +283,26 @@ class SingleTargetOvertakeTrial:
             current=straight_fit(follow) if follow is not None else None
             distinct=current is not None and any(.32<=abs(q[0]-current[0])<=.58 and abs(q[1]-current[1])<=.10 for q in fits)
             ready=bool(distinct and v>0 and state=='TRACKING' and abs(current[0])<.10 and abs(current[1])<.15 and boundary_support(yellow,current) is not None)
+            # Keep ordinary steering throughout recovery. Re-identify the
+            # target only on the same observed-width road, with the original
+            # stripe still visible on its expected side and accepted motion.
+            if self.pending_signature is not None:
+                if stamp>self.recovery_deadline:
+                    self.pending_signature=None;self.recovery_time=0.;self.recovery_identity_expired+=1
+                else:
+                    sig=lane_signature(yellow,current) if current is not None else None
+                    other=any(.32<=-self.side*(q[0]-current[0])<=.58 and abs(q[1]-current[1])<=.10 for q in fits) if current is not None else False
+                    if sig is not None and abs(sum(sig)-sum(self.pending_signature))>.10:
+                        # An observed narrowing/expansion invalidates identity.
+                        self.pending_signature=None;self.recovery_time=0.;self.recovery_identity_expired+=1
+                    elif ready and other and same_lane_signature(sig,self.pending_signature) and abs(current[0])<=.035 and abs(current[1])<=.075 and base_matches(follow,current):
+                        result=self.merge_follow(v,w,state,follow,yellow,guard,'RECOVERY_TARGET_ALIGNMENT')
+                        self.recovery_pending=result[0]>0
+                        self.last_fit=current
+                        return result
+                    else:
+                        self.recovery_time=0.
+                        return self.merge_follow(v,w,state,follow,yellow,guard,'RECOVERY_BASE_TRACKING')
             self.merge_clear_time=self.merge_clear_time+dt if ready else 0.
             if self.merge_clear_time<.50:
                 return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_REARM_WAIT')
@@ -297,6 +342,7 @@ class SingleTargetOvertakeTrial:
                 if self.prepared<self.prepare_required:
                     cap=min(v,self.ENTRY_SPEED);return cap,cap*w/v,state
             self.last_fit=fit;self.path=plan
+            self.target_signature=lane_signature(yellow,fit);self.pending_signature=None
             self.side=1 if d>0 else -1;self.spacing=abs(d)
             self.phase='CHANGING';self.started+=1;self.centered=0;self.centered_time=0.
             self.front_proxy=None;self.side_scans=0;self.last_scan=None
@@ -426,6 +472,15 @@ class SingleTargetOvertakeTrial:
         return speed,speed*k,'TRACKING'
     def confirm_command(self,accepted,speed,state,dt):
         # Count only successfully issued moving commands, after both guards.
+        if self.phase=='MERGE_FOLLOW' and self.pending_signature is not None:
+            valid=accepted and speed>.15 and state=='TRACKING' and self.recovery_pending
+            self.recovery_time=self.recovery_time+min(.10,max(0.,dt)) if valid else 0.
+            if valid:self.recovery_identity_frames+=1
+            if self.recovery_time>=.35:
+                self.phase='PASSING';self.changed+=1;self.recovered_changes+=1
+                self.pending_signature=None;self.recovery_time=0.
+                self.reason='RECOVERED_TARGET_BASE_TRACKING'
+            return
         if self.phase not in ('CHANGING','RETURNING'):return
         valid=accepted and speed>.15 and state=='TRACKING' and self.completion_pending
         self.centered_time=self.centered_time+min(.10,max(0.,dt)) if valid else 0.
@@ -442,7 +497,8 @@ class SingleTargetOvertakeTrial:
             experimental_overtake_wait_frames=self.waited,experimental_overtake_phase=self.phase,
             experimental_overtake_reason=self.reason,experimental_slow_entry_frames=self.slow_entry_frames,experimental_completion_checks=self.completion_checks,experimental_return_started=self.return_started,
             experimental_return_completed=self.return_completed,
-            experimental_base_handoff_frames=self.base_handoff_frames,experimental_early_base_frames=self.early_base_frames,experimental_near_abort_frames=self.near_abort_frames,experimental_local_guide_recovered=self.local_recovered,
+            experimental_recovered_lane_changes=self.recovered_changes,experimental_recovery_identity_frames=self.recovery_identity_frames,
+            experimental_recovery_identity_expired=self.recovery_identity_expired,experimental_base_handoff_frames=self.base_handoff_frames,experimental_early_base_frames=self.early_base_frames,experimental_near_abort_frames=self.near_abort_frames,experimental_local_guide_recovered=self.local_recovered,
             experimental_maneuver_aborts=self.handoff_aborts,experimental_merge_entries=self.merge_entries,experimental_merge_follow_frames=self.merge_follow_frames,
             experimental_merge_wait_frames=self.merge_wait_frames,experimental_merge_rearmed=self.merge_released,
             return_progress_source='SIDE_SCAN_AND_UNVERIFIED_COMMAND_PROXY',
