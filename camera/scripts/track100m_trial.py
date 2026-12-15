@@ -6,6 +6,30 @@ from stage60_camera_control import command
 from moving_camera_control import candidates
 from stage67_camera_control import plan
 
+class PoseRecoveryGate:
+    """Wall-clock watchdog with hysteresis; no relaxation of freshness limit."""
+    def __init__(self):
+        self.started=None;self.good_since=None;self.good_stamp=None;self.first_good_stamp=None
+        self.samples=0
+    def update(self,now,ready,age_ns,stamp):
+        fresh=ready and 0<=age_ns<=150_000_000
+        if self.started is None:
+            if fresh:return 'READY'
+            self.started=now;self.good_since=None;self.samples=0
+            return 'WAIT'
+        if now-self.started>=2.:return 'TIMEOUT'
+        if not ready or not 0<=age_ns<=100_000_000 or (self.good_stamp is not None and stamp<self.good_stamp):
+            self.good_since=None;self.good_stamp=None;self.first_good_stamp=None;self.samples=0
+            return 'WAIT'
+        if self.good_since is None:
+            self.good_since=now;self.first_good_stamp=stamp;self.good_stamp=stamp;self.samples=1
+        elif stamp>self.good_stamp:
+            self.good_stamp=stamp;self.samples+=1
+        if now-self.good_since>=.25 and self.samples>=3 and stamp-self.first_good_stamp>=100_000_000:
+            self.started=None;self.good_since=None;self.good_stamp=None;self.first_good_stamp=None;self.samples=0
+            return 'RECOVERED'
+        return 'WAIT'
+
 class TrialMonitor:
     # Conservative provisional rectangular envelope of the bumperless vehicle,
     # relative to the rear axle. Not a certified collision/mesh footprint.
