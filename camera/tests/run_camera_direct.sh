@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Stage73 baseline, native Gazebo transport only; no ROS nodes or topic bridge.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+unset TT02_ROS2 TT02_CPU_CI TT02_DIRECT_DIAGNOSTIC TT02_ROS_IMAGE_BACKEND TT02_CORRIDOR_CONTROL TT02_STAGE75 TT02_STAGE77 TT02_WIDE_RANGE TT02_BATCH_ROOT
+export TT02_VARIABLE_BRANCH=1 TT02_BOUNDARY_CONTROL=1
+export TT02_GUI="${TT02_GUI:-1}"
+case "${1:-normal}" in
+  all) exec bash camera/tests/run_variable_four_maps.sh ;;
+  normal|bright|dark|mixed)
+    python camera/tests/test_control_scale.py
+    python camera/tests/test_variable_branch_control.py
+    python camera/tests/test_yellow_envelope_control.py
+    exec bash camera/tests/run_track100m.sh "${1:-normal}" two-laps fast ;;
+  *) echo 'Use normal|bright|dark|mixed|all' >&2;exit 2 ;;
+esac

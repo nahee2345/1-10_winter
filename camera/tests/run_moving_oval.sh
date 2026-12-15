@@ -43,7 +43,7 @@ esac
 export GZ_SIM_RESOURCE_PATH="$hw/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
 export GZ_PARTITION="${TT02_PARTITION:-tt02-camera-moving-oval}"
 gz sdf -k "$out/moving_oval.sdf"
-g++ -std=c++17 -O2 -shared -fPIC -DTT02_TEST_MAX_SPEED_KMH="${TT02_TEST_SPEED_KMH:-3}" camera/tests/live_camera_bridge.cc -o "$out/live_bridge.so" $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+bash camera/tests/build_direct_bridge.sh "$out" "${TT02_TEST_SPEED_KMH:-3}"
 if [[ "${TT02_GUI:-1}" == 0 ]]; then
     exec gz sim -s -r "$out/moving_oval.sdf"
 fi

@@ -1,0 +1,30 @@
+name: Camera direct baseline preflight
+on:
+  push:
+    branches: ['production/camera-direct']
+    paths: ['camera/**', '.github/workflows/camera-direct-baseline.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Gazebo vendor build and CPU test dependencies
+        run: |
+          apt-get update
+          apt-get install -y ros-jazzy-gz-transport-vendor ros-jazzy-gz-msgs-vendor python3-opencv python3-numpy python3-scipy python3-shapely python-is-python3 cmake g++ pkg-config
+      - name: Direct native ABI and original Stage73 unit tests
+        shell: bash
+        run: |
+          set -eo pipefail
+          source /opt/ros/jazzy/setup.bash
+          bash -n camera/tests/run_camera_direct.sh camera/tests/build_direct_bridge.sh camera/tests/run_moving_oval.sh
+          bash camera/tests/build_direct_bridge.sh gpu_results/preflight 11
+          python camera/tests/test_control_scale.py
+          python camera/tests/test_variable_branch_control.py
+          python camera/tests/test_yellow_envelope_control.py
+          echo 'Preflight only; actual CUDA closed-loop trial and FPS NOT_TESTED.'
