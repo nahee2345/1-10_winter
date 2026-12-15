@@ -29,6 +29,40 @@ def guides(wide,min_end=1.70):
             result.append(fit)
     return result
 
+def base_matches(follow,fit):
+    """Require current camera-selected path to match the maneuver's target."""
+    if follow is None or fit is None:return False
+    a=np.asarray(follow,float)
+    if a.ndim!=2 or a.shape[1]!=2 or len(a)<6 or not np.isfinite(a).all():return False
+    if np.any(np.diff(a[:,0])<-.005):return False
+    lo=max(.30,float(a[0,0]));hi=min(.95,float(a[-1,0]))
+    if lo>.50 or hi-lo<.30:return False
+    x=np.linspace(lo,hi,12);y=np.interp(x,a[:,0],a[:,1])
+    return bool(np.max(np.abs(y-fit[0]-fit[1]*x))<=.045)
+
+def recover_local_guide(near,wide,last_fit):
+    """Reacquire a unique fresh local stripe; reject competing prefixes."""
+    if last_fit is None:return None
+    ranked=[]
+    for p in list(near)+list(wide):
+        try:a=np.asarray(p['points_xy_m'],float)+[CAMERA_X,0.]
+        except (KeyError,ValueError,TypeError):continue
+        if a.ndim!=2 or a.shape[1]!=2 or len(a)<6 or not np.isfinite(a).all():continue
+        a=a[np.argsort(a[:,0])]
+        a=a[(a[:,0]>=.25)&(a[:,0]<=.95)]
+        if len(a)<6 or a[0,0]>.48 or a[-1,0]<.78 or np.ptp(a[:,0])<.30:continue
+        k,z=np.polyfit(a[:,0],a[:,1],1)
+        if abs(k)>.85 or np.max(np.abs(a[:,1]-z-k*a[:,0]))>.045:continue
+        x=np.linspace(max(.35,a[0,0]),min(.78,a[-1,0]),9)
+        d=np.abs(z+k*x-last_fit[0]-last_fit[1]*x)
+        if d.max()>.095 or abs(k-last_fit[1])>.40:continue
+        fit=(float(z),float(k));score=float(d.mean())+.025*abs(k-last_fit[1])
+        if any(max(abs(fit[0]+fit[1]*q-f[0]-f[1]*q) for q in (.35,.55,.78))<.035 for _,f,_ in ranked):continue
+        ranked.append((score,fit,float(a[-1,0])))
+    ranked.sort(key=lambda q:q[0])
+    if not ranked or (len(ranked)>1 and ranked[1][0]-ranked[0][0]<.025):return None
+    return ranked[0][1],ranked[0][2]
+
 def transition(offset,slope,horizon=1.65):
     # Observed straight stripe plus cubic lateral blend. No global map.
     length=max(.70,min(1.50,1.50*math.sqrt(abs(offset)/.45)))
@@ -108,6 +142,8 @@ class SingleTargetOvertakeTrial:
         self.centered_time=0.;self.completion_pending=False;self.completion_checks=0
         self.merge_entries=0;self.merge_follow_frames=0;self.merge_wait_frames=0
         self.merge_clear_time=0.;self.merge_released=0
+        self.local_recovered=0;self.base_handoff_frames=0;self.handoff_aborts=0;self.recovery_pending=False;self.recovery_time=0.
+        self.recovery_phase=None
     def wait(self,reason):
         self.centered_time=0.;self.waited+=1;self.reason=reason
         return 0.,0.,'OVERTAKE_WAIT'
@@ -154,7 +190,7 @@ class SingleTargetOvertakeTrial:
     def update(self,v,w,state,*,stamp,wide,follow,yellow,guard,age,delta,previous_speed,near=()):
         raw_dt=.03 if self.last_stamp is None else (stamp-self.last_stamp)/1e9
         dt=max(0.,min(.10,raw_dt))
-        self.last_stamp=stamp;self.path=None;self.completion_pending=False
+        self.last_stamp=stamp;self.path=None;self.completion_pending=False;self.recovery_pending=False
         healthy=guard.valid and 0<=age<=MAX_AGE and -.10<=delta<=MAX_AGE
         if not healthy:
             if self.phase!='FOLLOW':
@@ -169,6 +205,30 @@ class SingleTargetOvertakeTrial:
             self.front_proxy+=(self.TARGET_MAX-self.EGO_FACTOR*max(0.,previous_speed))*dt
         fits=guides(wide)
         if self.phase=='RETURN_COMPLETE':self.phase='FOLLOW'
+        # After alignment, ordinary camera steering owns the vehicle. The
+        # overtaking state only observes the other lane and may request return.
+        if self.phase=='PASSING':
+            current=straight_fit(follow) if follow is not None else None
+            if current is None or not base_matches(follow,current) or v<=0 or state not in ('TRACKING','RECOVERING_WIDE'):
+                return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_BASE_PATH')
+            distinct=any(.32<=-self.side*(q[0]-current[0])<=.58 and abs(q[1]-current[1])<.12 for q in fits)
+            if not distinct or abs(current[0])>.10 or abs(current[1])>.15:
+                return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_NO_PARALLEL_LANE')
+            self.last_fit=current;self.progress(current,guard,dt,previous_speed)
+            if self.side_scans>=2 and self.front_proxy is not None and self.front_proxy<=self.RETURN_FRONT_LIMIT:
+                returns=[]
+                for q in fits:
+                    d=q[0]-current[0]
+                    if .32<=-self.side*d<=.58 and abs(q[1]-current[1])<=.10:
+                        plan=transition(*q)
+                        if self.safe(plan,yellow,guard):returns.append((abs(abs(d)-self.spacing),q,plan))
+                if returns:
+                    returns.sort(key=lambda z:z[0]);_,self.last_fit,self.path=returns[0]
+                    self.phase='RETURNING';self.return_started+=1;self.centered_time=0.
+                else:
+                    self.reason='PASSING_BASE_TRACKING';self.base_handoff_frames+=1;return v,w,state
+            else:
+                self.reason='PASSING_BASE_TRACKING';self.base_handoff_frames+=1;return v,w,state
         if self.phase=='MERGE_FOLLOW':
             # Rearm only after two distinct, parallel observed stripes persist.
             current=straight_fit(follow) if follow is not None else None
@@ -216,7 +276,7 @@ class SingleTargetOvertakeTrial:
             self.side=1 if d>0 else -1;self.spacing=abs(d)
             self.phase='CHANGING';self.started+=1;self.centered=0;self.centered_time=0.
             self.front_proxy=None;self.side_scans=0;self.last_scan=None
-        else:
+        elif self.path is None:
             # Prefer the same wide stripe; if the long fit disappears, use
             # fresh near support, never switch to an unrelated adjacent stripe.
             def matching(pool):
@@ -225,14 +285,23 @@ class SingleTargetOvertakeTrial:
             options=matching(fits);short=False
             if not options:
                 options=matching(guides(list(wide)+list(near),.90));short=True
+            local=None
             if not options:
-                if self.phase=='PASSING':
-                    return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_TARGET_GUIDE_LOST')
-                # A fresh adjacent stripe may identify the target by the measured
-                # lane spacing, but cannot itself authorize steering to an unseen stripe.
+                local=recover_local_guide(near,wide,self.last_fit)
+                if local is not None:
+                    options=[local[0]];short=True;self.local_recovered+=1
+            if not options:
+                # If normal tracking is currently valid and centered on a fresh
+                # guide, release the failed maneuver without counting completion.
+                current=straight_fit(follow,.90) if follow is not None else None
+                if current is not None and abs(current[0])<=.09 and abs(current[1])<=.18 and base_matches(follow,current) and v>0 and state=='TRACKING' and boundary_support(yellow,current) is not None:
+                    k=w/v
+                    if yellow_arc_clearance(boundary_support(yellow,current),k,.45,cap=.15,step=.025)>=.055 and swept_gap(guard.points,k,.60,follow) is None:
+                        self.handoff_aborts+=1
+                        return self.merge_follow(min(v,.60),min(v,.60)*k,state,follow,yellow,guard,'MANEUVER_ABORT_BASE_TRACKING')
                 return self.wait('TARGET_GUIDE_LOST')
             fit=options[0]
-            path=transition(*fit,horizon=.90 if short else 1.65)
+            path=transition(*fit,horizon=local[1] if local is not None else .90 if short else 1.65)
             if not self.safe(path,yellow,guard,required=1):
                 if self.phase=='PASSING':
                     return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_CURVED_OR_BLOCKED')
@@ -274,7 +343,8 @@ class SingleTargetOvertakeTrial:
             distinct=any(.32<=other_side*(q[0]-self.last_fit[0])<=.58 and
                          abs(q[1]-self.last_fit[1])<.12 for q in fits)
             aligned=abs(self.last_fit[0])<=.035 and abs(self.last_fit[1])<=.075
-            self.completion_pending=bool(aligned and distinct)
+            agreement=state=='TRACKING' and v>0 and base_matches(follow,self.last_fit) and abs(w/v-tracking_curvature(self.last_fit))<=.25
+            self.completion_pending=bool(aligned and distinct and agreement)
         self.reason='TRIAL_'+self.phase
         k=tracking_curvature(self.last_fit)
         limit=max(self.CHANGE_SPEED,min(3.0556,v if v>0 else previous_speed)) if self.phase=='PASSING' else self.CHANGE_SPEED
@@ -323,7 +393,8 @@ class SingleTargetOvertakeTrial:
             experimental_overtake_wait_frames=self.waited,experimental_overtake_phase=self.phase,
             experimental_overtake_reason=self.reason,experimental_slow_entry_frames=self.slow_entry_frames,experimental_completion_checks=self.completion_checks,experimental_return_started=self.return_started,
             experimental_return_completed=self.return_completed,
-            experimental_merge_entries=self.merge_entries,experimental_merge_follow_frames=self.merge_follow_frames,
+            experimental_base_handoff_frames=self.base_handoff_frames,experimental_local_guide_recovered=self.local_recovered,
+            experimental_maneuver_aborts=self.handoff_aborts,experimental_merge_entries=self.merge_entries,experimental_merge_follow_frames=self.merge_follow_frames,
             experimental_merge_wait_frames=self.merge_wait_frames,experimental_merge_rearmed=self.merge_released,
             return_progress_source='SIDE_SCAN_AND_UNVERIFIED_COMMAND_PROXY',
             return_allowed=False)
