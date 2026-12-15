@@ -30,6 +30,30 @@ def classify(paths,selected):
         out.append(dict(points=p,role=role))
     return out
 
+def lidar_snapshot(g,age_ms):
+    if g is None:return dict(status='NOT_CONNECTED',objects=[],points=[])
+    if not g.valid or age_ms is None or not 0<=age_ms<=200:
+        return dict(status='STALE_OR_INVALID',objects=[],points=[],age_ms=finite(age_ms))
+    a=np.asarray(g.points,dtype=float).reshape(-1,2)
+    a=a[np.isfinite(a).all(axis=1)]
+    # Point clusters in scan order; no claim of semantic vehicle ID or speed.
+    groups=np.split(a,np.flatnonzero(np.linalg.norm(np.diff(a,axis=0),axis=1)>.20)+1) if len(a) else []
+    objects=[]
+    for p in groups:
+        if not len(p):continue
+        d=np.hypot(np.maximum(np.maximum(-.12-p[:,0],p[:,0]-.377),0),
+                   np.maximum(np.abs(p[:,1])-.0945,0))
+        i=int(np.argmin(d));x,y=p[i];center=p.mean(axis=0)
+        objects.append(dict(clearance_m=float(d[i]),sensor_range_m=float(np.min(np.hypot(p[:,0]-.225,p[:,1]))),
+            bearing_deg=float(math.degrees(math.atan2(center[1],center[0]-.225))),
+            x_m=float(x),y_m=float(y),width_m=float(np.ptp(p[:,1])),points=len(p),
+            direction='LEFT' if center[1]>.15 else 'RIGHT' if center[1]<-.15 else 'FRONT' if center[0]>=0 else 'REAR'))
+    objects.sort(key=lambda o:o['clearance_m'])
+    return dict(status='VALID',age_ms=finite(age_ms),objects=objects[:20],points=a.tolist(),
+                nearest_clearance_m=objects[0]['clearance_m'] if objects else None,
+                path_gap_m=finite(g.gap),speed_cap_kmh=finite(g.cap*3.6 if g.cap is not None else None),
+                masked=g.masked_count,scan_seq=g.seq)
+
 class CameraPublisher:
     def __init__(self):
         self.fd=None;self.mm=None;self.enabled=False;self.history=deque();self.sent=0;self.skipped=0
@@ -40,7 +64,7 @@ class CameraPublisher:
             self.mm=mmap.mmap(self.fd,CAPACITY)
             self.enabled=True
         except (OSError,ValueError):self.close()
-    def publish(self,seq,stamp,im,scales,c,v,w,state,elapsed,age,ok,guard,branch,bad,*,camera_state=None,camera_speed=None,lidar_reason=None):
+    def publish(self,seq,stamp,im,scales,c,v,w,state,elapsed,age,ok,guard,branch,bad,*,camera_state=None,camera_speed=None,lidar_reason=None,lidar_guard=None,lidar_age_ms=None):
         # Never wait for the observer; never encode or resize on control thread.
         now=time.monotonic()
         self.history.append((now,int(seq),bool(ok and v>0 and state in ("TRACKING","RECOVERING_WIDE"))))
@@ -72,7 +96,7 @@ class CameraPublisher:
                 processing_ms=float(elapsed),frame_age_ms=float(age)/1e6,accepted=bool(ok),invalid_received=int(bad),
                 input_fps=(int(seq)-self.history[0][1])/span if span>.2 else None,
                 control_fps=sum(x[2] for x in list(self.history)[1:])/span if span>.2 else None,
-                monitor_skipped=self.skipped, lidar=None,
+                monitor_skipped=self.skipped, lidar=lidar_snapshot(lidar_guard,lidar_age_ms),
                 overtake_path=getattr(c,'trial_overtake_path',None).tolist() if getattr(c,'trial_overtake_path',None) is not None else None,
                 overtake_reason=getattr(c,'trial_overtake_reason',None))
             packed=[];offset=0
