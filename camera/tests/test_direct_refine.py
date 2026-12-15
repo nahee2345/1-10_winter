@@ -413,7 +413,7 @@ class RefineTests(unittest.TestCase):
         for i in range(1,12):
             g.seq=i;self.assertGreater(call(i)[0],0.)
         self.assertEqual(t.phase,'PASSING');self.assertIsNone(t.front_proxy)
-        g.seq=12;self.assertGreater(call(12,short=True)[0],0.)
+        g.seq=12;self.assertGreater(call(12)[0],0.)
         g.points=np.array([[.10,-.45],[.12,-.45],[.14,-.45]])
         for i in (13,14):
             g.seq=i;call(i)
@@ -428,6 +428,37 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(t.return_completed,1)
         self.assertIn(t.phase,('RETURN_COMPLETE','FOLLOW'))
         self.assertFalse(t.evidence()['return_allowed'])
+    def test_merge_handoff_follows_current_path_and_keeps_collision_gate(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        t=SingleTargetOvertakeTrial();t.phase='PASSING';t.last_fit=(0.,0.);t.side=1
+        g=C1FollowGuard();g.valid=True
+        x=np.linspace(.30,2.3,100)
+        follow=np.column_stack((x,np.zeros_like(x)))
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist())
+        yx=np.linspace(.2,1.55,100)
+        yellow=np.vstack([np.column_stack((yx,np.full_like(yx,y))) for y in (-.675,.225)])
+        def call(i,wide,valid=True):
+            return t.update(1.2 if valid else 0.,0.,'TRACKING' if valid else 'CENTRAL_PATH_UNCERTAIN',
+                stamp=i*100000000,wide=wide,follow=follow if valid else None,yellow=yellow,
+                guard=g,age=.05,delta=.05,previous_speed=1.2)
+        # No parallel lane at merge; maintain the camera's current guide.
+        self.assertEqual(call(1,[guide(0.)]),(1.2,0.,'TRACKING'))
+        self.assertEqual(t.phase,'MERGE_FOLLOW')
+        self.assertEqual(t.return_completed,0)
+        # Front obstacle does not authorize arbitrary acceleration or lateral jump.
+        g.points=np.array([[.48,0.]])
+        v,w,state=call(2,[guide(0.)])
+        self.assertEqual(g.apply(v,w,state,.05,.05,follow,1.2),(0.,0.,'LIDAR_OBSTACLE_STOP'))
+        self.assertEqual(call(3,[],False),(0.,0.,'OVERTAKE_WAIT'))
+        g.points=np.empty((0,2))
+        self.assertEqual(call(4,[guide(0.)]),(1.2,0.,'TRACKING'))
+        # Only stable parallel lanes allow a new overtaking decision.
+        for i in range(5,9):
+            call(i,[guide(0.),guide(-.45)])
+            self.assertEqual(t.phase,'MERGE_FOLLOW')
+        for i in range(9,12):call(i,[guide(0.),guide(-.45)])
+        self.assertEqual(t.phase,'FOLLOW');self.assertEqual(t.merge_released,1)
     def test_completion_requires_accepted_motion_and_stable_identity(self):
         from single_target_overtake_trial import SingleTargetOvertakeTrial
         t=SingleTargetOvertakeTrial();t.phase='CHANGING'
