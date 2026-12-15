@@ -54,7 +54,7 @@ class Hazard:
     state:str  # OBSERVED_CONFLICT / PREDICTED_CONFLICT / UNKNOWN / STALE
     ttc_s:float|None
     track_id:int|None
-    clearance_m:float|None  # static surface-based distance along path
+    clearance_m:float|None  # stationary/unknown-motion surface distance along path
     speed_cap_mps:float|None  # advisory from static braking envelope only
     visibility_verified:bool=False
     lane_change_allowed:bool=False
@@ -141,20 +141,23 @@ class Tracker:
         self.last_stamp=frame.stamp
         old=[t for t in self.tracks if frame.stamp-t.stamp<=MAX_TRACK_AGE]
         cs=frame.clusters
-        costs={}
+        centers=[c.center for c in cs]
+        by_old=[[] for _ in old]
+        by_new=[[] for _ in cs]
         for i,t in enumerate(old):
             dt=frame.stamp-t.stamp
             vx,vy=t.velocity or (0.,0.)
             px,py=t.center[0]+vx*dt,t.center[1]+vy*dt
             gate=min(.65,.08+4.*dt) if t.velocity is None else min(.40,.10+1.5*dt)
-            for j,c in enumerate(cs):
-                d=hypot(c.center[0]-px,c.center[1]-py)
-                if d<=gate: costs[i,j]=d
+            for j,(cx,cy) in enumerate(centers):
+                d=hypot(cx-px,cy-py)
+                if d<=gate:
+                    by_old[i].append((d,j));by_new[j].append((d,i))
         def unique(items):
             items=sorted(items)
             return items[0][1] if items and (len(items)==1 or items[1][0]-items[0][0]>.045) else None
-        forward={i:unique([(d,j) for (ii,j),d in costs.items() if ii==i]) for i in range(len(old))}
-        reverse={j:unique([(d,i) for (i,jj),d in costs.items() if jj==j]) for j in range(len(cs))}
+        forward={i:unique(items) for i,items in enumerate(by_old)}
+        reverse={j:unique(items) for j,items in enumerate(by_new)}
         pairs={j:i for i,j in forward.items() if j is not None and reverse[j]==i}
         new=[]
         for j,c in enumerate(cs):
@@ -216,7 +219,7 @@ def assess(tracks:Sequence[Track],knots:Sequence[Knot],now:float,
         # velocity and path sampling allowance are provisional.
         pts=[(x+vx*age,y+vy*age) for x,y in t.points]
         for future,pose,dist in samples:
-            if any(inside(p,pose,.045) for p in pts):
+            if (t.velocity is None or hypot(vx,vy)<.15) and any(inside(p,pose,.045) for p in pts):
                 static_gap=dist if static_gap is None else min(static_gap,dist)
             pad=.045+min(.08,.04*(age+future))
             if any(inside((x+vx*future,y+vy*future),pose,pad) for x,y in pts):
