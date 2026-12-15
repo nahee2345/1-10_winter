@@ -78,6 +78,23 @@ def run():
     for i in range(8):
         q=a.update(i*.1,dict(health='RECEIVING',boundary_valid=True,scan_stamp=0.,path_risks={'follow':good}),speed=0.,phase='STOPPED')
     assert q['state']!='RESTART_REVIEW' and not q['restart_allowed']
+    # Broad-phase must never reject any actual OBB intersection.
+    from c1_prediction_v2 import Box,overlap,moved,shape_radius,broad_possible,envelope_candidates
+    from c1_curve_risk import curve_boxes
+    rng=Random(1234)
+    tr=t(8,1.8,0.,(1.5,.3))
+    observed,boxes=envelope_candidates(tr);boxes=(observed,)+boxes
+    radius=shape_radius(tr.center,boxes)
+    for i in range(200):
+        e=Box(rng.uniform(-2.,5.),rng.uniform(-2.,2.),rng.uniform(-pi,pi),.3,.15)
+        dx,dy,pad=rng.uniform(-2.,2.),rng.uniform(-2.,2.),rng.uniform(0.,.5)
+        direct=any(overlap(e,moved(b,dx,dy,pad)) for b in boxes)
+        broad=broad_possible(e,tr.center[0]+dx,tr.center[1]+dy,radius,pad)
+        assert not direct or broad
+        dt=rng.uniform(0.,2.)
+        brute=any(overlap(e,b) for b in curve_boxes(tr,boxes,dt))
+        fast=any(overlap(e,b) for b in curve_boxes(tr,boxes,dt,query=e,radius=radius))
+        assert brute==fast
     print('C1 robustness scenarios passed')
 
 def benchmark():
