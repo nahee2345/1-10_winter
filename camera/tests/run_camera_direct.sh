@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 unset TT02_ROS2 TT02_CPU_CI TT02_DIRECT_DIAGNOSTIC TT02_ROS_IMAGE_BACKEND TT02_CORRIDOR_CONTROL TT02_STAGE75 TT02_STAGE77 TT02_WIDE_RANGE TT02_BATCH_ROOT
 export TT02_VARIABLE_BRANCH=1 TT02_BOUNDARY_CONTROL=1
-export TT02_DIRECT_REFINE="${TT02_DIRECT_REFINE:-2}"
-case "$TT02_DIRECT_REFINE" in 0|1|2) ;; *) echo 'TT02_DIRECT_REFINE must be 0, 1 or 2' >&2;exit 2;; esac
+export TT02_DIRECT_REFINE="${TT02_DIRECT_REFINE:-3}"
+case "$TT02_DIRECT_REFINE" in 0|1|2|3) ;; *) echo 'TT02_DIRECT_REFINE must be 0, 1, 2 or 3' >&2;exit 2;; esac
 python camera/tests/test_direct_refine.py
 export TT02_GUI="${TT02_GUI:-1}"
 case "${1:-normal}" in

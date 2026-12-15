@@ -3,7 +3,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import numpy as np
 from yellow_envelope_control import clearance,YellowGuard
-from stage71_camera_control import straight_curvature,straight_error_cap,MAX_SPEED
+from stage71_camera_control import straight_curvature,straight_error_cap,straight_predictive_cap,MAX_SPEED
 from stage60_camera_control import MAX_K
 from direct_receiver_fps import input_metrics
 
@@ -59,6 +59,25 @@ class RefineTests(unittest.TestCase):
             self.assertTrue(all(b<=a+1e-12 for a,b in zip(caps,caps[1:])))
             self.assertAlmostEqual(caps[-1],6.5/3.6)
             self.assertAlmostEqual(straight_error_cap(0.,sign*math.radians(5)),6.5/3.6)
+    def test_r3_replay_early_cap(self):
+        # Actual R2 diagnostic camera observations, not a dynamic replay.
+        # Frame 7410: command 11km/h and error still below R2 trigger.
+        off=.021981422682709462;heading=.04311608787002543
+        self.assertEqual(straight_error_cap(off,heading),MAX_SPEED)
+        cap,pred=straight_predictive_cap(off,heading,MAX_SPEED)
+        self.assertGreater(pred,.045)
+        self.assertAlmostEqual(cap,6.5/3.6)
+        self.assertEqual(straight_predictive_cap(-off,-heading,MAX_SPEED),(cap,pred))
+    def test_r3_preserves_center_and_converging(self):
+        self.assertEqual(straight_predictive_cap(.005,.005,MAX_SPEED)[0],MAX_SPEED)
+        self.assertEqual(straight_predictive_cap(.019,-.04,MAX_SPEED)[0],straight_error_cap(.019,-.04))
+        for off in (-.08,-.02,0.,.02,.08):
+            for h in (-.15,0.,.15):
+                for v in (0.,1.,MAX_SPEED):
+                    c,_=straight_predictive_cap(off,h,v)
+                    self.assertLessEqual(c,straight_error_cap(off,h))
+                    self.assertGreaterEqual(c,6.5/3.6-1e-12)
+                self.assertEqual(straight_curvature(off,h,1.2,3),straight_curvature(off,h,1.2,2))
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')
