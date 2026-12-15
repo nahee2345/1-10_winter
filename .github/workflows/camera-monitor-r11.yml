@@ -1,0 +1,21 @@
+name: Camera monitor R11 preflight
+on:
+  push:
+    branches: ['validation/camera-monitor-r11']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y python3-numpy python3-opencv
+      - run: |
+          bash -n camera/tests/run_camera_monitor.sh
+          /usr/bin/python3 -m py_compile camera/scripts/camera_monitor_io.py camera/tests/camera_monitor.py camera/scripts/stage71_camera_control.py camera/scripts/variable_branch_control.py camera/tests/drive_moving_oval.py
+          /usr/bin/python3 camera/tests/test_camera_monitor.py
+          /usr/bin/python3 camera/tests/test_direct_refine.py
+          /usr/bin/python3 camera/tests/test_variable_branch_control.py
+          /usr/bin/python3 camera/tests/test_yellow_envelope_control.py
+          echo 'CPU checks only, no CUDA/Gazebo or actual display FPS certified'
