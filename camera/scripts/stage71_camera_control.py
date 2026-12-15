@@ -192,7 +192,7 @@ class Stage71Controller:
             if self.refine==12:
                 early=stable and known and self.allow_straight_boost and not self.tight_preview and self.preview_m>=1.8 and abs(self.offset)<=.012 and abs(self.heading)<=math.radians(1.5)
                 self.early_stable_time=self.early_stable_time+dt if early else 0.
-                if not self.normal and self.early_stable_time>=.35 and self.stable_time<.5:
+                if not self.normal and self.early_stable_time>=(.25 if self.speed6 else .35) and self.stable_time<.5:
                     self.normal=True;self.early_normal_entries+=1
             if self.stable_time>=.5:self.normal=True
             if relaxed or transition or abs(self.offset)>.035 or abs(self.heading)>math.radians(4):self.normal=False
@@ -204,7 +204,7 @@ class Stage71Controller:
             if self.refine==12:
                 early_fast=fast_ok and self.allow_straight_boost and not self.tight_preview and abs(self.offset)<=.012 and abs(self.heading)<=math.radians(1.5)
                 self.early_fast_time=self.early_fast_time+dt if early_fast else 0.
-                if not self.fast and self.early_fast_time>=.50 and self.fast_stable_time<.7:
+                if not self.fast and self.early_fast_time>=(.35 if self.speed6 else .50) and self.fast_stable_time<.7:
                     self.fast=True;self.early_fast_entries+=1
             if self.fast_stable_time>=.7:self.fast=True
             if relaxed or transition or not known or self.preview_m<FAST_PREVIEW or abs(self.offset)>.025 or abs(self.heading)>math.radians(3):self.fast=False
