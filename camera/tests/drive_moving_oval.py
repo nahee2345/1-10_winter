@@ -75,8 +75,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if lidar_control:
         if not lidar_enabled or direct_refine not in (11,12) or not stage71:
             lib.bridge_close(handle);proc.close();raise ValueError('lidar control requires C1 R11/R12 Stage71')
-        from c1_follow_guard import C1FollowGuard,PaceEligibility
-        lidar_guard=C1FollowGuard();pace_gate=PaceEligibility() if speed6 else None
+        from c1_follow_guard import C1FollowGuard,PaceEligibility,ScanRecoveryGate
+        lidar_guard=C1FollowGuard();pace_gate=PaceEligibility() if speed6 else None;scan_gate=ScanRecoveryGate()
         if os.environ.get('TT02_EXPERIMENTAL_OVERTAKE')=='1':
             fixture=json.loads((root/'traffic_fixture.json').read_text())
             if os.environ.get('TT02_TRAFFIC_MOVING')!='1' or fixture.get('target_count') not in (1,2,3) or fixture.get('target_static') is not False:
@@ -233,12 +233,21 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 if lidar_guard is not None:
                     # Recheck wall freshness after camera planning; moving the
                     # scan read earlier must never weaken the final stale gate.
-                    age_s+=max(0.,time.monotonic()-lidar_read_wall)
+                    scan_age_elapsed=max(0.,time.monotonic()-lidar_read_wall)
+                    age_s+=scan_age_elapsed
                     lidar_age_ms=age_s*1000 if np.isfinite(age_s) else None
                     if state=='RECOVERING_WIDE' and v>0 and controller.follow_points is None and getattr(controller,'monitor_wide',None) is not None:
                         # Current camera recovery path, in rear-axle coordinates.
                         controller.follow_points=np.asarray(controller.monitor_wide,float)+[.1285,0.]
-                    if overtake_trial is not None:
+                    scan_status=scan_gate.update(time.monotonic(),lidar_guard,age_s,delta_s)
+                    if scan_status in ('LOST','WAIT'):
+                        if overtake_trial is not None and overtake_trial.phase not in ('FOLLOW','MERGE_FOLLOW'):
+                            overtake_trial.pause_for_sensor_loss()
+                        if overtake_trial is not None:
+                            controller.trial_overtake_path=None
+                            controller.trial_overtake_reason='SCAN_RECOVERY_WAIT'
+                        v=w=0.;state='LIDAR_RECOVERY_WAIT'
+                    elif overtake_trial is not None:
                         v,w,state=overtake_trial.update(v,w,state,stamp=stamp,wide=wp,
                             follow=controller.follow_points,yellow=yellow,guard=lidar_guard,
                             age=age_s,delta=delta_s,previous_speed=previous_speed,near=paths)
@@ -256,7 +265,17 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                     v=w=0.;state='OVERTAKE_WAIT'
                                     overtake_trial.reason='WAIT_'+yellow_guard.reason
                                     controller.trial_overtake_reason=overtake_trial.reason
+                    # Include time spent generating and validating the maneuver.
+                    # Never send a command using a scan that expired meanwhile.
+                    age_s+=max(0.,time.monotonic()-lidar_read_wall)-max(0.,scan_age_elapsed)
+                    lidar_age_ms=age_s*1000 if np.isfinite(age_s) else None
                     v,w,state=lidar_guard.apply(v,w,state,age_s,delta_s,controller.follow_points,previous_speed)
+                    if state=='LIDAR_UNAVAILABLE':
+                        scan_gate.update(time.monotonic(),lidar_guard,age_s,delta_s)
+                        if overtake_trial is not None and overtake_trial.phase not in ('FOLLOW','MERGE_FOLLOW'):
+                            overtake_trial.pause_for_sensor_loss()
+                            controller.trial_overtake_path=None
+                            controller.trial_overtake_reason='SCAN_RECOVERY_WAIT'
                     controller.speed=v
                     if branch_control is not None:
                         branch_control.v=v
@@ -345,7 +364,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                       lidar_last_age_ms=age/1e6 if age>=0 else None,lidar_scan_status='PASS' if healthy else 'FAIL')
     else:result.update(lidar_scan_status='NOT_ENABLED')
     result.update(lidar_control_enabled=False,lidar_lane_change_allowed=False)
-    if lidar_guard is not None:result.update(lidar_guard.evidence())
+    if lidar_guard is not None:result.update(lidar_guard.evidence(),scan_dropout_events=scan_gate.events,scan_recovered_events=scan_gate.recovered,scan_recovery_wait_frames=scan_gate.wait_frames)
     if overtake_trial is not None:result.update(overtake_trial.evidence())
     wall=(output_end-output_start)/1e9 if output_start is not None else None
     sim=(last_output_stamp-first_output_stamp)/1e9 if first_output_stamp is not None and last_output_stamp is not None else None
