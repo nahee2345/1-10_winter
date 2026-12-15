@@ -72,10 +72,14 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     end='WALL_TIMEOUT';last_wide=None;log=root/'perception.csv';error=None
     output_start=None;output_end=None;accepted=0;moving_outputs=0;first_output_stamp=None;last_output_stamp=None
     rx_first=rx_last=None
+    merge_guard=None;loss_start=None
+    if os.environ.get('TT02_DIRECT_MERGE_GUARD')=='1':
+        from direct_merge_guard import MergeGuard,observed_points
+        merge_guard=MergeGuard()
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
-            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m'])
+            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','merge_guard_reason','yellow_predicted_clearance_m','yellow_point_count','guard_horizon_m','guard_ms'])
             while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
                 if monitor is not None:
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
@@ -87,7 +91,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                 cv2.imwrite(str(root/'boundary_camera.jpg'),im)
                                 cv2.imwrite(str(root/'boundary_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                                 cv2.imwrite(str(root/'boundary_wide.png'),overlay(scales[1]['im'],scales[1]['paths']['paths'],wide.resolution))
-                                (root/'boundary_paths.json').write_text(json.dumps(dict(near=paths,wide=scales[1]['paths']['paths'],pose=list(pose),stamp=stamp),indent=2))
+                                (root/'boundary_paths.json').write_text(json.dumps(dict(near=paths,wide=scales[1]['paths']['paths'],pose=list(pose),stamp=stamp,guard_reason=merge_guard.reason if merge_guard else None,predicted_clearance_m=merge_guard.predicted if merge_guard else None,yellow_points=yellow.tolist() if yellow is not None else []),indent=2))
                             break
                     else:
                         lib.bridge_command(handle,0.,0.,0,0)
@@ -111,7 +115,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 scales,_,_,_=proc.run_projected(proj.frame,im,lens,lens.rect_valid,near,wide if do_wide else None,False,det,'bright',worker)
                 paths=scales[0]['paths']['paths']
                 if do_wide:last_wide=scales[1]
-                v,w,state=(branch_control or controller).update(paths,speed,scales[1]['paths']['paths'] if do_wide else [],stamp)
+                previous_anchor=branch_control.anchor if branch_control is not None else controller.anchor
+                wp=scales[1]['paths']['paths'] if do_wide else []
+                v,w,state=(branch_control or controller).update(paths,speed,wp,stamp)
                 if branch_control is not None:
                     if state=='RECOVERING_WIDE':recovery_frames+=1
                 elif monitor is not None:
@@ -121,6 +127,22 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                         if recovered is not None:
                             v,w=recovered;state='RECOVERING_WIDE';recovery_frames+=1
                     # If no current confirmed path, keep zero command and observe.
+                guard_ms=0.;yellow=None
+                if merge_guard is not None:
+                    guard_start=time.perf_counter()
+                    yellow=observed_points(scales,near.resolution,wide.resolution)
+                    before=(v,w,state)
+                    v,w,state=merge_guard.apply(v,w,state,paths,wp,yellow,stamp,previous_anchor)
+                    controller.speed=v
+                    if branch_control is not None:branch_control.v=v
+                    if v>0:
+                        if branch_control is not None:branch_control.previous_k=w/v
+                        if before[0]<=0 or abs(w/v-before[1]/before[0])>.001:
+                            controller.delta=float(np.arctan(.257*w/v));controller.reset_straight()
+                    else:
+                        controller.reset_straight();controller.delta=0.
+                    if state=='RECOVERING_WIDE' and before[2]!='RECOVERING_WIDE':recovery_frames+=1
+                    guard_ms=(time.perf_counter()-guard_start)*1000
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
                 if age>150_000_000:v=w=0.;state='STALE_FRAME';controller.speed=0.
@@ -132,9 +154,12 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     accepted+=1
                     if v>0 and state in ('TRACKING','RECOVERING_WIDE'):moving_outputs+=1
                 last_output_stamp=stamp
-                if state in ('TRACKING','RECOVERING_WIDE'):good+=1;loss=0
-                else:loss+=1
-                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None)])
+                if state in ('TRACKING','RECOVERING_WIDE') and v>0:
+                    good+=1;loss=0;loss_start=None
+                else:
+                    loss+=1
+                    if loss_start is None:loss_start=stamp
+                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),merge_guard.reason if merge_guard else None,merge_guard.predicted if merge_guard else None,merge_guard.point_count if merge_guard else None,merge_guard.horizon if merge_guard else None,guard_ms])
                 count+=1
                 if count%(120 if fast_path else 30)==1:
                     mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
@@ -147,6 +172,13 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     cv2.imwrite(str(root/f'loss_{loss}_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                     if last_wide is not None:cv2.imwrite(str(root/f'loss_{loss}_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))
                     (root/f'loss_{loss}_paths.json').write_text(json.dumps(dict(sequence=seq,stamp_ns=stamp,state=state,anchor=controller.anchor,near=paths,wide=last_wide['paths']['paths'] if do_wide else []),indent=2))
+                if merge_guard is not None and loss_start is not None and stamp-loss_start>=2_000_000_000:
+                    end='YELLOW_PATH_UNSAFE' if state=='YELLOW_PATH_UNSAFE' else 'PERCEPTION_LOSS'
+                    lib.bridge_command(handle,0.,0.,0,0)
+                    cv2.imwrite(str(root/'terminal_loss_camera.jpg'),im)
+                    cv2.imwrite(str(root/'terminal_loss_yellow_near.png'),scales[0]['result']['yellow'])
+                    (root/'terminal_loss_paths.json').write_text(json.dumps(dict(state=state,stamp=stamp,near=paths,wide=wp,guard_reason=merge_guard.reason,predicted_clearance_m=merge_guard.predicted,yellow_points=yellow.tolist(),branch_reason=getattr(branch_control,'reason',None)),indent=2))
+                    break
                 if loss>=15 and monitor is None:end='PERCEPTION_LOSS';break
     except Exception as exc:
         error=f'{type(exc).__name__}: {exc}'
@@ -169,9 +201,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                   fps_target=50.,fps_status='PASS' if fps is not None and fps>=50. else 'FAIL')
     if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True)
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded)
+    if merge_guard is not None:result.update(merge_guard.evidence())
     from transport_fps import input_metrics
     result.update(input_metrics(rx_first,rx_last))
-    result.update(transport='direct',perception_backend='cuda',controller_revision='stage73_branch',
+    result.update(transport='direct',perception_backend='cuda',controller_revision='stage73_merge_guard' if merge_guard is not None else 'stage73_branch',
                   baseline_source_sha='f10bc3367cc54956c7f68aee7223b2167fd6b14a',package_commit=meta['camera_sha'])
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
