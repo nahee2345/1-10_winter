@@ -91,8 +91,9 @@ def boundary_support(yellow,fit):
 class SingleTargetOvertakeTrial:
     # Only for the scripted 3 km/h single target. Command-based progress is
     # an unverified proxy, NOT rear visibility or measured ego velocity.
-    ENTRY_SPEED=.95
-    CHANGE_SPEED=.90
+    # Lateral maneuver speed is determined by predicted corridor clearance.
+    ENTRY_SPEED=1.65
+    CHANGE_SPEED=1.65
     TARGET_MAX=1.0
     EGO_FACTOR=.80
     RETURN_FRONT_LIMIT=-REAR_EXTENT-.10-.15
@@ -104,8 +105,9 @@ class SingleTargetOvertakeTrial:
         self.last_scan=None;self.return_started=0;self.return_completed=0
         self.prepared=0.;self.entry_fit=None;self.slow_entry_frames=0;self.guard_clearance=None
         self.prepare_required=.25
+        self.centered_time=0.;self.completion_pending=False;self.completion_checks=0
     def wait(self,reason):
-        self.waited+=1;self.reason=reason
+        self.centered_time=0.;self.waited+=1;self.reason=reason
         return 0.,0.,'OVERTAKE_WAIT'
     def safe(self,path,yellow,guard,required=2):
         return (boundaries_visible(yellow,path,required) and
@@ -130,7 +132,7 @@ class SingleTargetOvertakeTrial:
     def update(self,v,w,state,*,stamp,wide,follow,yellow,guard,age,delta,previous_speed,near=()):
         raw_dt=.03 if self.last_stamp is None else (stamp-self.last_stamp)/1e9
         dt=max(0.,min(.10,raw_dt))
-        self.last_stamp=stamp;self.path=None
+        self.last_stamp=stamp;self.path=None;self.completion_pending=False
         healthy=guard.valid and 0<=age<=MAX_AGE and -.10<=delta<=MAX_AGE
         if not healthy:
             if self.phase!='FOLLOW':
@@ -138,7 +140,7 @@ class SingleTargetOvertakeTrial:
                 return self.wait('STALE_SCAN')
             return v,w,state
         if raw_dt>.15 or raw_dt<0:
-            self.prepared=0.;self.front_proxy=None;self.side_scans=0
+            self.centered_time=0.;self.prepared=0.;self.front_proxy=None;self.side_scans=0
         if self.front_proxy is not None and self.phase in ('PASSING','RETURNING'):
             # Count closing motion even when the current guide is temporarily lost.
             # No forward credit after a missed frame or during a stopped command.
@@ -181,7 +183,7 @@ class SingleTargetOvertakeTrial:
                     cap=min(v,self.ENTRY_SPEED);return cap,cap*w/v,state
             self.last_fit=fit;self.path=plan
             self.side=1 if d>0 else -1;self.spacing=abs(d)
-            self.phase='CHANGING';self.started+=1;self.centered=0
+            self.phase='CHANGING';self.started+=1;self.centered=0;self.centered_time=0.
             self.front_proxy=None;self.side_scans=0;self.last_scan=None
         else:
             # Prefer the same wide stripe; if the long fit disappears, use
@@ -221,23 +223,23 @@ class SingleTargetOvertakeTrial:
                     if returns:
                         returns.sort(key=lambda z:z[0])
                         _,self.last_fit,self.path=returns[0]
-                        self.phase='RETURNING';self.return_started+=1;self.centered=0
+                        self.phase='RETURNING';self.return_started+=1;self.centered=0;self.centered_time=0.
             elif self.phase=='RETURNING':
                 if self.front_proxy is None:return self.wait('RETURN_PROGRESS_UNKNOWN')
                 if self.front_proxy> -REAR_EXTENT-.10:
                     return self.wait('RETURN_REAR_MARGIN_PROXY_LOST')
         if self.phase in ('CHANGING','RETURNING'):
-            self.centered=self.centered+1 if abs(self.last_fit[0])<.055 and abs(self.last_fit[1])<.12 else 0
-            if self.centered>=5:
-                if self.phase=='CHANGING':
-                    self.phase='PASSING';self.changed+=1
-                else:
-                    # Keep this frame on the observed original guide; the next
-                    # frame returns control to ordinary camera tracking.
-                    self.phase='RETURN_COMPLETE';self.return_completed+=1
+            # Require the observed target AND the other stripe at its expected
+            # side, preventing an accidental handoff to the old stripe.
+            other_side=-self.side if self.phase=='CHANGING' else self.side
+            distinct=any(.32<=other_side*(q[0]-self.last_fit[0])<=.58 and
+                         abs(q[1]-self.last_fit[1])<.12 for q in fits)
+            aligned=abs(self.last_fit[0])<=.035 and abs(self.last_fit[1])<=.075
+            self.completion_pending=bool(aligned and distinct)
         self.reason='TRIAL_'+self.phase
         k=tracking_curvature(self.last_fit)
-        limit=1.85 if self.phase=='PASSING' else self.CHANGE_SPEED
+        limit=max(self.CHANGE_SPEED,min(3.0556,v if v>0 else previous_speed)) if self.phase=='PASSING' else self.CHANGE_SPEED
+        if self.phase=='PASSING' and abs(self.last_fit[0])>.08:limit=min(limit,self.CHANGE_SPEED)
         if self.path[-1,0]<1.0:limit=min(limit,.60)
         speed=min(limit,max(0.,previous_speed)+.8*dt)
         if speed<=0:return self.wait('WAIT_SPEED_RAMP')
@@ -261,13 +263,23 @@ class SingleTargetOvertakeTrial:
             _,k,self.guard_clearance=min(alternatives);speed=min(speed,.45)
         self.commanded_frames+=1
         return speed,speed*k,'TRACKING'
+    def confirm_command(self,accepted,speed,state,dt):
+        # Count only successfully issued moving commands, after both guards.
+        if self.phase not in ('CHANGING','RETURNING'):return
+        valid=accepted and speed>.15 and state=='TRACKING' and self.completion_pending
+        self.centered_time=self.centered_time+min(.10,max(0.,dt)) if valid else 0.
+        if valid:self.completion_checks+=1
+        if self.centered_time>=.35:
+            if self.phase=='CHANGING':self.phase='PASSING';self.changed+=1
+            else:self.phase='RETURN_COMPLETE';self.return_completed+=1
+            self.reason='TRIAL_'+self.phase;self.centered_time=0.
     def evidence(self):
         return dict(lidar_lane_change_allowed=bool(self.started),
             lidar_lane_change_scope='SINGLE_TARGET_GAZEBO_ONLY_NO_REAR_CERTIFICATION',
             experimental_overtake_started=self.started,experimental_lane_change_completed=self.changed,
             experimental_overtake_commanded_frames=self.commanded_frames,
             experimental_overtake_wait_frames=self.waited,experimental_overtake_phase=self.phase,
-            experimental_overtake_reason=self.reason,experimental_slow_entry_frames=self.slow_entry_frames,experimental_return_started=self.return_started,
+            experimental_overtake_reason=self.reason,experimental_slow_entry_frames=self.slow_entry_frames,experimental_completion_checks=self.completion_checks,experimental_return_started=self.return_started,
             experimental_return_completed=self.return_completed,
             return_progress_source='SIDE_SCAN_AND_UNVERIFIED_COMMAND_PROXY',
             return_allowed=False)
