@@ -61,7 +61,7 @@ if [[ "${TT02_TRACK100M:-0}" == 1 ]]; then
         seconds=15
         evaluator=camera/tests/evaluate_single_traffic.py
         if [[ "${TT02_TRAFFIC_MOVING:-0}" == 1 ]]; then
-            seconds="${TT02_TRAFFIC_SECONDS:-25}"
+            seconds="${TT02_TRAFFIC_SECONDS:-150}"
             case "$seconds" in 25|60|150) ;; *) echo 'TT02_TRAFFIC_SECONDS must be 25, 60 or 150' >&2;exit 2;; esac
             evaluator=camera/tests/evaluate_moving_traffic.py
         fi
@@ -133,7 +133,7 @@ for i in selected:
     results.append(r)
 summary=dict(profile=sys.argv[4],straight_length_m=float(sys.argv[3]),target_speed_kmh=float(sys.argv[2]),results=results,tested_lanes=list(selected),tested_lanes_pass=all(r['status']=='PASS' for r in results),all_lanes_pass=all(r['status']=='PASS' for r in results) if len(selected)==3 else None,all_speed_pass=all(r.get('speed_status')=='PASS' for r in results) if len(selected)==3 and float(sys.argv[2])>8 else None)
 if os.environ.get('TT02_TRACK100M')=='1':
-    summary.pop('straight_length_m',None);summary.update(track='track_3lane_100m',lighting=os.environ['TT02_TRACK_LIGHTING'],trial_seconds=int(sys.argv[6]),traffic_case=os.environ.get('TT02_TRAFFIC_CASE'))
+    summary.pop('straight_length_m',None);summary.update(track='track_3lane_100m',lighting=os.environ['TT02_TRACK_LIGHTING'],trial_seconds=int(sys.argv[6]),required_laps=2 if os.environ.get('TT02_TRAFFIC_MOVING')=='1' and int(sys.argv[6])==150 else None,traffic_case=os.environ.get('TT02_TRAFFIC_CASE'))
 (base/'summary.json').write_text(json.dumps(summary,indent=2))
 print(json.dumps(summary,indent=2));print('Evidence:',base)
 PY
