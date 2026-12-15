@@ -9,7 +9,7 @@ try:
     r=json.loads((p/'run_summary.json').read_text())
     l=json.loads((p/'lap_evaluation.json').read_text())
     ok=(r.get('package_commit')==expected and r.get('transport')=='direct' and
-        r.get('perception_backend')=='cpu_ci' and r.get('controller_revision')=='stage73_support_arc_v3' and
+        r.get('perception_backend')=='cpu_ci' and r.get('controller_revision')=='stage73_merge_reseed_v4' and
         r.get('cpu_one_lap_trial') is True and r.get('end')=='ONE_LAP_CPU' and not r.get('error') and
         l.get('status')=='PASS' and l.get('required_laps')==1 and l.get('completed_laps')>=1 and
         l.get('map_sha')=='987e6d248183a027b4b1267a65dcabbfa9ce3a00' and
