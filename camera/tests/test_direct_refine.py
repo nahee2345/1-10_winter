@@ -359,6 +359,22 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(g.apply(0.,0.,'CENTRAL_PATH_UNCERTAIN',.05,.05),(0.,0.,'CENTRAL_PATH_UNCERTAIN'))
         rays[:]=np.nan;g.ingest(4,1300000000,angles,rays)
         self.assertEqual(g.apply(2.,0.,'TRACKING',.05,.05),(0.,0.,'LIDAR_UNAVAILABLE'))
+    def test_brake_uses_previous_speed_and_minimum_clearance(self):
+        from c1_follow_guard import C1FollowGuard
+        g=C1FollowGuard();g.valid=True;g.points=np.array([[1.2,0.]])
+        self.assertEqual(g.apply(.8,0.,'TRACKING',.05,.05,previous_speed=1.5),
+                         (0.,0.,'LIDAR_OBSTACLE_STOP'))
+        g.points=np.array([[.48,0.]])
+        self.assertEqual(g.apply(.3,0.,'TRACKING',.05,.05),
+                         (0.,0.,'LIDAR_OBSTACLE_STOP'))
+        g.points=np.array([[1.2,.45]])
+        self.assertEqual(g.apply(.8,0.,'TRACKING',.05,.05,previous_speed=1.5),
+                         (.8,0.,'TRACKING'))
+    def test_moving_traffic_clearance_geometry(self):
+        from evaluate_moving_traffic import separation
+        self.assertAlmostEqual(separation(0,0,0,.5985,0,0,.3785,.1215,.125),.10)
+        self.assertLess(separation(0,0,0,.55,0,0,.3785,.1215,.125),.10)
+        self.assertAlmostEqual(separation(0,0,0,0,.45,0,.3785,.1215,.125),.2305)
     def test_r11_c1_self_occlusion_and_launch_ramp(self):
         from c1_follow_guard import C1FollowGuard,SIM_MASK
         from c1_tracking import blocked

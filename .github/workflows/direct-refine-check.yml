@@ -17,7 +17,9 @@ jobs:
           sudo apt-get install -y python3-numpy python3-opencv python3-scipy
       - name: Static and synthetic tests
         run: |
-          bash -n camera/tests/run_camera_direct.sh
+          for f in camera/tests/run_camera_direct.sh camera/tests/run_camera_monitor.sh camera/tests/run_all_lanes.sh camera/tests/run_moving_oval.sh; do bash -n "$f"; done
+          /usr/bin/python3 -m py_compile camera/scripts/c1_follow_guard.py camera/scripts/enable_moving_target.py camera/tests/evaluate_moving_traffic.py camera/tests/evaluate_single_traffic.py camera/tests/camera_monitor.py
+          /usr/bin/python3 camera/tests/test_camera_monitor.py
           /usr/bin/python3 -m py_compile camera/scripts/yellow_envelope_control.py camera/scripts/stage71_camera_control.py camera/scripts/direct_receiver_fps.py camera/tests/drive_moving_oval.py camera/tests/evaluate_track100m.py
           /usr/bin/python3 camera/tests/test_direct_refine.py
           /usr/bin/python3 camera/tests/test_yellow_envelope_control.py
