@@ -20,5 +20,12 @@ with tempfile.TemporaryDirectory() as d:
     assert len(w.findall("plugin/target"))==3
     assert [float(t.findtext("speed")) for t in w.findall("plugin/target")]==[v/3.6 for _,_,v,_ in TARGETS]
     assert all(m.find("link/collision") is not None for m in w.findall("model") if m.get("name").startswith("traffic"))
+    for m in w.findall("model"):
+        if not m.get("name").startswith("traffic"):continue
+        for element in ("collision","visual"):
+            body=m.find(f"link/{element}[@name='body_{element}']")
+            assert body is not None
+            assert tuple(map(float,body.findtext("geometry/box/size").split()))==(.5,.25,.3)
+            assert float(body.findtext("pose").split()[2])==.15
     assert w.findtext(".//sensor/lidar/scan/horizontal/samples")=="500"
 print("Scripted traffic route and sensor SDF structure PASS (static only)")

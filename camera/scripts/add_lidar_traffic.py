@@ -41,8 +41,9 @@ def target(world,name,pose,color):
     x,y,yaw=pose;add(model,"pose",f"{x} {y} 0 0 0 {yaw}")
     l=add(model,"link",name="body")
     # Simplified obstacle envelope, rear-axle guide origin. Scan plane crosses body.
-    box(l,"body_collision",".1285 0 .0925 0 0 0",".497 .189 .135")
-    box(l,"body_visual",".1285 0 .0925 0 0 0",".497 .189 .135",color)
+    # Regulation Article 23: conservative maximum external envelope.
+    box(l,"body_collision",".1285 0 .15 0 0 0",".500 .250 .300")
+    box(l,"body_visual",".1285 0 .15 0 0 0",".500 .250 .300",color)
     for x in (0.,.257):
         for y in (-.081,.081):
             v=add(l,"visual",name=f"wheel_{x}_{y}")
@@ -76,7 +77,7 @@ def configure(out,plugin):
         a=add(system,"target");add(a,"name",name);add(a,"offset",d);add(a,"speed",kmh/3.6)
     E.indent(tree);tree.write(worldfile,encoding="utf-8",xml_declaration=True)
     meta=dict(mode="scripted_traffic",route_length_m=s[-1],guide="right",targets=[dict(name=n,offset_m=d,target_kmh=v) for n,d,v,_ in TARGETS],
-        minimum_station_gap_m=1.2,c1_topic="/lidar/c1/scan",c1_mount_m=[.225,0,.1048],c1_ideal=True,traffic_truth_evaluation_only=True)
+        minimum_station_gap_m=1.2,target_envelope_m=[.500,.250,.300],c1_topic="/lidar/c1/scan",c1_mount_m=[.225,0,.1048],c1_ideal=True,traffic_truth_evaluation_only=True)
     (out/"traffic_manifest.json").write_text(json.dumps(meta,indent=2))
     print(json.dumps(meta,indent=2))
 
