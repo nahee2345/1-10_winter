@@ -486,6 +486,20 @@ class RefineTests(unittest.TestCase):
             self.assertEqual(t.phase,'MERGE_FOLLOW')
         for i in range(9,12):call(i,[guide(0.),guide(-.45)])
         self.assertEqual(t.phase,'FOLLOW');self.assertEqual(t.merge_released,1)
+    def test_aligned_multi_target_handoff_removes_unnecessary_crawl(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import aligned_base_handoff
+        x=np.linspace(.30,2.3,100);follow=np.column_stack((x,np.zeros_like(x)))
+        yx=np.linspace(.2,1.55,100)
+        yellow=np.vstack([np.column_stack((yx,np.full_like(yx,y))) for y in (-.225,.675)])
+        g=C1FollowGuard();g.valid=True
+        result=aligned_base_handoff(1.2,0.,'TRACKING',follow,(0.,0.),yellow,g,.6)
+        self.assertIsNotNone(result);self.assertAlmostEqual(result[0],1.2)
+        self.assertIsNone(aligned_base_handoff(1.2,0.,'TRACKING',follow,(.12,0.),yellow,g,.6))
+        self.assertIsNone(aligned_base_handoff(1.2,0.,'TRACKING',follow[:10],(0.,0.),yellow,g,.6))
+        self.assertIsNone(aligned_base_handoff(1.2,0.,'TRACKING',follow,(0.,0.),yellow,g,2.0))
+        g.points=np.array([[.90,.20]])
+        self.assertIsNone(aligned_base_handoff(1.2,0.,'TRACKING',follow,(0.,0.),yellow,g,.6))
     def test_predicted_lateral_margin_and_sensor_pause(self):
         from c1_follow_guard import C1FollowGuard,swept_gap
         from single_target_overtake_trial import SingleTargetOvertakeTrial
