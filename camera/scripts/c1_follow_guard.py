@@ -62,6 +62,7 @@ class C1FollowGuard:
     def __init__(self):
         self.seq=0;self.points=np.empty((0,2));self.valid=False
         self.reason='LIDAR_WAIT';self.gap=None;self.cap=None
+        self.near_clearance=None;self.near_stops=0
         self.scan_updates=0;self.slowed=0;self.stopped=0;self.stale=0;self.unknown=0
         self.scan_reason='WAIT';self.masked_count=0;self.bad_count=0;self.near_invalid_count=0;self.raw_ranges=None;self.angles=None
     def ingest(self,seq,stamp_ns,angles,ranges):
@@ -91,11 +92,22 @@ class C1FollowGuard:
         self.points=np.array([p for group in frame.clusters for p in group.points],dtype=float).reshape(-1,2)
         self.valid=True;self.scan_updates+=1;self.scan_reason='VALID'
     def apply(self,v,w,state,age_s,stamp_delta_s,follow=None,previous_speed=0.):
-        self.gap=None;self.cap=None
+        self.gap=None;self.cap=None;self.near_clearance=None
         if not self.valid or not 0<=age_s<=MAX_AGE or not -.10<=stamp_delta_s<=MAX_AGE:
             self.reason='LIDAR_STALE_OR_INVALID';self.stale+=1
             if v>0:self.stopped+=1
             return 0.,0.,'LIDAR_UNAVAILABLE'
+        # Protect the immediate observed footprint in every visible direction,
+        # including lateral points during a merge. The rear mask is still unknown.
+        if len(self.points):
+            p=self.points
+            du=np.maximum(np.maximum(-REAR_EXTENT-p[:,0],p[:,0]-FRONT_EXTENT),0.)
+            dv=np.maximum(np.abs(p[:,1])-CAR_WIDTH/2,0.)
+            self.near_clearance=float(np.min(np.hypot(du,dv)))
+            if v>0 and self.near_clearance<SAFETY_GAP:
+                self.cap=0.;self.gap=0.;self.near_stops+=1;self.stopped+=1
+                self.reason='LIDAR_OBSERVED_STOP'
+                return 0.,0.,'LIDAR_OBSTACLE_STOP'
         if v<=0:
             self.reason='NO_MOVING_CAMERA_PATH';return v,w,state
         k=w/v
@@ -127,10 +139,10 @@ class C1FollowGuard:
                     masked_count=self.masked_count,bad_unmasked=self.bad_count,near_invalid_unmasked=self.near_invalid_count,
                     mask_deg=[[math.degrees(a),math.degrees(b)] for a,b in SIM_MASK],
                     angles_rad=self.angles,raw_ranges=[encode(x) for x in self.raw_ranges] if self.raw_ranges is not None else None,
-                    observed_points_m=self.points.tolist(),gap_m=self.gap,cap_mps=self.cap)
+                    observed_points_m=self.points.tolist(),gap_m=self.gap,cap_mps=self.cap,near_clearance_m=self.near_clearance)
     def evidence(self):
         return dict(lidar_control_enabled=True,lidar_control_mode='OBSERVED_SURFACE_FOLLOW_BRAKE_EXPERIMENTAL',
                     lidar_algorithm_sha='c91f5a8242afaa946e840f20e9a65cb188dd1100',lidar_scan_updates=self.scan_updates,
                     lidar_slowed_frames=self.slowed,lidar_stopped_frames=self.stopped,
-                    lidar_stale_frames=self.stale,lidar_unknown_frames=self.unknown,
+                    lidar_stale_frames=self.stale,lidar_unknown_frames=self.unknown,lidar_near_clearance_stops=self.near_stops,
                     lidar_lane_change_allowed=False,lidar_visibility_verified=False)
