@@ -25,7 +25,9 @@ case "${1:-normal}" in
     [[ "$TT02_LIDAR_CONTROL" == 1 ]] || { echo 'traffic requires active C1 guard' >&2;exit 2; }
     export TT02_TRAFFIC_CASE=same TT02_TRAFFIC_MOVING=1 TT02_EXPERIMENTAL_OVERTAKE=1
     case "$1" in traffic-moving-2) export TT02_TRAFFIC_COUNT=2;; traffic-moving-3) export TT02_TRAFFIC_COUNT=3;; *) export TT02_TRAFFIC_COUNT=1;; esac
-    exec bash camera/tests/run_track100m.sh normal two-laps fast ;;
+    lighting="${2:-normal}"
+    case "$lighting" in normal|bright|dark|mixed) ;; *) echo 'Use normal|bright|dark|mixed for traffic lighting' >&2;exit 2;; esac
+    exec bash camera/tests/run_track100m.sh "$lighting" two-laps fast ;;
   traffic-same|traffic-adjacent)
     [[ "$TT02_LIDAR_CONTROL" == 1 ]] || { echo 'traffic requires active C1 guard' >&2;exit 2; }
     export TT02_TRAFFIC_CASE="${1#traffic-}"
