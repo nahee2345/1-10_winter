@@ -74,10 +74,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         lidar_guard=C1FollowGuard()
         if os.environ.get('TT02_EXPERIMENTAL_OVERTAKE')=='1':
             fixture=json.loads((root/'traffic_fixture.json').read_text())
-            if os.environ.get('TT02_TRAFFIC_MOVING')!='1' or fixture.get('target_count')!=1 or fixture.get('target_static') is not False:
-                raise ValueError('overtake trial is only for the single moving Gazebo target')
+            if os.environ.get('TT02_TRAFFIC_MOVING')!='1' or fixture.get('target_count') not in (1,2,3) or fixture.get('target_static') is not False:
+                raise ValueError('experimental overtake requires one to three scripted moving Gazebo targets')
             from single_target_overtake_trial import SingleTargetOvertakeTrial
-            overtake_trial=SingleTargetOvertakeTrial()
+            overtake_trial=SingleTargetOvertakeTrial(target_count=fixture['target_count'])
         lib.bridge_read_lidar.argtypes=[C.c_void_p,C.POINTER(C.c_double),C.POINTER(C.c_double),C.POINTER(C.c_int64),C.c_int64]
         lib.bridge_read_lidar.restype=C.c_int
         scan_ranges=(C.c_double*500)();scan_angles=(C.c_double*2)();scan_info=(C.c_int64*3)()
