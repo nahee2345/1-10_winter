@@ -10,6 +10,7 @@ import sys
 from c1_core import Scan
 from c1_perception import Perception
 from c1_grid import grid
+from c1_track_zone import Zone,label_report
 
 def main():
     engine=Perception()
@@ -23,6 +24,13 @@ def main():
                 report=engine.ingest(scan)
                 invalid=False
                 if msg.get('grid',False):report={**report,'grid':grid(scan)}
+                z=msg.get('yellow_boundary')
+                zone=None if z is None else Zone(float(z['stamp']),
+                    tuple(tuple(map(float,p)) for p in z['left']),
+                    tuple(tuple(map(float,p)) for p in z['right']),
+                    z['frame'],z.get('observed',False) is True)
+                report=label_report(report,zone)
+                engine.report=report
             elif 'now' in msg:
                 report=engine.status(float(msg['now']))
                 if invalid and report['health']!='STALE':
