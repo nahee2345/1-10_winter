@@ -388,6 +388,38 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(call(t,.25),(0.,0.,'OVERTAKE_WAIT'))
         t=SingleTargetOvertakeTrial();g.points=np.vstack((g.points,[[1.2,.45]]))
         self.assertEqual(call(t),(1.2,0.,'TRACKING'));self.assertEqual(t.phase,'FOLLOW')
+    def test_single_target_return_requires_observed_side_then_progress(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        t=SingleTargetOvertakeTrial();t.phase='PASSING';t.last_fit=(0.,0.);t.side=1
+        g=C1FollowGuard();g.valid=True
+        def call(i,shift=0.,short=False):
+            x=np.linspace(.30,.96 if short else 2.4,100)
+            def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist())
+            yx=np.linspace(.2,1.55,100)
+            yellow=np.vstack([np.column_stack((yx,np.full_like(yx,y+shift))) for y in (-.675,.225)])
+            p=[guide(shift),guide(-.45+shift)]
+            return t.update(1.,0.,'TRACKING',stamp=i*100000000,wide=[] if short else p,
+                    near=p if short else [],follow=None,yellow=yellow,guard=g,age=.05,delta=.05,
+                    previous_speed=1.85)
+        for i in range(1,12):
+            g.seq=i;self.assertGreater(call(i)[0],0.)
+        self.assertEqual(t.phase,'PASSING');self.assertIsNone(t.front_proxy)
+        g.seq=12;self.assertGreater(call(12,short=True)[0],0.)
+        g.points=np.array([[.10,-.45],[.12,-.45],[.14,-.45]])
+        for i in (13,14):
+            g.seq=i;call(i)
+        self.assertGreaterEqual(t.side_scans,2)
+        g.points=np.empty((0,2))
+        i=15
+        while t.phase=='PASSING' and i<60:
+            g.seq=i;call(i);i+=1
+        self.assertEqual(t.phase,'RETURNING');self.assertEqual(t.return_started,1)
+        for shift in (.10,.20,.30,.39,.41,.42,.43,.44,.45,.45):
+            g.seq=i;call(i,shift);i+=1
+        self.assertEqual(t.return_completed,1)
+        self.assertEqual(t.phase,'RETURN_COMPLETE')
+        self.assertFalse(t.evidence()['return_allowed'])
     def test_moving_traffic_clearance_geometry(self):
         from evaluate_moving_traffic import separation
         self.assertAlmostEqual(separation(0,0,0,.5985,0,0,.3785,.1215,.125),.10)
