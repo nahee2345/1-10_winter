@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Integration candidate; preserves Stage 1 evidence and uses provisional sensor/drive settings."""
-import subprocess, sys, math
+import subprocess, sys, math, os
 from pathlib import Path
 import xml.etree.ElementTree as E
 ROOT = Path(__file__).resolve().parents[1]
-subprocess.run([sys.executable, str(ROOT/'scripts/generate_model.py')], check=True)
+args=['--mass','3kg','--lidar-occluders']
+if os.environ.get('TT02_C1_ROLLING','0')=='1':args.append('--lidar-realistic-source')
+subprocess.run([sys.executable, str(ROOT/'scripts/generate_model.py'), *args], check=True)
 def add(p, tag, value=None, **attrs):
     e=E.SubElement(p,tag,attrs)
     if value is not None: e.text=str(value)
@@ -31,12 +33,12 @@ def integrate(m):
     im=add(cam,'image');add(im,'width',640);add(im,'height',360);add(im,'format','R8G8B8')
     clip=add(cam,'clip');add(clip,'near',.03);add(clip,'far',10)
     # Ideal optical baseline; distortion calibration is not yet established.
-    s=add(b,'sensor',name='lidar',type='gpu_lidar')
-    add(s,'pose','0.145 0 0.09 0 0 0');add(s,'always_on','true');add(s,'update_rate',10);add(s,'topic','/hardware/scan')
-    lidar=add(s,'lidar');h=add(add(lidar,'scan'),'horizontal')
-    for k,v in dict(samples=720,resolution=1,min_angle=-math.pi,max_angle=math.pi).items():add(h,k,v)
-    r=add(lidar,'range')
-    for k,v in dict(min=.05,max=12,resolution=.01).items():add(r,k,v)
+    # The base generator owns the physical C1 sensor and housing.
+    # Never add the superseded 720-ray lidar or duplicate publishers.
+    scans=[sensor for link in m.findall('link') for sensor in link.findall('sensor')
+           if sensor.get('type') in ('gpu_lidar','ray','gpu_ray')]
+    assert len(scans)==1 and scans[0].get('name')=='rplidar_c1'
+    assert b.find("sensor[@name='rplidar_c1']") is not None
     return m
 for src,dst in [('models/tt02_bumperless/model.sdf','models/tt02_bumperless/integrated.sdf'),('worlds/bench.sdf','worlds/integrated_bench.sdf')]:
     tree=E.parse(ROOT/src)
