@@ -1,0 +1,94 @@
+name: C1 moving ego and three traffic cars
+on:
+  push:
+    branches: [production/lidar-c1]
+    paths:
+      - 'lidar/c1_gz_moving_ego.py'
+      - '.github/workflows/lidar-c1-moving-ego.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  moving:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        motion: [straight, turn]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Checkout pinned traffic, map and C1 hardware
+        run: |
+          git fetch origin validation/lidar-moving-traffic production/track-3lane-100m production/hardware-c1
+          git worktree add --detach /tmp/c1-traffic 0328dcf92a0884a2efe62e1c8d35a56d92f332f8
+          git worktree add --detach /tmp/c1-map 987e6d248183a027b4b1267a65dcabbfa9ce3a00
+          git worktree add --detach /tmp/c1-hardware c94ae0dd0a19e7a92e4f2e7bc1ce53b9365d9af7
+      - name: Install native Harmonic
+        run: |
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y curl gnupg lsb-release
+          sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
+          sudo apt-get update
+          sudo apt-get install -y gz-harmonic python3-gz-transport13 python3-gz-msgs10 libgz-sim8-dev libgz-plugin2-dev libgz-transport13-dev libgz-msgs10-dev cmake g++ pkg-config xvfb xauth libgl1-mesa-dri
+      - name: Build full mounted hardware, original traffic and native drive
+        run: |
+          cmake -S /tmp/c1-traffic/camera/tests/traffic_build -B /tmp/c1-traffic-build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/c1-traffic-build --parallel 2
+          /usr/bin/python3 /tmp/c1-map/gazebo_track_3lane/generate_variable_meshes.py
+          (cd /tmp/c1-hardware; export TT02_C1_ROLLING=1; python3 scripts/generate_hardware_variants.py; python3 scripts/generate_wishbone.py; python3 scripts/generate_full_hardware.py; python3 scripts/generate_physics_drive.py)
+          mkdir -p /tmp/c1-drive
+          g++ -std=c++17 -O2 -shared -fPIC /tmp/c1-hardware/scripts/tt02_drive_system.cc -o /tmp/c1-drive/libtt02_drive.so $(pkg-config --cflags --libs gz-sim8 gz-plugin2 gz-transport13 gz-msgs10) -pthread
+          g++ -std=c++17 -O2 /tmp/c1-hardware/scripts/publish_drive_command.cc -o /tmp/c1-drive/send $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+          g++ -std=c++17 -O2 /tmp/c1-hardware/scripts/measure_steering.cc -o /tmp/c1-drive/measure $(pkg-config --cflags --libs gz-transport13 gz-msgs10) -pthread
+          /usr/bin/python3 scripts/generate_model.py --mass 3kg --lidar-realistic-source --lidar-occluders
+          /usr/bin/python3 lidar/c1_gz_moving_ego.py build results/c1_moving /tmp/c1-hardware --traffic /tmp/c1-traffic --maproot /tmp/c1-map --plugin /tmp/c1-traffic-build/libtt02_scripted_traffic.so
+          gz sdf -k results/c1_moving/moving_traffic.sdf
+      - name: Drive ego using existing physics plugin and record real sensor streams
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          GZ_PARTITION: c1-moving-${{ github.run_id }}-${{ matrix.motion }}
+        run: |
+          set -euo pipefail
+          export GZ_SIM_RESOURCE_PATH="/tmp/c1-hardware/models:$PWD/models"
+          export GZ_SIM_SYSTEM_PLUGIN_PATH=/tmp/c1-drive
+          mkdir -p results/integration
+          out=results/c1_moving
+          xvfb-run -a gz sim -v 4 -s "$out/moving_traffic.sdf" > "$out/gz.log" 2>&1 &
+          sim=$!
+          recv=""; measure=""; command=""
+          trap 'kill "$sim" 2>/dev/null || true; for p in "$recv" "$measure" "$command"; do if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi; done' EXIT
+          ready=0
+          for i in $(seq 1 60); do
+            kill -0 "$sim"
+            if timeout 3s gz service -l | grep -Fxq /world/bench/control; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" = 1
+          /tmp/c1-drive/measure > "$out/measure.log" 2>&1 &
+          measure=$!
+          timeout 260s /usr/bin/python3 lidar/c1_gz_direct.py --realistic --frames 60 --timeout 250 --watchdog 3 > "$out/scans.jsonl" &
+          recv=$!
+          sleep 2
+          w=0
+          if [ '${{ matrix.motion }}' = turn ]; then w=.06; fi
+          /tmp/c1-drive/send .8 "$w" 240 > "$out/command.log" 2>&1 &
+          command=$!
+          sleep 1
+          gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: false' > "$out/control.log"
+          grep -Eq 'data: true' "$out/control.log"
+          wait "$recv"
+          gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: true' > "$out/pause.log"
+          sleep 1
+          kill "$command" "$measure" 2>/dev/null || true
+          /usr/bin/python3 lidar/c1_gz_moving_ego.py check "$out" /tmp/c1-hardware
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c1-moving-${{ matrix.motion }}
+          path: |
+            results/c1_moving/
+            results/integration/
