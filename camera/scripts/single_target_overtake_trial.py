@@ -102,7 +102,8 @@ class SingleTargetOvertakeTrial:
         self.reason='FOLLOW';self.commanded_frames=0
         self.side=0;self.spacing=.45;self.front_proxy=None;self.side_scans=0
         self.last_scan=None;self.return_started=0;self.return_completed=0
-        self.prepared=0;self.entry_fit=None;self.slow_entry_frames=0;self.guard_clearance=None
+        self.prepared=0.;self.entry_fit=None;self.slow_entry_frames=0;self.guard_clearance=None
+        self.prepare_required=.25
     def wait(self,reason):
         self.waited+=1;self.reason=reason
         return 0.,0.,'OVERTAKE_WAIT'
@@ -133,11 +134,11 @@ class SingleTargetOvertakeTrial:
         healthy=guard.valid and 0<=age<=MAX_AGE and -.10<=delta<=MAX_AGE
         if not healthy:
             if self.phase!='FOLLOW':
-                self.front_proxy=None;self.side_scans=0
+                self.prepared=0.;self.front_proxy=None;self.side_scans=0
                 return self.wait('STALE_SCAN')
             return v,w,state
         if raw_dt>.15 or raw_dt<0:
-            self.front_proxy=None;self.side_scans=0
+            self.prepared=0.;self.front_proxy=None;self.side_scans=0
         if self.front_proxy is not None and self.phase in ('PASSING','RETURNING'):
             # Count closing motion even when the current guide is temporarily lost.
             # No forward credit after a missed frame or during a stopped command.
@@ -171,10 +172,12 @@ class SingleTargetOvertakeTrial:
             options.sort(key=lambda item:item[0])
             _,fit,plan,d=options[0]
             if previous_speed>self.ENTRY_SPEED or preparing:
-                if not preparing:self.prepared=0;self.entry_fit=fit
+                if not preparing:
+                    self.prepared=0.;self.entry_fit=fit
+                    self.prepare_required=max(.25,(previous_speed-self.ENTRY_SPEED)/1.5+.25)
                 self.phase='PREPARE';self.slow_entry_frames+=1
-                self.prepared=self.prepared+1 if previous_speed<=self.ENTRY_SPEED else 0
-                if self.prepared<8:
+                self.prepared=self.prepared+dt if previous_speed<=self.ENTRY_SPEED else 0.
+                if self.prepared<self.prepare_required:
                     cap=min(v,self.ENTRY_SPEED);return cap,cap*w/v,state
             self.last_fit=fit;self.path=plan
             self.side=1 if d>0 else -1;self.spacing=abs(d)
