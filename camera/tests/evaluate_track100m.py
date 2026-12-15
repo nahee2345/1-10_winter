@@ -109,6 +109,25 @@ def evaluate(root):
                     mean_kmh=float(steps[active].sum()/dt[active].sum()*3.6),
                     rms_error_m=float(np.sqrt(np.mean(e[:-1][active]**2))),max_error_m=float(e[:-1][active].max()))
             else:transitions[name]=None
+    # Offline evidence only: locate error peaks and preceding camera commands.
+    # Camera stamp is the observation time, not measured actuator application.
+    frame_ts=np.array([int(f['stamp_ns']) for f in frames],dtype=np.int64)
+    def peak(active):
+        ix=np.flatnonzero(active)
+        if not len(ix):return None
+        j=int(ix[np.argmax(e[ix])]);end=int(np.searchsorted(frame_ts,ts[j],side='right'))
+        begin=int(np.searchsorted(frame_ts,ts[j]-500_000_000,side='left'))
+        keys=('sequence','stamp_ns','state','control_mode','mode_reason','fit_offset_m',
+              'fit_heading_rad','speed','yaw_rate','command_curvature','straight_blend',
+              'yellow_predicted_clearance_m','yellow_guard_reason','straight_error_cap_mps')
+        return dict(stamp_ns=int(ts[j]),track_station_m=float(s[j]),progress_m=float(progress[j]),
+                    center_error_m=float(e[j]),signed_error_m=float(signed[j]),heading_error_deg=float(herr[j]),
+                    preceding_camera_observations=[{k:f.get(k) for k in keys} for f in frames[begin:end]])
+    peaks={'straight':peak(straight),'overall':peak(np.ones(len(e),dtype=bool))}
+    if variable:
+        for name,(a,b) in zip(('3_to_2','2_to_1','1_to_3'),meta['track']['transitions_m']):
+            peaks[name]=peak((s>=a)&(s<=b))
+    (root/'error_peak_diagnostics.json').write_text(json.dumps(peaks,indent=2))
     age=np.array([float(f['age_ms']) for f in frames]);processing=np.array([float(f['processing_ms']) for f in frames])
     return dict(status='PASS' if geometry_ok and precision_ok else 'FAIL',geometry_status='PASS' if geometry_ok else 'FAIL',precision_status='PASS' if precision_ok else 'FAIL',
         track='track_3lane_100m',lighting=lighting,lane=1,profile=run['profile'],required_laps=required_laps,
@@ -121,7 +140,7 @@ def evaluate(root):
         max_pose_step_m=float(steps.max()),max_pose_gap_s=float(dt.max()),precision=precision,
         straight_speed=straight_speed,nonstraight_speed=corner_speed,
         straight_speed_status='PASS' if straight_speed and straight_speed['p95_kmh']>=10 else 'FAIL',
-        transition_metrics=transitions,actual_trial_mean_kmh=float(steps.sum()/dt.sum()*3.6),processed_frames=run['processed'],tracking_frames=run['tracking'],
+        transition_metrics=transitions,error_peak_summary={k:({x:y for x,y in v.items() if x!='preceding_camera_observations'} if v is not None else None) for k,v in peaks.items()},straight_error_limited_frames=run.get('straight_error_limited_frames'),actual_trial_mean_kmh=float(steps.sum()/dt.sum()*3.6),processed_frames=run['processed'],tracking_frames=run['tracking'],
         **{k:run.get(k) for k in ('control_only','output_wall_seconds','accepted_frame_commands','moving_tracking_outputs','output_fps_wall','processed_fps_wall','command_fps_wall','processed_fps_sim','fps_target','fps_status','input_target_fps','input_fps_wall','input_fps_sim','input_fps_status','transport','perception_backend','package_commit','controller_revision','yellow_guard_target_m')},
         **{k:run.get(k) for k in ('branch_selected_frames','branch_recovery_frames','tight_guard_frames','yellow_guard_adjusted_frames','yellow_guard_slowed_frames','yellow_guard_stop_frames','yellow_unobserved_frames')},
         direct_qualification_status=('PASS' if geometry_ok and precision_ok and run.get('input_fps_status')=='PASS' and run.get('fps_status')=='PASS' else 'FAIL') if run.get('transport')=='direct' else None,

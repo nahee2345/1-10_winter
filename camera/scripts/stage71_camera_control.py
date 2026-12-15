@@ -34,11 +34,27 @@ def straight_curvature(offset,heading,lookahead,refine=False):
     # Keep lateral restoring gain. Raise heading damping modestly to reduce
     # overshoot, only for a confirmed straight fit; no new corner law.
     gain=2.15 if refine else 1.8
-    return float(np.clip(1.6*e/lookahead**2+gain*math.sin(heading)/lookahead,-MAX_K,MAX_K))
+    lateral_gain=1.6
+    if refine==2:
+        # Preserve R1 around the center. Increase restoring and damping gains
+        # together as the fitted deviation grows; no abrupt gain switch.
+        blend=smoothstep((abs(offset)-.015)/.025)
+        lateral_gain+=.30*blend
+        gain+=.20*blend
+    return float(np.clip(lateral_gain*e/lookahead**2+gain*math.sin(heading)/lookahead,-MAX_K,MAX_K))
+
+def straight_error_cap(offset,heading):
+    # Only the current confirmed straight fit; cap never raises planned speed.
+    # Avoid slowing a well-centered vehicle.
+    error=max(smoothstep((abs(offset)-.025)/.020),
+              smoothstep((abs(heading)-math.radians(3))/math.radians(2)))
+    return MAX_SPEED+(6.5/3.6-MAX_SPEED)*error
 
 class Stage71Controller:
     def __init__(self,refine=False):
-        self.refine=bool(refine)
+        if refine not in (0,1,2):raise ValueError('invalid direct refinement')
+        self.refine=int(refine)
+        self.error_cap_mps=None;self.error_limited_frames=0
         self.anchor=None;self.recovery=0;self.speed=0.;self.stamp=None
         self.clear_frames=0;self.straight_frames=0;self.stable_time=0.;self.fast_stable_time=0.
         self.straight=False;self.normal=False;self.fast=False;self.hold_s=0.;self.delta=0.;self.last_fit=None
@@ -52,7 +68,7 @@ class Stage71Controller:
         if not math.isfinite(speed) or not 0<speed<=MAX_SPEED+1e-9:raise ValueError('invalid stage71 speed')
         elapsed=.03 if self.stamp is None else (stamp_ns-self.stamp)/1e9
         dt=max(0.,min(.15,elapsed));self.stamp=stamp_ns
-        self.offset=None;self.heading=None;self.lookahead_m=.55;self.curve_distance_m=None;self.tight_preview=False
+        self.offset=None;self.heading=None;self.lookahead_m=.55;self.curve_distance_m=None;self.tight_preview=False;self.error_cap_mps=None
         if elapsed<=0. or elapsed>.15:self.reset_straight()
         v,w,state=command(paths,min(speed,BASE_SPEED))
         if state!='TRACKING':
@@ -97,7 +113,7 @@ class Stage71Controller:
             self.offset,self.heading=fit;self.last_fit=fit
             self.lookahead_m=float(np.interp(self.speed,[0.,FALLBACK,NORMAL_SPEED,MAX_SPEED],[.85,1.,1.25,1.50]))
             k0=straight_curvature(self.offset,self.heading,self.lookahead_m,
-                                  self.refine and not entry and not relaxed)
+                                  self.refine if not entry and not relaxed else 0)
             goal=math.atan(L*k0)
             if transition:
                 # Blend two CURRENT commands, not the previous corner angle.
@@ -128,6 +144,10 @@ class Stage71Controller:
             if self.fast_stable_time>=.7:self.fast=True
             if relaxed or transition or not known or self.preview_m<FAST_PREVIEW or abs(self.offset)>.025 or abs(self.heading)>math.radians(3):self.fast=False
             if not self.fast:cap=min(cap,NORMAL_SPEED)
+            if self.refine==2 and not relaxed and not transition:
+                self.error_cap_mps=straight_error_cap(self.offset,self.heading)
+                if self.error_cap_mps<min(speed,cap):self.error_limited_frames+=1
+                cap=min(cap,self.error_cap_mps)
         else:
             self.mode_reason='BEND' if bend else 'STRAIGHT_UNCONFIRMED'
             cap=min(cap,FALLBACK)
