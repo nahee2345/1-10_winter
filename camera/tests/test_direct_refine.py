@@ -478,6 +478,31 @@ class RefineTests(unittest.TestCase):
         def short(y):return dict(points_xy_m=np.column_stack((short_x-.1285,np.full_like(short_x,y))).tolist())
         self.assertIsNotNone(recover_local_guide([short(.02)],[],(0.,0.)))
         self.assertIsNone(recover_local_guide([short(.05),short(-.05)],[],(0.,0.)))
+    def test_maneuver_loss_recovery_is_current_and_guarded(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial,safe_base_recovery
+        g=C1FollowGuard();g.valid=True
+        x=np.linspace(.30,.95,60)
+        a=np.column_stack((x,.04*x*x))
+        guide=dict(points_xy_m=(a-[.1285,0.]).tolist(),length_m=.66)
+        yx=np.linspace(.20,1.4,90)
+        yellow=np.vstack([np.column_stack((yx,np.full_like(yx,y))) for y in (-.35,.55)])
+        def call(t,near,stamp=1000000000):
+            return t.update(0.,0.,'CENTRAL_PATH_UNCERTAIN',stamp=stamp,wide=[],
+                near=near,follow=None,yellow=yellow,guard=g,age=.05,delta=.05,previous_speed=0.)
+        def trial():
+            t=SingleTargetOvertakeTrial();t.phase='CHANGING';t.side=1;t.last_fit=(-.3447,.7448)
+            return t
+        self.assertIsNotNone(safe_base_recovery(.3,.02,'TRACKING',a,yellow,g,0.))
+        t=trial();v,w,state=call(t,[guide])
+        self.assertGreater(v,0.);self.assertEqual(t.phase,'MERGE_FOLLOW')
+        self.assertEqual(t.changed,0);self.assertEqual(t.near_abort_frames,1)
+        self.assertIsNotNone(t.recovery_follow)
+        t=trial();self.assertEqual(call(t,[])[0],0.)
+        t=trial();self.assertEqual(call(t,[guide,guide])[0],0.)
+        g.points=np.array([[.48,0.]])
+        t=trial();self.assertEqual(call(t,[guide])[0],0.)
+        self.assertEqual(t.near_abort_frames,0)
     def test_completion_requires_accepted_motion_and_stable_identity(self):
         from single_target_overtake_trial import SingleTargetOvertakeTrial
         t=SingleTargetOvertakeTrial();t.phase='CHANGING'
