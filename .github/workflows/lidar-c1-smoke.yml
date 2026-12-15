@@ -12,3 +12,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m py_compile lidar/c1_core.py
       - run: python3 lidar/c1_core.py
+      - run: python3 lidar/test_c1_mount.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c1-generated-model
+          path: |
+            models/tt02_bumperless/
+            worlds/bench.sdf
+            worlds/render_bench.sdf
+            results/model_parameters.json
