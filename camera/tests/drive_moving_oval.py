@@ -50,7 +50,12 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if fast_path:cv2.cvtColor(np.zeros((8,8,3),np.uint8),cv2.COLOR_BGR2LAB)
     direct_refine=int(os.environ.get('TT02_DIRECT_REFINE','0'))
     if direct_refine not in (0,1,2,3,4,5,6,7,8,9,10,11,12):raise ValueError('invalid direct refinement')
-    proc=ScaleProcessor(True);controller=Stage71Controller(refine=direct_refine) if stage71 else Stage70Controller() if stage70 else Stage68Controller(fast=stage69) if stage68 or stage69 else (Stage67Controller() if stage67 else (Stage66Controller(baseline=baseline) if stage66 or baseline else (AccuracyController() if accuracy else CameraController())))
+    pace=os.environ.get('TT02_SPEED6','0')
+    if pace not in ('0','1'):raise ValueError('TT02_SPEED6 must be 0 or 1')
+    speed6=pace=='1'
+    if speed6 and not (stage71 and direct_refine==12 and os.environ.get('TT02_TRACK100M')=='1' and os.environ.get('TT02_LIDAR_CONTROL')=='1' and os.environ.get('TT02_BOUNDARY_CONTROL')=='1'):
+        raise ValueError('speed6 requires Stage71 R12 100m with active C1 and yellow guard')
+    proc=ScaleProcessor(True);controller=Stage71Controller(refine=direct_refine,speed6=speed6) if stage71 else Stage70Controller() if stage70 else Stage68Controller(fast=stage69) if stage68 or stage69 else (Stage67Controller() if stage67 else (Stage66Controller(baseline=baseline) if stage66 or baseline else (AccuracyController() if accuracy else CameraController())))
     lib=C.CDLL(str(root/'live_bridge.so'))
     lib.bridge_open.argtypes=[C.c_char_p,C.c_char_p];lib.bridge_open.restype=C.c_void_p
     lib.bridge_read.argtypes=[C.c_void_p,C.c_void_p,C.POINTER(C.c_int64),C.c_int64]
@@ -92,7 +97,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if boundary_mode:
         if os.environ.get('TT02_VARIABLE_BRANCH')!='1':raise ValueError('yellow guard requires variable branch mode')
         from yellow_envelope_control import YellowGuard,observed_points,visible_near_boundary
-        yellow_guard=YellowGuard(refine=bool(direct_refine))
+        yellow_guard=YellowGuard(refine=bool(direct_refine),speed6=speed6)
     if os.environ.get('TT02_VARIABLE_BRANCH')=='1':
         if not stage71 or meta.get('track',{}).get('model')!='track_variable_100m':raise ValueError('branch mode requires variable track Stage71')
         from variable_branch_control import BranchControl
@@ -345,7 +350,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if yellow_guard is not None:result.update(yellow_guard.evidence())
     from direct_receiver_fps import input_metrics
     result.update(input_metrics(rx_first,rx_last))
-    result.update(transport='direct',perception_backend='cuda',package_commit=meta['camera_sha'],
+    result.update(speed6_profile=speed6,pace_target_kmh=6. if speed6 else None,pace_boost_frames=getattr(controller,'pace_boost_frames',0),
+                  simulation_elapsed_s=sim,transport='direct',perception_backend='cuda',package_commit=meta['camera_sha'],
                   controller_revision={0:'stage73_direct_baseline',1:'stage73_direct_refine_r1',2:'stage73_direct_refine_r2',3:'stage73_direct_refine_r3',4:'stage73_direct_refine_r4',5:'stage73_direct_refine_r5',6:'stage73_direct_refine_r6',7:'stage73_direct_refine_r7',8:'stage73_direct_refine_r8',9:'stage73_direct_refine_r9',10:'stage73_direct_refine_r10',11:'stage73_direct_refine_r11',12:'stage73_direct_refine_r12'}[direct_refine],
                   straight_error_limited_frames=getattr(controller,'error_limited_frames',0),
                   straight_predictive_limited_frames=getattr(controller,'predictive_limited_frames',0),straight_r9_limited_frames=getattr(controller,'r9_limited_frames',0),straight_boost_planned_frames=getattr(controller,'straight_boost_planned_frames',0),early_normal_entries=getattr(controller,'early_normal_entries',0),early_fast_entries=getattr(controller,'early_fast_entries',0),
