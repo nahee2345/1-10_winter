@@ -27,7 +27,7 @@ PARTS=[
 ('motor',.180,(.045,-.034,.015),(.050,.036,.036)),
 ('servo',.060,(.195,-.025,.014),(.035,.020,.036)),
 ]
-# Equipment mass proxies: no equipment collision/visual geometry until placement is reviewed.
+# Existing mass proxies; C1 allocation replaced after argument parsing.
 PAYLOAD=[
 ('battery',.450,(.135,.035,.025),(.135,.042,.035)),
 ('jetson',.450,(.145,-.025,.075),(.100,.080,.045)),
@@ -48,8 +48,8 @@ args=parser.parse_args()
 C1_X=.225
 C1_BASE=args.lidar_scan_height_mm/1000-.0298-D/2
 C1_SCAN=C1_BASE+.0298
-if not math.isfinite(C1_BASE) or not 95<=args.lidar_scan_height_mm<=120:
-    parser.error('This location supports scan heights 95..120 mm only; lower heights need a different bracket')
+if not math.isfinite(C1_BASE) or not 100<=args.lidar_scan_height_mm<=120:
+    parser.error('This location supports scan heights 100..120 mm only; lower heights need a different bracket')
 # 110 g datasheet sensor, 40 g estimated bracket, 50 g installation
 # reserve replace previous 200 g placeholder, preserving 3 kg.
 PAYLOAD=[p for p in PAYLOAD if p[0]!='lidar']+[
@@ -224,12 +224,13 @@ if args.mass=='3kg':
     shape(b,'c1_upper_cap',(C1_X,0,C1_BASE+.0378),(.025,.007),dark,'cylinder')
     shape(b,'c1_plate',(C1_X,0,C1_BASE-.0015),(.064,.064,.003),green)
     # Rear crossbar spans existing tub walls; front feet on gearbox cover.
-    shape(b,'c1_rear_crossbar',(.205,0,.0265),(.012,.120,.003),green)
     for side in (-1,1):
-        for name,x,y in [('rear',.205,side*.025),('front',.250,side*.018)]:
-            h=C1_BASE-.003-.028
-            if h>0:
-                shape(b,'c1_'+name+'_standoff_'+str(side),(x,y,.028+h/2),(.005,h),green,'cylinder')
+        # Extend the top plate laterally to the tub wall, above the servo.
+        shape(b,'c1_rear_wing_'+str(side),(.205,side*.046,C1_BASE-.0015),(.012,.028,.003),green)
+        for name,x,y,foot,radius in [('rear',.205,side*.057,.025,.003),('front',.250,side*.018,.028,.005)]:
+            h=C1_BASE-.003-foot
+            assert h>0
+            shape(b,'c1_'+name+'_standoff_'+str(side),(x,y,foot+h/2),(radius,h),green,'cylinder')
     if args.lidar_occluders:
         for name,mass,xyz,size in PAYLOAD:
             if name in ('battery','jetson','power','camera'):
@@ -310,7 +311,7 @@ for l in m.findall('link'):
     points.append((float(l.findtext('inertial/mass')),[a+b for a,b in zip(lp,ip)]))
 total=sum(p[0] for p in points)
 com=[sum(p[0]*p[1][j] for p in points)/total for j in range(3)]
-report={'mass_profile':args.mass,'collision_mode':args.collision,'mass_kg':total,'com_rear_axle_m':com,'com_ground_height_m':com[2]+D/2,'front_static_fraction':com[0]/L,'left_static_fraction':.5+com[1]/TRACK,'equivalent_limit_deg':28,'inner_candidate_deg':math.degrees(INNER_LIMIT),'outer_candidate_deg':math.degrees(OUTER_LIMIT),'rear_radius_m':R_MIN,'ackermann_samples':[{'command_deg':a,'left_right_deg':[math.degrees(v) for v in ackermann(math.radians(a))]} for a in range(-28,29)],'mass_parts':PARTS+(PAYLOAD if args.mass=='3kg' else []),'limitations':['All mass and mounting values provisional','Payload mass only; no placement clearance claim','Fixed-pose arm-support and upright load path candidate; no moving double wishbone or steering actuator; compound primitive or diagnostic mesh collision requires DART cavity and contact tests','Static reactions are analytical, not actual loads']}
+report={'mass_profile':args.mass,'collision_mode':args.collision,'mass_kg':total,'com_rear_axle_m':com,'com_ground_height_m':com[2]+D/2,'front_static_fraction':com[0]/L,'left_static_fraction':.5+com[1]/TRACK,'equivalent_limit_deg':28,'inner_candidate_deg':math.degrees(INNER_LIMIT),'outer_candidate_deg':math.degrees(OUTER_LIMIT),'rear_radius_m':R_MIN,'ackermann_samples':[{'command_deg':a,'left_right_deg':[math.degrees(v) for v in ackermann(math.radians(a))]} for a in range(-28,29)],'mass_parts':PARTS+(PAYLOAD if args.mass=='3kg' else []),'limitations':['All mass and mounting values provisional','C1 body and bracket modeled; other payloads remain provisional and optional visual proxies only; no mechanical clearance claim','Fixed-pose arm-support and upright load path candidate; no moving double wishbone or steering actuator; compound primitive or diagnostic mesh collision requires DART cavity and contact tests','Static reactions are analytical, not actual loads']}
 out=ROOT/'results';out.mkdir(exist_ok=True);
 manifest=[]
 for l in m.findall('link'):
