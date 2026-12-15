@@ -56,13 +56,13 @@ inline bool merging(const Target &a,const Target &b,double c){
  return false;
 }
 inline std::array<double,3> advance_traffic(const std::vector<Target>& t,double dt){
- if(t.size()!=3||dt<0||dt>.025)throw std::runtime_error("invalid traffic step");
+ if(t.size()<2||t.size()>3||dt<0||dt>.025)throw std::runtime_error("invalid traffic step");
  std::array<Pose,3> p;std::array<double,3> ds{};
  const double len=t[0].route.centerLength();
- for(int i=0;i<3;++i)p[i]=t[i].route.at(t[i].s);
- for(int i=0;i<3;++i){
+ for(int i=0;i<int(t.size());++i)p[i]=t[i].route.at(t[i].s);
+ for(int i=0;i<int(t.size());++i){
    double v=t[i].speed;
-   for(int j=0;j<3;++j)if(i!=j){
+   for(int j=0;j<int(t.size());++j)if(i!=j){
      double gap=Route::wrap(p[j].c-p[i].c,len);
      if(gap<1e-6&&j>i)continue;
      if(gap<3.5&&merging(t[i],t[j],p[i].c))
@@ -73,19 +73,19 @@ inline std::array<double,3> advance_traffic(const std::vector<Target>& t,double 
  // Try simultaneous movement, then all subsets. Never command overlapping
  // padded rectangles at start, midpoint or endpoint of the short step.
  int best=0;double score=-1;
- for(int mask=7;mask>=0;--mask){
+ for(int mask=(1<<t.size())-1;mask>=0;--mask){
    bool ok=true;double progress=0;
-   for(int i=0;i<3;++i)if(mask&(1<<i))progress+=ds[i];
+   for(int i=0;i<int(t.size());++i)if(mask&(1<<i))progress+=ds[i];
    if(progress<=score)continue;
    for(double f:{0.,.5,1.}){
      std::array<Pose,3> q;
-     for(int i=0;i<3;++i)q[i]=t[i].route.at(t[i].s+((mask&(1<<i))?ds[i]*f:0.));
-     for(int i=0;i<3;++i)for(int j=i+1;j<3;++j)if(overlap(q[i],q[j]))ok=false;
+     for(int i=0;i<int(t.size());++i)q[i]=t[i].route.at(t[i].s+((mask&(1<<i))?ds[i]*f:0.));
+     for(int i=0;i<int(t.size());++i)for(int j=i+1;j<int(t.size());++j)if(overlap(q[i],q[j]))ok=false;
    }
    if(ok){best=mask;score=progress;}
  }
  if(score<0)throw std::runtime_error("traffic initial envelope overlap");
- for(int i=0;i<3;++i)if(!(best&(1<<i)))ds[i]=0.;
+ for(int i=0;i<int(t.size());++i)if(!(best&(1<<i)))ds[i]=0.;
  return ds;
 }
 }
