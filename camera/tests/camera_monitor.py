@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import cv2,numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 from camera_monitor_io import CameraReader
-lock=threading.Lock();stop=threading.Event();latest=None;worker_error=None
+lock=threading.Lock();stop=threading.Event();latest=None;latest_original=None;worker_error=None
 COLORS={"current_match":(120,230,100),"left":(240,170,70),"right":(200,110,240),"unknown":(220,220,220)}
 def overlay(img,white,yellow,paths,selected,res,k):
     a=img.copy()
@@ -29,19 +29,25 @@ def jpeg(img,width,quality=78):
     if not ok:raise ValueError("JPEG encoding failed")
     return base64.b64encode(buf).decode("ascii")
 def worker(path,max_fps):
-    global latest
+    global latest,latest_original
     reader=CameraReader(path);cv2.setNumThreads(1)
     try:
         while not stop.is_set():
             started=time.monotonic();item=reader.read()
             if item is None:stop.wait(.004);continue
             m,im=item;images={"original":jpeg(im["original"],960)}
+            # Publish original independently before optional overlays.
+            original_payload=json.dumps(dict(sequence=m["sequence"],wall=m["wall"],images={"original":images["original"]}),separators=(",",":")).encode()
+            with lock:latest_original=(original_payload,m["wall"])
             for name,res in (("near",.0025),("wide",.005)):
                 if name not in im:continue
-                images[name]=jpeg(im[name],700)
-                images[name+"_paths"]=jpeg(overlay(im[name],im[name+"_white"],im[name+"_yellow"],m[name],m["selected_"+name],res,m["command_k"]),700)
+                try:
+                    images[name]=jpeg(im[name],700)
+                    images[name+"_paths"]=jpeg(overlay(im[name],im[name+"_white"],im[name+"_yellow"],m[name],m["selected_"+name],res,m["command_k"]),700)
+                except Exception:traceback.print_exc()
             if m.get("overtake_path") and "wide" in im:
-                images["overtake_path"]=jpeg(overlay(im["wide"],im["wide_white"],im["wide_yellow"],m["wide"],m["overtake_path"],.005,m["command_k"]),700)
+                try:images["overtake_path"]=jpeg(overlay(im["wide"],im["wide_white"],im["wide_yellow"],m["wide"],m["overtake_path"],.005,m["command_k"]),700)
+                except Exception:traceback.print_exc()
             m["images"]=images;m["encoded_wall"]=time.monotonic()
             payload=json.dumps(m,separators=(",",":"),allow_nan=False).encode()
             with lock:latest=(payload,m["wall"])
@@ -63,6 +69,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path=="/health":
             with lock:err=worker_error
             data=json.dumps(dict(server="ok",worker_error=err)).encode();typ="application/json"
+        elif self.path=="/original":
+            with lock:value=latest_original
+            data=value[0] if value and time.monotonic()-value[1]<.75 else b"{}";typ="application/json"
         elif self.path=="/frame":
             with lock:value=latest
             data=value[0] if value and time.monotonic()-value[1]<.75 else b"{}";typ="application/json"
