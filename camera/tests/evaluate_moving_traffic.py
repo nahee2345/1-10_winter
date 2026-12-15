@@ -12,6 +12,11 @@ def separation(x,y,h,tx,ty,th,front,rear,half):
                 +(front+rear)/2*abs(a@axis)+half*abs(b@axis))
                for axis in (u,v,a,b))
 
+def lap_progress(station,length):
+    a=np.asarray(station,float)
+    if len(a)<2 or not np.isfinite(a).all() or not math.isfinite(length) or length<=0:return np.zeros(len(a))
+    return np.r_[0.,np.cumsum((np.diff(a)+length/2)%length-length/2)]
+
 def evaluate(root):
     required=('traffic_fixture.json','traffic_truth.csv','run_summary.json','poses.csv','perception.csv')
     if not all((root/f).is_file() for f in required):return dict(status='BLOCKED',reason='missing moving target evidence')
@@ -27,7 +32,7 @@ def evaluate(root):
     if not np.isfinite(np.column_stack((ts,x,y,h))).all() or np.any(np.diff(ts)<=0):
         return dict(status='FAIL',reason='invalid target truth')
     begin,end=int(cmd[0]['stamp_ns'])/1e9,int(cmd[-1]['stamp_ns'])/1e9
-    gaps=[];longitudinal=[];times=[];relative=[]
+    gaps=[];longitudinal=[];times=[];relative=[];ego_xy=[];target_xy=[]
     front,rear,half=(float(fixture[k]) for k in ('front_extent_m','rear_extent_m','half_width_m'))
     for r in p:
         s=int(r['stamp_ns'])/1e9
@@ -37,34 +42,68 @@ def evaluate(root):
         eh=math.atan2(2*(qw*qz+qx*qy),1-2*(qy*qy+qz*qz))
         tx,ty,th=np.interp(s,ts,x),np.interp(s,ts,y),np.interp(s,ts,h)
         gaps.append(separation(ex,ey,eh,tx,ty,th,front,rear,half));times.append(s)
+        ego_xy.append((ex,ey));target_xy.append((tx,ty))
         if math.cos(eh-th)>.85 and math.hypot(tx-ex,ty-ey)<6:
             longitudinal.append((tx-ex)*math.cos(th)+(ty-ey)*math.sin(th))
             relative.append((s,longitudinal[-1],-(tx-ex)*math.sin(th)+(ty-ey)*math.cos(th),math.atan2(math.sin(eh-th),math.cos(eh-th)),ex,ey))
     if len(gaps)<2 or not np.isfinite(gaps).all():return dict(status='BLOCKED',reason='missing aligned finite ego poses')
     distance=float(np.hypot(np.diff(x),np.diff(y)).sum())
+    lap_verified=False;completed_laps=0;progress_m=None;lap_length=None
+    track=root/'road_center_reference.csv'
+    if track.is_file():
+        from evaluate_track100m import Reference
+        ref=Reference(np.loadtxt(track,delimiter=',',skiprows=1));lap_length=ref.lap
+        station=ref.project(ego_xy)[0];progress=lap_progress(station,ref.lap)
+        progress_m=float(progress[-1]);steps=np.linalg.norm(np.diff(ego_xy,axis=0),axis=1)
+        lap_verified=bool(run.get('end')=='TWO_LAPS' and run.get('supervisor_progress_m',0)>=2*ref.lap-1e-6 and progress_m>=2*ref.lap-.20 and steps.max()<=.20)
+        completed_laps=2 if lap_verified else max(0,int(progress_m/ref.lap))
     passed=any(z<-.7 for z in longitudinal[1:]) and longitudinal[0]>.7 if longitudinal else False
     # Independently verify return to the moving target's original guide after passing.
     # Require a sustained aligned relative pose, not the controller's state alone.
     returned=False;passed_at=None;return_since=None
-    changed=False;change_since=None;change_pose=None;change_duration=0.;prev_s=None
+    changed=False;change_since=None;change_pose=None;change_duration=0.;prev_s=None;change_side=0;return_pose=None;prev_return=None
+    # For a long trial, reject unrelated passes across the closed-loop seam.
+    if track.is_file():
+        tp=lap_progress(ref.project(target_xy)[0],ref.lap)
+        initial=(ref.project(target_xy[:1])[0][0]-station[0]+ref.lap/2)%ref.lap-ref.lap/2
+        delta_station=initial+tp-progress
+        passed=bool(initial>.7 and np.any(delta_station<-.7))
+        station_by_time=dict(zip(times,station));delta_by_time=dict(zip(times,delta_station))
+        meta=json.loads((root/'mount.json').read_text()) if (root/'mount.json').is_file() else {}
+        transitions=meta.get('track',{}).get('transitions_m',[])
+        bounds=np.loadtxt(root/'variable_reference.csv',delimiter=',',skiprows=1) if (root/'variable_reference.csv').is_file() else None
+    else:station_by_time={};delta_by_time={};transitions=[];bounds=None
     for s,dx,dy,heading,ex,ey in relative:
         # Independent straight-road lateral displacement and heading gate.
         # Do not count stopped, isolated samples or a sign flip as completion.
-        if .32<=abs(dy)<=.58 and abs(heading)<=.075 and (prev_s is None or s-prev_s<=.15):
-            if change_since is None:change_since=s;change_pose=(ex,ey)
+        contiguous=prev_s is None or s-prev_s<=.15
+        side=1 if dy>0 else -1
+        station_here=station_by_time.get(s)
+        parallel=True
+        if station_here is not None:
+            parallel=not any(a-.5<=station_here<=b+.5 for a,b in transitions)
+            if bounds is not None:
+                width=np.interp(station_here,ref.s,np.r_[bounds[:,3]-bounds[:,2],bounds[0,3]-bounds[0,2]])
+                parallel=parallel and width>=.80
+        if parallel and .32<=abs(dy)<=.58 and abs(heading)<=.075 and contiguous:
+            if change_since is None or change_side!=side:change_since=s;change_pose=(ex,ey);change_side=side
             change_duration=max(change_duration,s-change_since)
             if s-change_since>=.35 and math.hypot(ex-change_pose[0],ey-change_pose[1])>=.10:changed=True
         else:change_since=None;change_pose=None
         prev_s=s
-        if dx<-.7 and passed_at is None:passed_at=s
-        if passed_at is not None and dx<-.7 and abs(dy)<=.09:
-            if return_since is None:return_since=s
-            if s-return_since>=.35:returned=True
-        else:return_since=None
+        longitudinal_ok=dx<-.7 and (not delta_by_time or delta_by_time[s]<-.7)
+        if changed and longitudinal_ok and passed_at is None:passed_at=s
+        if passed_at is not None and longitudinal_ok and parallel and abs(dy)<=.09 and abs(heading)<=.075:
+            if return_since is None or prev_return is None or s-prev_return>.15:return_since=s;return_pose=(ex,ey)
+            prev_return=s
+            if s-return_since>=.35 and math.hypot(ex-return_pose[0],ey-return_pose[1])>=.10:returned=True
+        else:return_since=None;prev_return=None
     coverage=times[0]-begin<=.25 and end-times[-1]<=.25 and max(np.diff(times))<=.25 and max(np.diff(ts))<=.25
     safe=min(gaps)>=.10
     # No PASS without actual overtaking and independently confirmed safety.
-    ok=bool(coverage and safe and distance>1 and passed and run.get('end')=='TIME_LIMIT'
+    required_two=run.get('required_laps',2)==2
+    termination_ok=lap_verified if required_two else run.get('end')=='TIME_LIMIT'
+    ok=bool(coverage and safe and distance>1 and passed and termination_ok
             and not run.get('error') and run.get('lidar_scan_status')=='PASS'
             and changed and run.get('experimental_lane_change_completed',0)>0
             and returned and run.get('experimental_return_completed',0)>0
@@ -72,9 +111,11 @@ def evaluate(root):
     return dict(status='PASS' if ok else 'FAIL',target_static=False,target_distance_m=distance,
         minimum_sampled_clearance_lower_bound_m=float(min(gaps)),required_safety_gap_m=.10,
         clearance_status='PASS' if safe and coverage else 'FAIL',aligned_pose_coverage=bool(coverage),
+        required_laps=2 if required_two else None,completed_laps=completed_laps,lap_progress_m=progress_m,lap_length_m=lap_length,
+        two_lap_status='PASS' if lap_verified else 'FAIL' if required_two else 'NOT_REQUIRED',
         passed_target=bool(passed),actual_lane_change_status='PASS' if changed else 'FAIL',
         lane_change_aligned_duration_s=change_duration,returned_to_original_guide=bool(returned),
-        actual_return_status='PASS' if ok else 'UNVERIFIED',actual_overtake_status='PASS' if ok else 'UNVERIFIED',
+        actual_return_status='PASS' if returned and safe and coverage else 'UNVERIFIED',actual_overtake_status='PASS' if passed and changed and safe and coverage else 'UNVERIFIED',
         lane_change_allowed=bool(run.get('lidar_lane_change_allowed')),termination=run.get('end'),
         scope='scripted moving envelope; sampled geometry only, no continuous-time certification')
 
