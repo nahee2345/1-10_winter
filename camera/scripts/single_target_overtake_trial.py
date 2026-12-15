@@ -51,7 +51,7 @@ def path_clearance(points,path):
 def boundaries_visible(yellow,path,required=2):
     if yellow is None or len(yellow)<16:return False
     a=np.asarray(yellow,float)
-    a=a[(a[:,0]>=.35)&(a[:,0]<=1.35)]
+    a=a[(a[:,0]>=.35)&(a[:,0]<=min(1.35,path[-1,0]))]
     d=a[:,1]-np.interp(a[:,0],path[:,0],path[:,1])
     sides=0
     for sign in (-1,1):
@@ -80,8 +80,6 @@ class SingleTargetOvertakeTrial:
     def progress(self,fit,guard,dt,previous_speed):
         # After an actual adjacent-side observation, estimate a conservative
         # front-position proxy. Missing returns alone never certify passage.
-        if self.front_proxy is not None:
-            self.front_proxy+=(self.TARGET_MAX-self.EGO_FACTOR*max(0.,previous_speed))*dt
         if self.last_scan==guard.seq:return
         self.last_scan=guard.seq
         a=guard.points
@@ -108,7 +106,12 @@ class SingleTargetOvertakeTrial:
             return v,w,state
         if raw_dt>.15 or raw_dt<0:
             self.front_proxy=None;self.side_scans=0
+        if self.front_proxy is not None and self.phase in ('PASSING','RETURNING'):
+            # Count closing motion even when the current guide is temporarily lost.
+            # No forward credit after a missed frame or during a stopped command.
+            self.front_proxy+=(self.TARGET_MAX-self.EGO_FACTOR*max(0.,previous_speed))*dt
         fits=guides(wide)
+        if self.phase=='RETURN_COMPLETE':self.phase='FOLLOW'
         if self.phase=='FOLLOW':
             self.reason='FOLLOW'
             if follow is None or v<=0:return v,w,state
@@ -168,7 +171,6 @@ class SingleTargetOvertakeTrial:
                         self.phase='RETURNING';self.return_started+=1;self.centered=0
             elif self.phase=='RETURNING':
                 if self.front_proxy is None:return self.wait('RETURN_PROGRESS_UNKNOWN')
-                self.front_proxy+=(self.TARGET_MAX-self.EGO_FACTOR*max(0.,previous_speed))*dt
                 if self.front_proxy> -REAR_EXTENT-.10:
                     return self.wait('RETURN_REAR_MARGIN_PROXY_LOST')
         if self.phase in ('CHANGING','RETURNING'):
@@ -188,7 +190,6 @@ class SingleTargetOvertakeTrial:
         speed=min(limit,max(0.,previous_speed)+.8*dt)
         if speed<=0:return self.wait('WAIT_SPEED_RAMP')
         self.commanded_frames+=1
-        if self.phase=='RETURN_COMPLETE':self.phase='FOLLOW'
         return speed,speed*k,'TRACKING'
     def evidence(self):
         return dict(lidar_lane_change_allowed=bool(self.started),
