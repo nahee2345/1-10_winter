@@ -4,6 +4,7 @@ on:
     branches: [production/lidar-c1]
     paths:
       - 'lidar/c1_gz_moving_ego.py'
+      - 'lidar/c1_imu_fusion.py'
       - '.github/workflows/lidar-c1-moving-ego.yml'
   workflow_dispatch:
 permissions:
@@ -28,6 +29,9 @@ jobs:
           git worktree add --detach /tmp/c1-hardware c94ae0dd0a19e7a92e4f2e7bc1ce53b9365d9af7
       - name: Install native Harmonic
         run: |
+          for f in /etc/apt/sources.list.d/*; do
+            if [ -f "$f" ] && grep -q 'packages.microsoft.com' "$f"; then sudo mv "$f" "$f.disabled"; fi
+          done
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y curl gnupg lsb-release
           sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
@@ -59,8 +63,8 @@ jobs:
           out=results/c1_moving
           xvfb-run -a gz sim -v 4 -s "$out/moving_traffic.sdf" > "$out/gz.log" 2>&1 &
           sim=$!
-          recv=""; measure=""; command=""
-          trap 'kill "$sim" 2>/dev/null || true; for p in "$recv" "$measure" "$command"; do if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi; done' EXIT
+          recv=""; measure=""; command=""; imu=""
+          trap 'kill "$sim" 2>/dev/null || true; for p in "$recv" "$measure" "$command" "$imu"; do if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi; done' EXIT
           ready=0
           for i in $(seq 1 60); do
             kill -0 "$sim"
@@ -70,6 +74,8 @@ jobs:
           test "$ready" = 1
           /tmp/c1-drive/measure > "$out/measure.log" 2>&1 &
           measure=$!
+          /usr/bin/python3 lidar/c1_imu_fusion.py "$out/imu.csv" > "$out/imu.log" 2>&1 &
+          imu=$!
           timeout 260s /usr/bin/python3 lidar/c1_gz_direct.py --realistic --frames 60 --timeout 250 --watchdog 3 > "$out/scans.jsonl" &
           recv=$!
           sleep 2
@@ -83,7 +89,8 @@ jobs:
           wait "$recv"
           gz service -s /world/bench/control --reqtype gz.msgs.WorldControl --reptype gz.msgs.Boolean --timeout 5000 --req 'pause: true' > "$out/pause.log"
           sleep 1
-          kill "$command" "$measure" 2>/dev/null || true
+          kill "$command" "$measure" "$imu" 2>/dev/null || true
+          /usr/bin/python3 lidar/c1_imu_fusion.py
           /usr/bin/python3 lidar/c1_gz_moving_ego.py check "$out" /tmp/c1-hardware
       - uses: actions/upload-artifact@v4
         if: always()
