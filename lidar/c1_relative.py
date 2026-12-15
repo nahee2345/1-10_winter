@@ -14,8 +14,17 @@ from c1_perception import valid_geometry
 # Power top nearly intersects scan plane; treat any intersected bearing unknown.
 # Replace with surveyed mask on real hardware, never assume rear visibility.
 MOUNT_X=.225
-SHADOWS=((.095,.195,-.065,.015),(.150,.220,-.005,.045),
-         (.1235,.1335,-.005,.005))
+# XYZ bounds from the approved proxy model. Margin in Z covers provisional
+# mounting/beam thickness, not measured pitch/roll. Candidate scan heights
+# may change the mask, but a masked bearing is always UNKNOWN.
+PROXY_BOXES=((.095,.195,-.065,.015,.0525,.0975),
+             (.150,.220,-.005,.045,.0375,.0725),
+             (.1235,.1335,-.005,.005,.025,.255))
+def mount_shadows(height_mm=104.8):
+    z=height_mm/1000-.0335
+    if not 100<=height_mm<=120:raise ValueError('unsupported mount height')
+    return tuple(b[:4] for b in PROXY_BOXES if b[4]-.004<=z<=b[5]+.004)
+SHADOWS=mount_shadows()
 NOMINAL=(-.04,.30,.0945)
 CONSERVATIVE=(-.12,.377,.0945)
 
@@ -78,19 +87,19 @@ def earliest(points,v,body,pad,horizon=1.):
 class RelativeC1:
     def __init__(self,boxes=SHADOWS):
         self.boxes=tuple(boxes);self.tracker=MultiTracker(retention=.3)
-        self.hist={};self.last=None
+        self.hist={};self.last=None;self.evidence={}
     def ingest(self,scan):
         if not valid_geometry(scan) or (self.last is not None and scan.stamp<=self.last):raise ValueError('invalid scan')
         now=scan.stamp;dt=None if self.last is None else now-self.last
-        if dt is not None and dt>.25:self.tracker=MultiTracker(retention=.3);self.hist={}
+        if dt is not None and dt>.25:self.tracker=MultiTracker(retention=.3);self.hist={};self.evidence={}
         f=clusters(scan,self.boxes);tracks=self.tracker.update(f);self.last=now
-        old=self.hist;self.hist={};objects=[];nominal=[];possible=[]
+        old=self.hist;old_evidence=self.evidence;self.hist={};self.evidence={};objects=[];nominal=[];possible=[]
         for t in tracks:
             age=now-t.stamp
             h=old.get(t.id,[])
             fresh=abs(age)<1e-8
             if fresh:
-                h=(h+[(now,t.center)])[-5:]
+                h=(h+[(now,t.center,min(hypot(max(NOMINAL[0]-x,0.,x-NOMINAL[1]),max(abs(y)-NOMINAL[2],0.)) for x,y in t.points))])[-5:]
             self.hist[t.id]=h
             # Require multiple consistent observations; use median pairwise
             # apparent velocities, not one centroid jump from changing surfaces.
@@ -102,11 +111,21 @@ class RelativeC1:
             if len(vv)>=2:
                 m=(median(q[0] for q in vv),median(q[1] for q in vv))
                 spread=max(hypot(q[0]-m[0],q[1]-m[1]) for q in vv)
-                if spread<=.65 and hypot(*m)<=7.:v=m
+                if spread<=.45 and hypot(*m)<=7.:v=m
             # Immediate observed footprint intersection is never gated by track age/hits.
             observed=earliest(t.points,(0.,0.),NOMINAL,.035,0.) if fresh else None
             prediction=earliest(t.points,v,NOMINAL,.035) if fresh and v is not None else None
-            n=observed if observed is not None else prediction
+            # Do not promote a centroid jump or rotating side surface into
+            # nominal collision. Require decreasing body gap plus repeated
+            # TTC evidence. Immediate observed overlap bypasses persistence.
+            decreasing=False
+            if len(h)>=3:
+                rates=[(a[2]-b[2])/(b[0]-a[0]) for a,b in zip(h,h[1:]) if .025<=b[0]-a[0]<=.25]
+                decreasing=len(rates)>=2 and median(rates)>.08
+            candidate=prediction is not None and decreasing
+            streak=(old_evidence.get(t.id,0)+1) if candidate else 0
+            self.evidence[t.id]=streak
+            n=observed if observed is not None else prediction if candidate and streak>=2 else None
             # Larger footprint and uncertainty remain a distinct warning.
             p=earliest(t.points,v or (0.,0.),CONSERVATIVE,.045+min(.10,age*.2),1.)
             if not fresh or v is None:
@@ -115,10 +134,10 @@ class RelativeC1:
                 near=min(hypot(max(-.12-x,0.,x-.377),max(abs(y)-.0945,0.)) for x,y in t.points)
                 if near<=1.0 and p is None:p=0.
             if n is not None:nominal.append(n)
-            if p is not None:possible.append(p)
+            if p is not None or prediction is not None:possible.append(0. if p is None else p)
             objects.append(dict(id=t.id,points=t.points,center=t.center,fresh=fresh,hits=t.hits,
                 apparent_velocity_mps=v,velocity_spread_mps=spread,nominal_ttc_s=n,
-                possible_review=p is not None,age_s=age))
+                possible_review=p is not None or prediction is not None,raw_predicted_ttc_s=prediction,observed_overlap=observed is not None,closing_evidence=decreasing,confirmation_streak=streak,age_s=age))
         return dict(stamp=now,objects=objects,masked_fraction=f.masked_fraction,
           nominal_ttc_s=min(nominal,default=None),possible_review=bool(possible or nominal),
           health='DEGRADED' if self.tracker.overloaded or not f.clusters or (dt is not None and dt>.15) else 'RECEIVING',
@@ -143,6 +162,8 @@ def self_test():
     for i in range(5):r=q.ingest(scan(i*.1,1.-.1*i,.45))
     assert r['nominal_ttc_s'] is None
     assert shadow(pi) and not shadow(0.)
+    assert len(mount_shadows(120.))<len(mount_shadows(104.8))
+    assert sum(shadow(i*pi/180,mount_shadows(120.)) for i in range(360))<sum(shadow(i*pi/180) for i in range(360))
     assert abs(point_ttc((1.,0.),(-1.,0.),NOMINAL,.035)-.665)<1e-9
     print('C1-only closing, adjacent, shadow and unknown-pose checks PASS')
 if __name__=='__main__':self_test()
