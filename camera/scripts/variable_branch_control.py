@@ -328,7 +328,16 @@ class BranchControl:
                 cap=min(v,limit);w=w*cap/v;v=cap
             # Slow ahead of a strong curve, including an approach to a taper.
             if self.base.tight_preview:
-                cap=min(v,1.10);w=w*cap/v;v=cap;self.guarded+=1
+                tight_cap=1.10
+                # Only a normal, independently matched near/wide guide may
+                # approach a still-distant tight bend at the higher cap.
+                # The original plan's braking limit remains authoritative.
+                if getattr(self.base,'speed6',False) and fresh and boundary_visible and not reseeded and len(near)==1 and self.reason=='BASE' and getattr(self.base,'preview_m',0.)>=1.5 and self.base.monitor_near is not None and self.base.monitor_wide is not None:
+                    from moving_camera_control import curve_limits
+                    bends=curve_limits(self.base.monitor_near)+curve_limits(self.base.monitor_wide)
+                    tight=[d for d,k in bends if abs(k)>=1.2]
+                    if tight and min(tight)>.35:tight_cap=1.25
+                cap=min(v,tight_cap);w=w*cap/v;v=cap;self.guarded+=1
         elif fresh and self.anchor is not None and state in ('CENTRAL_PATH_UNCERTAIN','LOOKAHEAD_NOT_OBSERVED'):
             pool=[]
             for p,a in arrays(wide):
