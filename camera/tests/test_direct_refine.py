@@ -819,6 +819,44 @@ class RefineTests(unittest.TestCase):
         world=E.fromstring('<world><model name="tt02_bumperless"><pose>0 0 .0355 0 0 0</pose></model></world>')
         with self.assertRaises(ValueError):
             append_target(world,world.find('model'),[row[:8]+(row[4],0.)],'adjacent')
+    def test_speed6_requires_fresh_quiet_observation(self):
+        from c1_follow_guard import C1FollowGuard,PaceEligibility
+        g=C1FollowGuard();g.valid=True
+        gate=PaceEligibility()
+        def tick(i,age=.04,phase='FOLLOW',points=(),delta=.04):
+            g.seq=i//5+1
+            g.points=np.asarray(points,float).reshape(-1,2)
+            return gate.update(i*20_000_000,g,age,delta,phase)
+        for i in range(40):self.assertFalse(tick(i))
+        self.assertTrue(tick(40))
+        self.assertFalse(tick(41,points=[[-.3,.4]]))
+        for i in range(42,82):self.assertFalse(tick(i))
+        self.assertTrue(tick(82))
+        self.assertFalse(tick(83,phase='CHANGING'))
+        self.assertFalse(tick(84,age=.18))
+        self.assertFalse(tick(85,delta=.18))
+        self.assertFalse(tick(100))
+        self.assertFalse(tick(101))
+    def test_lidar_broad_phase_matches_unpruned_swept_envelope(self):
+        from c1_follow_guard import swept_gap,STEP,PAD
+        from c1_core import FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
+        rng=np.random.default_rng(57)
+        for k in (-1.8,-.4,0.,.4,1.8):
+            for horizon in (.5,2.,5.):
+                for lateral in (PAD,.125):
+                    for _ in range(4):
+                        p=rng.uniform([-12.,-12.],[12.,12.],(250,2))
+                        s=np.linspace(0.,horizon,max(2,int(math.ceil(horizon/STEP))+1))
+                        t=k*s;keep=np.abs(t)<=math.pi/2+1e-9
+                        s=s[keep];t=t[keep]
+                        x=s if abs(k)<1e-8 else np.sin(t)/k
+                        y=np.zeros_like(s) if abs(k)<1e-8 else (1-np.cos(t))/k
+                        dx=p[None,:,0]-x[:,None];dy=p[None,:,1]-y[:,None]
+                        co=np.cos(t)[:,None];si=np.sin(t)[:,None]
+                        u=co*dx+si*dy;z=-si*dx+co*dy
+                        hit=((u>=-REAR_EXTENT-PAD)&(u<=FRONT_EXTENT+PAD)&(np.abs(z)<=CAR_WIDTH/2+lateral)).any(axis=1)
+                        expected=float(s[np.flatnonzero(hit)[0]]) if hit.any() else None
+                        self.assertEqual(swept_gap(p,k,horizon,lateral_pad=lateral),expected)
     def test_speed6_curve_and_yellow_guards(self):
         from stage67_camera_control import curve_speed,CORNER_MAX
         from yellow_envelope_control import supported_correction
