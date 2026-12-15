@@ -13,11 +13,16 @@ with tempfile.TemporaryDirectory() as d:
     out=Path(d)
     with (out/"lane_reference.csv").open("w") as f:
         w=csv.writer(f);w.writerow(("x","y"));w.writerows(p)
+    with (out/"variable_reference.csv").open("w") as f:
+        w=csv.writer(f);w.writerow(("x","y","right_x","right_y","mid_x","mid_y","left_x","left_y"))
+        for i,(x,y) in enumerate(p):
+            a=i*2*math.pi/len(p);w.writerow((x,y,x,y,x-.45*math.sin(a),y+.45*math.cos(a),x-.9*math.sin(a),y+.9*math.cos(a)))
     (out/"moving_oval.sdf").write_text('<sdf version="1.9"><world name="bench"><model name="tt02_bumperless"><link name="base_link"/></model></world></sdf>')
     configure(out,out/"dummy.so")
     w=E.parse(out/"moving_oval.sdf").find("world")
     assert len(w.findall("model"))==4
     assert len(w.findall("plugin/target"))==3
+    assert len({t.findtext("route") for t in w.findall("plugin/target")})==3
     assert [float(t.findtext("speed")) for t in w.findall("plugin/target")]==[v/3.6 for _,_,v,_ in TARGETS]
     assert all(m.find("link/collision") is not None for m in w.findall("model") if m.get("name").startswith("traffic"))
     for m in w.findall("model"):
