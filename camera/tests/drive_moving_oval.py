@@ -83,6 +83,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         scan_ranges=(C.c_double*500)();scan_angles=(C.c_double*2)();scan_info=(C.c_int64*3)()
     from camera_monitor_io import CameraPublisher
     observer=CameraPublisher()
+    # Web rendering is independent from the camera/actuator cadence.
+    publish_hz=float(os.environ.get('TT02_MONITOR_PUBLISH_FPS','30'))
+    if not 1<=publish_hz<=60:raise ValueError('monitor publish FPS must be 1 through 60')
+    observer.min_publish_interval=1./publish_hz
     monitor=None;recovery_frames=0;last_anchor=None;branch_control=None;yellow_guard=None
     boundary_mode=os.environ.get('TT02_BOUNDARY_CONTROL')=='1'
     if boundary_mode:
@@ -310,6 +314,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                   processed_fps_sim=(count-1)/sim if sim and sim>0 else None,
                   fps_target=50.,fps_status='PASS' if fps is not None and fps>=50. else 'FAIL')
     if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True)
+    if os.environ.get('TT02_TRAFFIC_MOVING')=='1':
+        result.update(required_laps=2 if seconds>=150 else 0,trial_timeout_s=seconds,monitor_publish_fps=publish_hz)
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded,merge_raster_confirmed_frames=branch_control.raster_confirmed_frames,merge_fast_branch_frames=branch_control.fast_branch_frames,merge_reseed_attempts=branch_control.reseed_attempts,merge_reseed_frames=branch_control.reseed_frames,merge_common_prefix_frames=branch_control.common_frames,merge_near_only_attempts=branch_control.near_only_attempts,merge_near_only_frames=branch_control.near_only_frames,merge_raw_attempts=branch_control.raw_attempts,merge_raw_frames=branch_control.raw_frames)
     if yellow_guard is not None:result.update(yellow_guard.evidence())
     from direct_receiver_fps import input_metrics
