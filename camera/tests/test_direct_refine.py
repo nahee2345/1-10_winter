@@ -819,6 +819,41 @@ class RefineTests(unittest.TestCase):
         world=E.fromstring('<world><model name="tt02_bumperless"><pose>0 0 .0355 0 0 0</pose></model></world>')
         with self.assertRaises(ValueError):
             append_target(world,world.find('model'),[row[:8]+(row[4],0.)],'adjacent')
+    def test_speed6_curve_and_yellow_guards(self):
+        from stage67_camera_control import curve_speed,CORNER_MAX
+        from yellow_envelope_control import supported_correction
+        for k in (.35,1.,1.8):
+            self.assertGreaterEqual(curve_speed(k,speed6=True),curve_speed(k))
+            self.assertLessEqual(curve_speed(k,speed6=True),CORNER_MAX)
+        self.assertGreater(curve_speed(1.8,speed6=True),curve_speed(1.8))
+        good=np.vstack((line(.30,.15,1.35),line(-.30,.15,1.35)))
+        self.assertTrue(supported_correction(good,0.,1.05))
+        self.assertFalse(supported_correction(good[good[:,1]>0],0.,1.05))
+        self.assertFalse(supported_correction(good[good[:,0]<.65],0.,1.05))
+        # Existing overlap/short crawl rejection must remain unchanged.
+        for fast in (False,True):
+            g=YellowGuard(refine=True,speed6=fast)
+            self.assertEqual(g.apply(1.,0.,'TRACKING',line(.05,.20,.30)),(0.,0.,'YELLOW_PATH_UNSAFE'))
+            self.assertEqual(g.apply(2.,0.,'TRACKING',good),(2.,0.,'TRACKING'))
+    def test_speed6_guard_only_relaxes_supported_correction(self):
+        from unittest.mock import patch
+        good=np.vstack((line(.30,.15,1.35),line(-.30,.15,1.35)))
+        for points,expected in ((good,1.95),(good[good[:,1]>0],1.40)):
+            g=YellowGuard(refine=True,speed6=True)
+            # Isolate the correction policy from the exact SAT geometry test.
+            with patch.object(g,'distance',side_effect=lambda p,k,h:.07 if k<-.01 else .02):
+                v,w,state=g.apply(2.,0.,'TRACKING',points)
+            self.assertAlmostEqual(v,expected)
+            self.assertEqual(state,'TRACKING')
+            self.assertLess(w,0.)
+    def test_measured_pace_includes_stops_and_not_commands(self):
+        from evaluate_moving_traffic import measured_pace
+        t=np.arange(0.,120.01,.1);s=np.minimum(200.,np.maximum(0.,(t-20.)*2.))
+        m=measured_pace(t,s)
+        self.assertAlmostEqual(m['measured_average_kmh'],6.)
+        self.assertAlmostEqual(m['measured_min_rolling_kmh'],0.)
+        self.assertAlmostEqual(m['measured_max_rolling_kmh'],7.2)
+        self.assertEqual(measured_pace([0,0],[0,1]),{})
     def test_moving_traffic_lighting_dispatch(self):
         import subprocess,tempfile,shutil
         with tempfile.TemporaryDirectory() as tmp:
