@@ -100,8 +100,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if os.environ.get('TT02_TWO_LAP_TRIAL')=='1':
         if not stage71 or meta.get('track',{}).get('name')!='track_3lane_100m':raise ValueError('two-lap supervisor requires 100m Stage71')
         sys.path.insert(0,str(Path(__file__).resolve().parent))
-        from track100m_trial import TrialMonitor,recover_current_wide
-        monitor=TrialMonitor(root);lib.bridge_trial_pose.argtypes=[C.c_void_p,C.POINTER(C.c_double),C.POINTER(C.c_int64)];lib.bridge_trial_pose.restype=C.c_int
+        from track100m_trial import TrialMonitor,recover_current_wide,PoseRecoveryGate
+        monitor=TrialMonitor(root);pose_gate=PoseRecoveryGate();lib.bridge_trial_pose.argtypes=[C.c_void_p,C.POINTER(C.c_double),C.POINTER(C.c_int64)];lib.bridge_trial_pose.restype=C.c_int
         pose=(C.c_double*3)();pose_times=(C.c_int64*2)()
     rgb=np.empty((1200,1920,3),np.uint8);info=(C.c_int64*4)()
     last=0;start_stamp=None;started=time.monotonic();last_frame=started;count=0;good=0;loss=0
@@ -118,7 +118,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
             while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
                 if monitor is not None:
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
-                    if ready and 0<=pose_times[1]<=150_000_000 and (pose_wait_since is None or monitor.last_stamp is None or pose_times[0]>monitor.last_stamp):
+                    gate_status=pose_gate.update(time.monotonic(),bool(ready),pose_times[1],pose_times[0]) if count else ('READY' if ready and 0<=pose_times[1]<=150_000_000 else 'WAIT')
+                    if gate_status in ('READY','RECOVERED'):
                         if pose_wait_since is not None:
                             waited=time.monotonic()-pose_wait_since
                             pose_wait_max_s=max(pose_wait_max_s,waited);pose_recovered+=1
@@ -153,7 +154,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                 print('SUPERVISOR_POSE_WAIT',last_pose_watchdog,flush=True)
                             waited=now-pose_wait_since
                             pose_wait_max_s=max(pose_wait_max_s,waited)
-                            if waited>=2.:end='SUPERVISOR_POSE_TIMEOUT';break
+                            if gate_status=='TIMEOUT' or waited>=2.:end='SUPERVISOR_POSE_TIMEOUT';break
                         time.sleep(.005);continue
                 if not lib.bridge_read(handle,rgb.ctypes.data,info,last):
                     if time.monotonic()-last_frame>.25:
