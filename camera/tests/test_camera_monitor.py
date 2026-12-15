@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert m["selected_near"][0]==[.4285,0.] and m["lidar"] is None and m["overtake_path"] is None
     assert np.array_equal(imgs["original"],im) and r.read() is None
     assert jpeg(overlay(im,mask,mask,m["near"],m["selected_near"],.0025,m["command_k"]),30)
-    args2=list(args);args2[0]=2;args2[6]=0.;args2[7]=0.;args2[8]="STALE_FRAME"
+    args2=list(args);args2[0]=2;args2[5]=0.;args2[6]=0.;args2[7]="STALE_FRAME"
     p.publish(*args2);m,_=r.read();assert not m["active"] and m["selected_near"]==[]
     r.close();p.close()
 print("Camera snapshot, selected path, lock skip and stale command checks PASS")
