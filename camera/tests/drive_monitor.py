@@ -1,5 +1,5 @@
 """Independent read-only local dashboard. No ROS, no control socket."""
-import argparse,json,os,socket,subprocess,threading,time
+import argparse,json,os,signal,socket,subprocess,threading,time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
@@ -34,6 +34,8 @@ def main():
     udp=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);udp.bind(("127.0.0.1",8766))
     server=ThreadingHTTPServer(("127.0.0.1",8765),Handler)
     child=None
+    signal.signal(signal.SIGTERM,lambda *_:quit_event.set())
+    signal.signal(signal.SIGINT,lambda *_:quit_event.set())
     threading.Thread(target=receiver,args=(udp,),daemon=True).start()
     threading.Thread(target=server.serve_forever,daemon=True).start()
     print("Monitor: http://127.0.0.1:8765",flush=True)

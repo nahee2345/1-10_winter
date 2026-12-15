@@ -25,4 +25,7 @@ jobs:
           python3 camera/scripts/test_traffic_scheduler.py /tmp/traffic_geometry.py
           cmake -S camera/tests/traffic_build -B /tmp/traffic-build
           cmake --build /tmp/traffic-build --parallel 2
+          cmake -S camera/tests/direct_bridge_build -B /tmp/monitor-build -DTT02_MONITOR=ON
+          cmake --build /tmp/monitor-build --parallel 2
+          python3 camera/tests/test_monitor_telemetry.py
           echo 'Static checks and native compilation only; motion and lidar detection not certified.'
