@@ -13,6 +13,10 @@ jobs:
   native:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [ideal, rolling]
     steps:
       - uses: actions/checkout@v4
       - name: Install Harmonic and Python native transport
@@ -26,25 +30,30 @@ jobs:
           /usr/bin/python3 -c 'from gz.transport13 import Node; from gz.msgs10.laserscan_pb2 import LaserScan'
       - name: Generate model-derived sensor fixture
         run: |
-          /usr/bin/python3 scripts/generate_model.py --mass 3kg --lidar-scan-height-mm 104.8
+          extra=()
+          if [ '${{ matrix.mode }}' = rolling ]; then extra+=(--lidar-realistic-source); fi
+          /usr/bin/python3 scripts/generate_model.py --mass 3kg --lidar-scan-height-mm 104.8 "${extra[@]}"
+          /usr/bin/python3 lidar/c1_realistic.py
           /usr/bin/python3 lidar/test_c1_gz_fixture.py generate
           gz sdf -k results/c1_fixture.sdf
       - name: Receive actual native sensor frames
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
-          GZ_PARTITION: c1-native-${{ github.run_id }}
+          GZ_PARTITION: c1-native-${{ github.run_id }}-${{ matrix.mode }}
         run: |
           set -euo pipefail
           xvfb-run -a gz sim -v 4 -s -r results/c1_fixture.sdf > results/c1_gz.log 2>&1 &
           sim=$!
           trap 'kill "$sim" 2>/dev/null || true' EXIT
-          timeout 100s /usr/bin/python3 lidar/c1_gz_direct.py --frames 25 --timeout 90 --unmasked-fixture > results/c1_native.jsonl
-          gz topic -i -t /lidar/c1/scan > results/c1_topic_info.txt
-          /usr/bin/python3 lidar/test_c1_gz_fixture.py check
+          extra=(); topic=/lidar/c1/scan; check=check
+          if [ '${{ matrix.mode }}' = rolling ]; then extra+=(--realistic); topic=/lidar/c1/snapshot; check=check-rolling; fi
+          timeout 100s /usr/bin/python3 lidar/c1_gz_direct.py --frames 25 --timeout 90 --unmasked-fixture "${extra[@]}" > results/c1_native.jsonl
+          gz topic -i -t "$topic" > results/c1_topic_info.txt
+          /usr/bin/python3 lidar/test_c1_gz_fixture.py "$check"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: c1-native-evidence
+          name: c1-native-evidence-${{ matrix.mode }}
           path: |
             results/c1_fixture.sdf
             results/c1_gz.log
