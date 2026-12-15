@@ -3,7 +3,7 @@ from math import sin,cos,atan2,hypot,pi,isfinite,floor
 from dataclasses import replace
 from c1_tracking import Pose,xy,angle_wrap,dense_path,blocked,DEFAULT_MASK,SENSOR_X,MAX_SCAN_AGE
 from c1_core import MIN_RANGE,MAX_RANGE
-from c1_prediction_v2 import Box,overlap,ego_box,envelope_candidates,motion,moved
+from c1_prediction_v2 import Box,overlap,ego_box,envelope_candidates,motion,moved,shape_radius,broad_possible
 
 def turn_hypotheses(track,t,measured_rate=None):
     """Constant speed/yaw-rate candidates; no assumed lane identity.
@@ -25,11 +25,12 @@ def turn_hypotheses(track,t,measured_rate=None):
         out.append((w,dx,dy,.06+.08*t))
     return out
 
-def curve_boxes(track,boxes,t,rate=None):
+def curve_boxes(track,boxes,t,rate=None,query=None,radius=None):
     for w,dx,dy,pad in turn_hypotheses(track,t,rate):
         # Rotate all shape hypotheses about measured surface centroid,
         # not just the box orientation.
         cx,cy=track.center
+        if query is not None and not broad_possible(query,cx+dx,cy+dy,radius,pad):continue
         a=w*t;c,s=cos(a),sin(a)
         for b in boxes:
             x,y=b.x-cx,b.y-cy
@@ -44,10 +45,11 @@ def curve_conflict(tracks,knots,now,rates=None,ego_speed=0.):
         if not 0<=age<=.6:continue
         observed,boxes=envelope_candidates(tr)
         boxes=(observed,)+boxes
+        radius=shape_radius(tr.center,boxes)
         if tr.velocity is None or hypot(*tr.velocity)<.25:continue
         for future,p,_ in samples:
             e=ego_box(p,.045+.01*ego_speed+.01*future)
-            if any(overlap(e,b) for b in curve_boxes(tr,boxes,age+future,rates.get(tr.id))):
+            if any(overlap(e,b) for b in curve_boxes(tr,boxes,age+future,rates.get(tr.id),e,radius)):
                 hits[tr.id]=future
                 first=future if first is None else min(first,future)
                 break
@@ -117,12 +119,14 @@ def merge_windows(tracks,knots,conflict_box,now,rates=None,ego_speed=0.,buffer_s
         age=now-tr.stamp
         if not 0<=age<=.6:continue
         nominal,boxes=envelope_candidates(tr);boxes=(nominal,)+boxes
+        radius=shape_radius(tr.center,boxes)
         times=[]
         for t,_,_ in samples:
             elapsed=t+age
-            candidates=(moved(b,dx,dy,pad) for _,dx,dy,pad in motion(tr,elapsed) for b in boxes)
+            candidates=(moved(b,dx,dy,pad) for _,dx,dy,pad in motion(tr,elapsed)
+                        if broad_possible(conflict_box,tr.center[0]+dx,tr.center[1]+dy,radius,pad) for b in boxes)
             if any(overlap(b,conflict_box) for b in candidates) or any(
-                    overlap(b,conflict_box) for b in curve_boxes(tr,boxes,elapsed,rates.get(tr.id))):
+                    overlap(b,conflict_box) for b in curve_boxes(tr,boxes,elapsed,rates.get(tr.id),conflict_box,radius)):
                 times.append(t)
         w=interval(times)
         if w is not None:
