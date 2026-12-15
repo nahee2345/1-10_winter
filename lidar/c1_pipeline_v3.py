@@ -28,8 +28,16 @@ class FrontC1V3(FrontC1):
     def report(self,now,ego_pose,ego_velocity,*,zone=None,paths=None,
                merge_areas=(),phase='FOLLOW',original_lane_reached=False,
                passed_confirmed=False,advise=True):
-        r=super().report(now,ego_pose,ego_velocity,zone=zone,paths=paths)
-        if r['health']!='STALE':
+        if (not isfinite(now) or not finite_pose(ego_pose) or
+                not all(map(isfinite,ego_velocity))):raise ValueError('invalid evaluation state')
+        if self.tracker.overloaded and self.last is not None and 0<=now-self.last<=MAX_SCAN_AGE:
+            # Do not run an unbounded prediction workload or advertise clearance.
+            r=dict(health='DEGRADED',reason='ASSOCIATION_OVERLOAD',boundary_valid=False,
+                   raw_cluster_count=len(self.frame.clusters),tracked_count=len(self.tracks),
+                   objects=[],path_risks={},overtake_allowed=False,visibility_verified=False)
+        else:
+            r=super().report(now,ego_pose,ego_velocity,zone=zone,paths=paths)
+        if r['health']!='STALE' and not self.tracker.overloaded:
             if self.tracker.overloaded:r['health']='DEGRADED'
             r['association_ambiguous_ids']=sorted(self.tracker.ambiguous_ids)
             r['turn_rates_rad_s']=dict(self.tracker.turn_rates)
