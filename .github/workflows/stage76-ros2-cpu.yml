@@ -5,6 +5,10 @@ on:
       lighting:
         type: string
         required: true
+      transport:
+        type: string
+        default: ros2
+        required: false
 permissions:
   contents: read
 jobs:
@@ -37,18 +41,25 @@ jobs:
           OMP_NUM_THREADS: '1'
           MKL_NUM_THREADS: '1'
           LIGHTING: ${{ inputs.lighting }}
+          TRANSPORT: ${{ inputs.transport }}
         run: |
           set -eo pipefail
           source /opt/ros/jazzy/setup.bash
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir -p gpu_results
-          xvfb-run -a bash camera/tests/run_stage76_ros2.sh "$LIGHTING" 2>&1 | tee gpu_results/ci-console.log
-          python camera/tests/check_stage76_ci.py gpu_results "$LIGHTING"
+          if [[ "$TRANSPORT" == direct ]]; then
+            export TT02_ROS2=0 TT02_DIRECT_DIAGNOSTIC=1 TT02_VARIABLE_BRANCH=1 TT02_BOUNDARY_CONTROL=1 TT02_CORRIDOR_CONTROL=1 TT02_STAGE75=1
+            xvfb-run -a bash camera/tests/run_track100m.sh "$LIGHTING" two-laps fast 2>&1 | tee gpu_results/ci-console.log
+          else
+            xvfb-run -a bash camera/tests/run_stage76_ros2.sh "$LIGHTING" 2>&1 | tee gpu_results/ci-console.log
+          fi
+          python camera/tests/summarize_loss.py gpu_results "$TRANSPORT"
+          if [[ "$TRANSPORT" == ros2 ]]; then python camera/tests/check_stage76_ci.py gpu_results "$LIGHTING"; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stage76-cpu-${{ inputs.lighting }}
+          name: stage76-cpu-${{ inputs.lighting }}-${{ inputs.transport }}
           path: |
             gpu_results/**/*.json
             gpu_results/**/*.csv

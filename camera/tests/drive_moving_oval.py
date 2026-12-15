@@ -43,7 +43,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if wide_range not in (3.,3.5,6.):raise ValueError('unsupported wide range')
     wide=GroundBEV(lens.K,lens.size,.30,39.,wide_range,1.5,.0075 if wide_range==6. else .005,self_exclusion=extent)
     cpu_ci=os.environ.get('TT02_CPU_CI')=='1'
-    if cpu_ci and os.environ.get('TT02_ROS2')!='1':raise ValueError('CPU CI requires ROS2')
+    if cpu_ci and os.environ.get('TT02_ROS2')!='1' and os.environ.get('TT02_DIRECT_DIAGNOSTIC')!='1':raise ValueError('CPU CI requires ROS2 or explicit simulator-only direct diagnostic')
     proj=None;det=None
     if not cpu_ci:
         proj=CudaProjection();det=CudaDetector(proj.cp,rolling=True)
@@ -191,7 +191,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
                 why='NOT_APPLIED'
-                if ros_io is not None and yellow_guard is not None and v>0:
+                if (ros_io is not None or (cpu_ci and os.environ.get('TT02_DIRECT_DIAGNOSTIC')=='1')) and yellow_guard is not None and v>0:
                     v,w,why=limit_command(v,w,period,age/1e9,yellow_guard.clearance)
                     if why=='LIMITED':safety_limited+=1;controller.mode_reason='ROS_TIMING_BOUNDARY_LIMIT'
                     if v==0:

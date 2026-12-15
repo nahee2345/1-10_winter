@@ -55,6 +55,12 @@ jobs:
     uses: ./.github/workflows/stage76-ros2-cpu.yml
     with:
       lighting: normal
+  direct-diagnostic:
+    needs: preflight
+    uses: ./.github/workflows/stage76-ros2-cpu.yml
+    with:
+      lighting: normal
+      transport: direct
   other-maps:
     needs: normal
     strategy:
