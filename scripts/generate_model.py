@@ -226,8 +226,8 @@ if args.mass=='3kg':
     # Rear crossbar spans existing tub walls; front feet on gearbox cover.
     for side in (-1,1):
         # Extend the top plate laterally to the tub wall, above the servo.
-        shape(b,'c1_rear_wing_'+str(side),(.205,side*.046,C1_BASE-.0015),(.012,.028,.003),green)
-        for name,x,y,foot,radius in [('rear',.205,side*.057,.025,.003),('front',.250,side*.018,.028,.005)]:
+        shape(b,'c1_rear_wing_'+str(side),(.205,side*.0455,C1_BASE-.0015),(.012,.029,.003),green)
+        for name,x,y,foot,radius in [('rear',.205,side*.057,.025,.003),('front',.250,side*.012,.028,.005)]:
             h=C1_BASE-.003-foot
             assert h>0
             shape(b,'c1_'+name+'_standoff_'+str(side),(x,y,foot+h/2),(radius,h),green,'cylinder')
