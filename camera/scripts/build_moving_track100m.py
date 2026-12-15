@@ -1,5 +1,5 @@
 """Pinned 100m lighting track + unchanged Stage71 hardware and camera."""
-import argparse,copy,csv,importlib.util,json,math,subprocess,sys
+import argparse,copy,csv,importlib.util,json,math,subprocess,sys,os
 from pathlib import Path
 import xml.etree.ElementTree as E
 from moving_hardware_profile import hardware_sha,configure_ranging
@@ -66,7 +66,14 @@ def build(hw,track,out,lighting='normal'):
     base.append(sensor)
     assert sum(float(l.findtext('inertial/mass')) for l in car.findall('link'))>2.999999
     assert any(p.get('filename')=='libtt02_drive.so' for p in car.findall('plugin'))
+    traffic=None
+    traffic_case=os.environ.get('TT02_TRAFFIC_CASE','')
+    if traffic_case:
+        if not ranging['lidar_enabled']:raise ValueError('traffic test requires C1')
+        from single_traffic_fixture import append_target
+        traffic=append_target(world,car,records,traffic_case)
     out.mkdir(parents=True,exist_ok=True)
+    if traffic is not None:(out/'traffic_fixture.json').write_text(json.dumps(traffic,indent=2))
     E.indent(tree);tree.write(out/'moving_oval.sdf',encoding='utf-8',xml_declaration=True)
     # Evaluation-only reference; controller never reads lane_reference.csv.
     with (out/'lane_reference.csv').open('w') as f:

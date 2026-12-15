@@ -386,6 +386,30 @@ class RefineTests(unittest.TestCase):
         # Actual close frontal obstacle still stops.
         r[250]=.18;g.ingest(4,1300000000,a,r)
         self.assertEqual(g.apply(.025,0.,'TRACKING',.05,.05),(0.,0.,'LIDAR_OBSTACLE_STOP'))
+    def test_r12_preserves_steering_and_earlier_confirmed_speed(self):
+        def p(end):
+            x=np.linspace(.29,end,120)
+            return dict(points_xy_m=np.column_stack((x,np.zeros_like(x))).tolist(),length_m=end-.29)
+        near=p(.95);wide=p(3.3)
+        for off in (0.,.01,.04):
+            self.assertEqual(straight_curvature(off,.03,1.2,12),straight_curvature(off,.03,1.2,11))
+        for boundary in (False,True):
+            c=BranchControl(Stage71Controller(refine=12),enhanced=True)
+            for i in range(1,90):
+                v,w,state=c.update([near],MAX_SPEED,[wide],i*17_000_000,boundary_visible=boundary)
+                self.assertLessEqual(v,MAX_SPEED+1e-9)
+            self.assertEqual(c.base.early_normal_entries,1 if boundary else 0)
+            self.assertEqual(c.base.early_fast_entries,1 if boundary else 0)
+    def test_single_traffic_fixture(self):
+        from single_traffic_fixture import append_target
+        world=E.fromstring('<world><model name="tt02_bumperless"><pose>0 0 .0355 0 0 0</pose><link name="base"><sensor name="cam"/></link><plugin name="drive"/></model></world>')
+        car=world.find('model')
+        meta=append_target(world,car,[(5.,.45,-.675,.675,5.,0.,5.,.45,5.,.9)],'adjacent')
+        self.assertEqual(meta['rear_axle_pose'][:2],[5.,.45])
+        self.assertEqual(len(world.findall('model')),2)
+        self.assertIsNone(world.find("model[@name='traffic_1']/plugin"))
+        self.assertIsNone(world.find("model[@name='traffic_1']//sensor"))
+        self.assertIsNotNone(car.find('plugin'))
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')

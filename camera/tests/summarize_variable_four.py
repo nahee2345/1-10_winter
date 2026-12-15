@@ -30,7 +30,7 @@ for lighting in ('normal','bright','dark','mixed'):
         lidar_scan_status=r.get('lidar_scan_status'),lidar_scan_frames=r.get('lidar_scan_frames'),
         lidar_scan_hz_sim=r.get('lidar_scan_hz_sim'),lidar_scan_hz_wall=r.get('lidar_scan_hz_wall'),
         lidar_invalid_frames=r.get('lidar_invalid_frames'),lidar_max_sim_gap_ms=r.get('lidar_max_sim_gap_ms'),
-        first_lap_seconds=r.get('first_lap_seconds'),observed_trial_seconds=r.get('observed_trial_seconds'),first_lap_under_60s=r.get('first_lap_under_60s'),two_lap_under_120s=r.get('two_lap_under_120s'),straight_boost_planned_frames=r.get('straight_boost_planned_frames'),yellow_clearance_mm=r['min_yellow_clearance_m']*1000 if r.get('min_yellow_clearance_m') is not None else None,
+        first_lap_seconds=r.get('first_lap_seconds'),observed_trial_seconds=r.get('observed_trial_seconds'),first_lap_under_60s=r.get('first_lap_under_60s'),two_lap_under_120s=r.get('two_lap_under_120s'),straight_boost_planned_frames=r.get('straight_boost_planned_frames'),early_normal_entries=r.get('early_normal_entries'),early_fast_entries=r.get('early_fast_entries'),yellow_clearance_mm=r['min_yellow_clearance_m']*1000 if r.get('min_yellow_clearance_m') is not None else None,
         merge_3_to_2_kmh=(tr.get('3_to_2') or {}).get('mean_kmh'),merge_2_to_1_kmh=(tr.get('2_to_1') or {}).get('mean_kmh'),
         split_1_to_3_kmh=(tr.get('1_to_3') or {}).get('mean_kmh'),
         termination=r.get('termination'),reason=r.get('reason')))

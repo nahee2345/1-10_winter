@@ -2,29 +2,33 @@
 # Stage73 baseline, native Gazebo transport only; no ROS nodes or topic bridge.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-unset TT02_ROS2 TT02_CPU_CI TT02_DIRECT_DIAGNOSTIC TT02_ROS_IMAGE_BACKEND TT02_CORRIDOR_CONTROL TT02_STAGE75 TT02_STAGE77 TT02_WIDE_RANGE TT02_BATCH_ROOT
+unset TT02_ROS2 TT02_CPU_CI TT02_DIRECT_DIAGNOSTIC TT02_ROS_IMAGE_BACKEND TT02_CORRIDOR_CONTROL TT02_STAGE75 TT02_STAGE77 TT02_WIDE_RANGE TT02_BATCH_ROOT TT02_TRAFFIC_CASE
 export TT02_VARIABLE_BRANCH=1 TT02_BOUNDARY_CONTROL=1
-export TT02_DIRECT_REFINE="${TT02_DIRECT_REFINE:-11}"
-case "$TT02_DIRECT_REFINE" in 0|1|2|3|4|5|6|7|8|9|10|11) ;; *) echo 'TT02_DIRECT_REFINE must be 0 through 11' >&2;exit 2;; esac
+export TT02_DIRECT_REFINE="${TT02_DIRECT_REFINE:-12}"
+case "$TT02_DIRECT_REFINE" in 0|1|2|3|4|5|6|7|8|9|10|11|12) ;; *) echo 'TT02_DIRECT_REFINE must be 0 through 12' >&2;exit 2;; esac
 python camera/tests/test_direct_refine.py
 export TT02_GUI="${TT02_GUI:-1}"
 export TT02_VEHICLE_PROFILE="${TT02_VEHICLE_PROFILE:-c1}"
 case "$TT02_VEHICLE_PROFILE" in legacy|c1) ;; *) echo 'vehicle profile must be legacy or c1' >&2;exit 2;; esac
-if [[ "$TT02_DIRECT_REFINE" == 11 && "$TT02_VEHICLE_PROFILE" == c1 ]]; then
+if [[ ( "$TT02_DIRECT_REFINE" == 11 || "$TT02_DIRECT_REFINE" == 12 ) && "$TT02_VEHICLE_PROFILE" == c1 ]]; then
     export TT02_LIDAR_CONTROL="${TT02_LIDAR_CONTROL:-1}"
 else
     export TT02_LIDAR_CONTROL="${TT02_LIDAR_CONTROL:-0}"
 fi
 case "$TT02_LIDAR_CONTROL" in 0|1) ;; *) echo 'lidar control must be 0 or 1' >&2;exit 2;; esac
-if [[ "$TT02_LIDAR_CONTROL" == 1 && ( "$TT02_DIRECT_REFINE" != 11 || "$TT02_VEHICLE_PROFILE" != c1 ) ]]; then
-    echo 'lidar control requires R11 and c1' >&2;exit 2
+if [[ "$TT02_LIDAR_CONTROL" == 1 && ( ( "$TT02_DIRECT_REFINE" != 11 && "$TT02_DIRECT_REFINE" != 12 ) || "$TT02_VEHICLE_PROFILE" != c1 ) ]]; then
+    echo 'lidar control requires R11/R12 and c1' >&2;exit 2
 fi
 case "${1:-normal}" in
   all) exec bash camera/tests/run_variable_four_maps.sh ;;
+  traffic-same|traffic-adjacent)
+    [[ "$TT02_LIDAR_CONTROL" == 1 ]] || { echo 'traffic requires active C1 guard' >&2;exit 2; }
+    export TT02_TRAFFIC_CASE="${1#traffic-}"
+    exec bash camera/tests/run_track100m.sh normal two-laps fast ;;
   normal|bright|dark|mixed)
     python camera/tests/test_control_scale.py
     python camera/tests/test_variable_branch_control.py
     python camera/tests/test_yellow_envelope_control.py
     exec bash camera/tests/run_track100m.sh "${1:-normal}" two-laps fast ;;
-  *) echo 'Use normal|bright|dark|mixed|all' >&2;exit 2 ;;
+  *) echo 'Use normal|bright|dark|mixed|all|traffic-same|traffic-adjacent' >&2;exit 2 ;;
 esac
