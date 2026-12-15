@@ -4,7 +4,7 @@ import subprocess, sys, math, os
 from pathlib import Path
 import xml.etree.ElementTree as E
 ROOT = Path(__file__).resolve().parents[1]
-args=['--mass','3kg','--lidar-occluders']
+args=['--mass','3kg','--lidar-occluders','--lidar-scan-height-mm',os.environ.get('TT02_C1_SCAN_HEIGHT_MM','104.8')]
 if os.environ.get('TT02_C1_ROLLING','0')=='1':args.append('--lidar-realistic-source')
 subprocess.run([sys.executable, str(ROOT/'scripts/generate_model.py'), *args], check=True)
 def add(p, tag, value=None, **attrs):
