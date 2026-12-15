@@ -5,7 +5,7 @@ from pathlib import Path
 import xml.etree.ElementTree as E
 from c1_tracking import Pose,interp,xy
 from c1_gz_moving_ego import build as build_moving,pose_at,stamp,yaw,read
-from c1_relative import MOUNT_X,NOMINAL,shadow
+from c1_relative import MOUNT_X,NOMINAL,shadow,mount_shadows
 from c1_prediction_v2 import Box,overlap
 
 def build(a):
@@ -18,10 +18,24 @@ def build(a):
     # Remove telemetry publishers, not internal wheel state used by physics drive.
     for p in ego.findall('plugin'):
         if p.get('name')!='tt02::Drive':ego.remove(p)
+    sensor=ego.find(".//sensor[@name='rplidar_c1']")
+    assert abs(float(sensor.findtext('pose').split()[2])+.0335-a.height_mm/1000)<1e-8
+    if a.scenario=='closing':
+        # Keep the same three target models and scheduler. Slow the first
+        # target on the ego guide, move the other two ahead in adjacent lanes.
+        w=tree.find('world');system=w.find("plugin[@name='tt02::ScriptedTraffic']")
+        for t,offset,speed in zip(system.findall('target'),(1.40,5.,9.),(.25,5/3.6,7/3.6)):
+            t.find('offset').text=str(offset);t.find('speed').text=str(speed)
+            rr=list(csv.reader(open(t.findtext('route'))))
+            arc=[float(z[0]) for z in rr];i=bisect.bisect_right(arc,offset)-1
+            u,v=rr[i],rr[i+1];f=(offset-arc[i])/(arc[i+1]-arc[i])
+            x,y=(float(u[j])+f*(float(v[j])-float(u[j])) for j in (1,2))
+            yaw=math.atan2(float(v[2])-float(u[2]),float(v[1])-float(u[1]))
+            w.find("model[@name='"+t.findtext('name')+"']/pose").text=f'{x} {y} 0 0 0 {yaw}'
     E.indent(tree);tree.write(path,encoding='utf-8',xml_declaration=True)
     assert len(ego.findall('.//sensor'))==1
     meta=json.loads((a.out/'manifest.json').read_text())
-    meta.update(imu_input=False,encoder_input=False,absolute_pose_estimated=False,
+    meta.update(scenario=a.scenario,scan_height_mm=a.height_mm,imu_input=False,encoder_input=False,absolute_pose_estimated=False,
                 scope='C1-only native relative perception; physical drive and three scripted cars; truth offline only')
     (a.out/'manifest.json').write_text(json.dumps(meta,indent=2))
 
@@ -41,6 +55,7 @@ def collect(out):
         while True:time.sleep(1)
 
 def check(out):
+    meta=json.loads((out/'manifest.json').read_text());boxes=mount_shadows(meta.get('scan_height_mm',104.8));scenario=meta.get('scenario','straight')
     scans=[json.loads(l) for l in (out/'scans.jsonl').read_text().splitlines()]
     scans=[s for s in scans if s.get('source')=='gazebo_rolling']
     assert len(scans)>=60 and all(s['relative_only'] and s['ego_pose'] is None and not s['overtake_allowed'] for s in scans)
@@ -78,7 +93,7 @@ def check(out):
                 q=target(k,rt)
                 if q is None or not inside(world,q[0]):continue
                 rawnames.add(k)
-                if not shadow(a):
+                if not shadow(a,boxes):
                     avail.add(k);total+=1
                     if (round(local[0],7),round(local[1],7)) in pointset:
                         seen.add(k);retained+=1
@@ -106,7 +121,7 @@ def check(out):
                 confusion['tp' if pred and actual else 'fp' if pred else 'fn' if actual else 'tn']+=1
                 if actual and not s['possible_review']:review_misses+=1
     travel=sum(math.dist(a,b) for a,b in zip(physical,physical[1:]))
-    report=dict(frames=len(scans),aligned_frames=aligned,ego_travel_m=travel,
+    report=dict(scenario=scenario,scan_height_mm=meta.get('scan_height_mm',104.8),frames=len(scans),aligned_frames=aligned,ego_travel_m=travel,
         raw_target_hit_frames=rawhit,unmasked_target_hit_frames=unmaskedhit,
         retained_target_hit_frames=tracked,visible_return_retention=retained/max(1,total),
         nominal_future_confusion=confusion,possible_review_misses=review_misses,
@@ -115,7 +130,9 @@ def check(out):
         max_processing_ms=max(s['processing_ms'] for s in scans),
         median_masked_fraction=statistics.median(s['masked_fraction'] for s in scans),
         imu_used=False,encoder_used=False,absolute_pose_available=False,
-        actual_collision_certified=False,truth_evaluation_only=True)
+        actual_collision_certified=False,truth_evaluation_only=True,
+        observed_overlap_frames=sum(any(o.get('observed_overlap',False) for o in s['objects']) for s in scans),
+        raw_ttc_frames=sum(any(o.get('raw_predicted_ttc_s') is not None for o in s['objects']) for s in scans))
     (out/'relative_summary.json').write_text(json.dumps(report,indent=2));print(json.dumps(report))
     assert aligned>=50 and travel>.3,'insufficient physical motion evidence'
     assert total>0 and retained/total>=.95,'lost visible target returns'
@@ -123,10 +140,17 @@ def check(out):
     assert all(tracked[k]>=.90*unmaskedhit[k] for k in targets),'lost visible target frame'
     assert report['max_processing_ms']<=100.,'native processing budget'
     assert review_misses==0 and current_misses==0,'missed realized risk review'
+    if scenario=='closing':
+        assert confusion['tp']+confusion['fn']>=5,('no sufficient positive approach evidence',confusion)
+        assert confusion['tp']>=3,('no sufficient nominal detection evidence',confusion)
+    else:
+        assert confusion['tn']+confusion['fp']>=20,'insufficient negative frames'
+        assert confusion['fp']/max(1,confusion['tn']+confusion['fp'])<=.30,('false nominal rate exceeds provisional 30%',confusion)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('mode',choices=['build','collect','check']);p.add_argument('out',type=Path)
     for n in ('hardware','traffic','maproot','plugin'):p.add_argument('--'+n,type=Path)
+    p.add_argument('--height-mm',type=float,default=104.8);p.add_argument('--scenario',choices=['straight','turn','closing'],default='straight')
     a=p.parse_args()
     if a.mode=='build':build(a)
     elif a.mode=='collect':collect(a.out)
