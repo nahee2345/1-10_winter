@@ -49,7 +49,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     # Avoid first-frame OpenCV color conversion initialization in timing.
     if fast_path:cv2.cvtColor(np.zeros((8,8,3),np.uint8),cv2.COLOR_BGR2LAB)
     direct_refine=int(os.environ.get('TT02_DIRECT_REFINE','0'))
-    if direct_refine not in (0,1,2,3,4,5,6,7,8,9,10):raise ValueError('invalid direct refinement')
+    if direct_refine not in (0,1,2,3,4,5,6,7,8,9,10,11):raise ValueError('invalid direct refinement')
     proc=ScaleProcessor(True);controller=Stage71Controller(refine=direct_refine) if stage71 else Stage70Controller() if stage70 else Stage68Controller(fast=stage69) if stage68 or stage69 else (Stage67Controller() if stage67 else (Stage66Controller(baseline=baseline) if stage66 or baseline else (AccuracyController() if accuracy else CameraController())))
     lib=C.CDLL(str(root/'live_bridge.so'))
     lib.bridge_open.argtypes=[C.c_char_p,C.c_char_p];lib.bridge_open.restype=C.c_void_p
@@ -65,6 +65,16 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         if not lib.bridge_enable_lidar(handle):
             lib.bridge_close(handle);proc.close();raise RuntimeError('native lidar subscription failed')
         lidar_stats=(C.c_int64*6)()
+    lidar_guard=None
+    lidar_control=os.environ.get('TT02_LIDAR_CONTROL','0')=='1'
+    if lidar_control:
+        if not lidar_enabled or direct_refine!=11 or not stage71:
+            lib.bridge_close(handle);proc.close();raise ValueError('lidar control requires C1 R11 Stage71')
+        from c1_follow_guard import C1FollowGuard
+        lidar_guard=C1FollowGuard()
+        lib.bridge_read_lidar.argtypes=[C.c_void_p,C.POINTER(C.c_double),C.POINTER(C.c_double),C.POINTER(C.c_int64),C.c_int64]
+        lib.bridge_read_lidar.restype=C.c_int
+        scan_ranges=(C.c_double*500)();scan_angles=(C.c_double*2)();scan_info=(C.c_int64*3)()
     monitor=None;recovery_frames=0;last_anchor=None;branch_control=None;yellow_guard=None
     boundary_mode=os.environ.get('TT02_BOUNDARY_CONTROL')=='1'
     if boundary_mode:
@@ -74,7 +84,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if os.environ.get('TT02_VARIABLE_BRANCH')=='1':
         if not stage71 or meta.get('track',{}).get('model')!='track_variable_100m':raise ValueError('branch mode requires variable track Stage71')
         from variable_branch_control import BranchControl
-        branch_control=BranchControl(controller,enhanced=boundary_mode,merge_fast=direct_refine in (4,5,6,7,8,9,10),reseed=direct_refine in (5,6,7,8,9,10),common_prefix=direct_refine in (6,7,8,9,10),near_only=direct_refine in (7,8,9,10),raw_merge=direct_refine in (8,9,10))
+        branch_control=BranchControl(controller,enhanced=boundary_mode,merge_fast=direct_refine in (4,5,6,7,8,9,10,11),reseed=direct_refine in (5,6,7,8,9,10,11),common_prefix=direct_refine in (6,7,8,9,10,11),near_only=direct_refine in (7,8,9,10,11),raw_merge=direct_refine in (8,9,10,11))
     if os.environ.get('TT02_TWO_LAP_TRIAL')=='1':
         if not stage71 or meta.get('track',{}).get('name')!='track_3lane_100m':raise ValueError('two-lap supervisor requires 100m Stage71')
         sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -89,7 +99,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
-            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason','yellow_guard_ms','receiver_arrival_estimate_ns','straight_error_cap_mps','straight_predicted_offset_m','branch_reason','merge_reseed_reason','pre_yellow_speed_mps'])
+            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason','yellow_guard_ms','receiver_arrival_estimate_ns','straight_error_cap_mps','straight_predicted_offset_m','branch_reason','merge_reseed_reason','pre_yellow_speed_mps','pre_lidar_speed_mps','lidar_reason','lidar_gap_m','lidar_cap_mps','lidar_age_ms'])
             while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
                 if monitor is not None:
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
@@ -131,12 +141,12 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 paths=scales[0]['paths']['paths']
                 if do_wide:last_wide=scales[1]
                 wp=scales[1]['paths']['paths'] if do_wide else []
-                guard_ms=0.;pre_yellow_speed=None
+                guard_ms=0.;pre_yellow_speed=None;previous_speed=controller.speed
                 if branch_control is not None:
                     guard_start=time.perf_counter()
                     yellow=observed_points(scales,near.resolution,wide.resolution) if yellow_guard is not None else None
-                    near_observation=(scales[0]['result']['center'],scales[0]['valid'],near.resolution) if direct_refine in (4,5,6,7,8,9,10) else None
-                    raw_observations=tuple((q['result']['center_raw'],q['valid'],res) for q,res in zip(scales,(near.resolution,wide.resolution))) if direct_refine in (8,9,10) and do_wide else None
+                    near_observation=(scales[0]['result']['center'],scales[0]['valid'],near.resolution) if direct_refine in (4,5,6,7,8,9,10,11) else None
+                    raw_observations=tuple((q['result']['center_raw'],q['valid'],res) for q,res in zip(scales,(near.resolution,wide.resolution))) if direct_refine in (8,9,10,11) and do_wide else None
                     v,w,state=branch_control.update(paths,speed,wp,stamp,boundary_visible=yellow is not None and visible_near_boundary(yellow),near_observation=near_observation,raw_observations=raw_observations)
                     pre_yellow_speed=v
                     if yellow_guard is not None:
@@ -155,6 +165,20 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                         if recovered is not None:
                             v,w=recovered;state='RECOVERING_WIDE';recovery_frames+=1
                     # If no current confirmed path, keep zero command and observe.
+                pre_lidar_speed=v;lidar_age_ms=None
+                if lidar_guard is not None:
+                    got=lib.bridge_read_lidar(handle,scan_ranges,scan_angles,scan_info,lidar_guard.seq)
+                    if got<0:
+                        # Last native message invalid: cannot reuse the older scan.
+                        lidar_guard.valid=False
+                        age_s=float('inf');delta_s=float('inf')
+                    else:
+                        if got==1:lidar_guard.ingest(int(scan_info[0]),int(scan_info[1]),scan_angles,scan_ranges)
+                        age_s=scan_info[2]/1e9;delta_s=(stamp-scan_info[1])/1e9
+                        lidar_age_ms=age_s*1000
+                    v,w,state=lidar_guard.apply(v,w,state,age_s,delta_s,controller.follow_points,previous_speed)
+                    controller.speed=v
+                    if branch_control is not None:branch_control.v=v
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
                 if age>150_000_000:v=w=0.;state='STALE_FRAME';controller.speed=0.
@@ -168,7 +192,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 last_output_stamp=stamp
                 if state in ('TRACKING','RECOVERING_WIDE'):good+=1;loss=0
                 else:loss+=1
-                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),yellow_guard.clearance if yellow_guard is not None else None,yellow_guard.reason if yellow_guard is not None else None,guard_ms,rx_last[1],getattr(controller,'error_cap_mps',None),getattr(controller,'predicted_offset_m',None),getattr(branch_control,'reason',None),getattr(branch_control,'reseed_reason',None),pre_yellow_speed])
+                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),yellow_guard.clearance if yellow_guard is not None else None,yellow_guard.reason if yellow_guard is not None else None,guard_ms,rx_last[1],getattr(controller,'error_cap_mps',None),getattr(controller,'predicted_offset_m',None),getattr(branch_control,'reason',None),getattr(branch_control,'reseed_reason',None),pre_yellow_speed,pre_lidar_speed,lidar_guard.reason if lidar_guard is not None else None,lidar_guard.gap if lidar_guard is not None else None,lidar_guard.cap if lidar_guard is not None else None,lidar_age_ms])
                 count+=1
                 if count%(120 if fast_path else 30)==1:
                     mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
@@ -179,7 +203,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 if loss in (1,15):
                     cv2.imwrite(str(root/f'loss_{loss}_camera.jpg'),im)
                     cv2.imwrite(str(root/f'loss_{loss}_near.png'),overlay(scales[0]['im'],paths,near.resolution))
-                    if direct_refine in (8,9,10):
+                    if direct_refine in (8,9,10,11):
                         for name,q in zip(('near','wide'),scales):
                             cv2.imwrite(str(root/f'loss_{loss}_{name}_raw.png'),q['result']['center_raw'])
                             cv2.imwrite(str(root/f'loss_{loss}_{name}_filtered.png'),q['result']['center'])
@@ -197,7 +221,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         if lidar_stats is not None:lib.bridge_lidar_stats(handle,lidar_stats)
         for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
         lib.bridge_close(handle);proc.close()
-    result=dict(end=end,error=error,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage71' if stage71 else 'stage70' if stage70 else 'stage69' if stage69 else 'stage68' if stage68 else ('stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')))),corner_target_kmh=7. if stage67 or stage68 or stage69 or stage70 or stage71 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_control_c1_monitor_only' if lidar_enabled else 'camera_only_experimental_moving_trial',full_lap_verified=False)
+    result=dict(end=end,error=error,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage71' if stage71 else 'stage70' if stage70 else 'stage69' if stage69 else 'stage68' if stage68 else ('stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')))),corner_target_kmh=7. if stage67 or stage68 or stage69 or stage70 or stage71 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_c1_follow_brake_experimental' if lidar_control else ('camera_control_c1_monitor_only' if lidar_enabled else 'camera_only_experimental_moving_trial'),full_lap_verified=False)
     if lidar_stats is not None:
         n,bad,sim_ns,wall_ns,gap,age=map(int,lidar_stats)
         sim_hz=(n-1)*1e9/sim_ns if n>1 and sim_ns>0 else None
@@ -208,6 +232,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                       lidar_scan_hz_wall=wall_hz,lidar_max_sim_gap_ms=gap/1e6,
                       lidar_last_age_ms=age/1e6 if age>=0 else None,lidar_scan_status='PASS' if healthy else 'FAIL')
     else:result.update(lidar_scan_status='NOT_ENABLED')
+    result.update(lidar_control_enabled=False,lidar_lane_change_allowed=False)
+    if lidar_guard is not None:result.update(lidar_guard.evidence())
     wall=(output_end-output_start)/1e9 if output_start is not None else None
     sim=(last_output_stamp-first_output_stamp)/1e9 if first_output_stamp is not None and last_output_stamp is not None else None
     fps=moving_outputs/wall if wall and wall>0 else None
@@ -223,7 +249,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     from direct_receiver_fps import input_metrics
     result.update(input_metrics(rx_first,rx_last))
     result.update(transport='direct',perception_backend='cuda',package_commit=meta['camera_sha'],
-                  controller_revision={0:'stage73_direct_baseline',1:'stage73_direct_refine_r1',2:'stage73_direct_refine_r2',3:'stage73_direct_refine_r3',4:'stage73_direct_refine_r4',5:'stage73_direct_refine_r5',6:'stage73_direct_refine_r6',7:'stage73_direct_refine_r7',8:'stage73_direct_refine_r8',9:'stage73_direct_refine_r9',10:'stage73_direct_refine_r10'}[direct_refine],
+                  controller_revision={0:'stage73_direct_baseline',1:'stage73_direct_refine_r1',2:'stage73_direct_refine_r2',3:'stage73_direct_refine_r3',4:'stage73_direct_refine_r4',5:'stage73_direct_refine_r5',6:'stage73_direct_refine_r6',7:'stage73_direct_refine_r7',8:'stage73_direct_refine_r8',9:'stage73_direct_refine_r9',10:'stage73_direct_refine_r10',11:'stage73_direct_refine_r11'}[direct_refine],
                   straight_error_limited_frames=getattr(controller,'error_limited_frames',0),
                   straight_predictive_limited_frames=getattr(controller,'predictive_limited_frames',0),straight_r9_limited_frames=getattr(controller,'r9_limited_frames',0),straight_boost_planned_frames=getattr(controller,'straight_boost_planned_frames',0),
                   receiver_rate_basis='valid native receiver sequence span / estimated monotonic arrival span')

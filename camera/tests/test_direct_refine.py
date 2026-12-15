@@ -337,6 +337,28 @@ class RefineTests(unittest.TestCase):
         with patch.dict(os.environ,{'TT02_VEHICLE_PROFILE':'legacy'}):
             m=E.fromstring(xml);meta=configure_ranging(m)
             self.assertFalse(meta['lidar_enabled']);self.assertIsNone(m.find('.//sensor'))
+    def test_r11_straight_damping_and_lidar_guard(self):
+        from c1_follow_guard import C1FollowGuard,swept_gap
+        self.assertEqual(straight_curvature(.04,.04,1.2,11),straight_curvature(.04,.04,1.2,10))
+        self.assertGreater(straight_curvature(0.,.03,1.2,11),straight_curvature(0.,.03,1.2,10))
+        self.assertAlmostEqual(straight_curvature(0.,-.03,1.2,11),-straight_curvature(0.,.03,1.2,11))
+        self.assertIsNone(swept_gap(np.array([[1.,.45]]),0.,3.))
+        self.assertLess(swept_gap(np.array([[1.,0.]]),0.,3.),.65)
+        self.assertIsNotNone(swept_gap(np.array([[.85,.55]]),1.,2.))
+        g=C1FollowGuard();angles=(-math.pi,2*math.pi/500)
+        rays=np.full(500,np.inf);rays[250]=1.
+        g.ingest(1,1000000000,angles,rays)
+        v,w,state=g.apply(3.,0.,'TRACKING',.05,.05)
+        self.assertGreater(v,0.);self.assertLess(v,3.);self.assertEqual(w,0.)
+        rays[250]=.18;g.ingest(2,1100000000,angles,rays)
+        self.assertEqual(g.apply(2.,0.,'TRACKING',.05,.05),(0.,0.,'LIDAR_OBSTACLE_STOP'))
+        rays[:]=np.inf;g.ingest(3,1200000000,angles,rays)
+        self.assertEqual(g.apply(2.,.2,'TRACKING',.05,.05),(2.,.2,'TRACKING'))
+        self.assertEqual(g.reason,'NO_OBSERVED_CONFLICT_UNKNOWN')
+        self.assertEqual(g.apply(2.,.2,'TRACKING',.21,.05),(0.,0.,'LIDAR_UNAVAILABLE'))
+        self.assertEqual(g.apply(0.,0.,'CENTRAL_PATH_UNCERTAIN',.05,.05),(0.,0.,'CENTRAL_PATH_UNCERTAIN'))
+        rays[:]=np.nan;g.ingest(4,1300000000,angles,rays)
+        self.assertEqual(g.apply(2.,0.,'TRACKING',.05,.05),(0.,0.,'LIDAR_UNAVAILABLE'))
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')

@@ -296,7 +296,7 @@ class BranchControl:
                     else:self.reseed_reason='RAW_CONFIRMING'
             else:self.raw_streak=0;self.raw_previous=None
         else:self.raw_streak=0;self.raw_previous=None
-        if getattr(self.base,'refine',0)==10:
+        if getattr(self.base,'refine',0) in (10,11):
             self.base.allow_straight_boost=bool(fresh and boundary_visible and not reseeded and len(near)==1 and self.reason=='BASE')
         v,w,state=self.base.update(near_in,speed,wide_in,stamp)
         if state=='TRACKING' and v>0:

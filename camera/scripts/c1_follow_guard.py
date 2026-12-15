@@ -1,0 +1,106 @@
+"""Experimental current-return braking gate. No odometry, map or truth.
+Only reduces a camera command; no overtaking or free-space authorization.
+The upstream rear mask is provisional; real C1 rolling scans need deskew.
+"""
+import math,sys
+from pathlib import Path
+import numpy as np
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'lidar_native'))
+from c1_core import Scan,FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
+from c1_tracking import decode,Pose,DEFAULT_MASK
+BRAKE=1.5
+REACTION=.25
+MAX_AGE=.20
+PAD=.045
+STEP=.025
+
+def swept_gap(points,k,horizon,follow=None):
+    """Sample the commanded arc and current observed camera guide.
+    Return earliest padded footprint overlap, or None (unknown, NOT clear).
+    Camera guide is in rear-axle coordinates; no invented continuation.
+    """
+    if not len(points):return None
+    s=np.linspace(0.,horizon,max(2,int(math.ceil(horizon/STEP))+1))
+    t=k*s
+    x=s if abs(k)<1e-8 else np.sin(t)/k
+    y=np.zeros_like(s) if abs(k)<1e-8 else (1-np.cos(t))/k
+    def first(x,y,t,s):
+        dx=points[None,:,0]-x[:,None];dy=points[None,:,1]-y[:,None]
+        c=np.cos(t)[:,None];sn=np.sin(t)[:,None]
+        u=c*dx+sn*dy;z=-sn*dx+c*dy
+        hit=((u>=-REAR_EXTENT-PAD)&(u<=FRONT_EXTENT+PAD)&(np.abs(z)<=CAR_WIDTH/2+PAD)).any(axis=1)
+        return float(s[np.flatnonzero(hit)[0]]) if hit.any() else None
+    # Constant current steering is only a short-horizon hypothesis; do not
+    # project a full circle beyond a tight bend.
+    keep=np.abs(t)<=math.pi/2+1e-9
+    best=first(x[keep],y[keep],t[keep],s[keep])
+    if follow is not None:
+        a=np.asarray(follow,dtype=float)
+        if a.ndim==2 and a.shape[1]==2 and len(a)>=2 and np.isfinite(a).all() and .15<=a[0,0]<=.65 and abs(a[0,1])<=.2:
+            a=np.vstack(([0.,0.],a))
+            ds=np.linalg.norm(np.diff(a,axis=0),axis=1);dist=np.r_[0.,np.cumsum(ds)]
+            idx=np.r_[True,ds>1e-6];a=a[idx];dist=dist[idx]
+            if len(a)>=2:
+                end=min(horizon,float(dist[-1]));q=np.linspace(0.,end,max(2,int(math.ceil(end/STEP))+1))
+                xx=np.interp(q,dist,a[:,0]);yy=np.interp(q,dist,a[:,1])
+                theta=np.arctan2(np.gradient(yy),np.gradient(xx))
+                theta[0]=0.
+                other=first(xx,yy,theta,q)
+                if other is not None:best=other if best is None else min(best,other)
+    return best
+
+class C1FollowGuard:
+    def __init__(self):
+        self.seq=0;self.points=np.empty((0,2));self.valid=False
+        self.reason='LIDAR_WAIT';self.gap=None;self.cap=None
+        self.scan_updates=0;self.slowed=0;self.stopped=0;self.stale=0;self.unknown=0
+    def ingest(self,seq,stamp_ns,angles,ranges):
+        if seq==self.seq:return
+        self.seq=seq;self.valid=False;self.points=np.empty((0,2))
+        if len(ranges)!=500 or not all(map(math.isfinite,angles)) or angles[1]<=0:return
+        if abs(angles[1]*500-2*math.pi)>1e-3:return
+        r=np.asarray(ranges,dtype=float)
+        # Positive infinity is a legitimate unknown/no return. NaN and
+        # impossible finite ranges are invalid; excessive corruption stops.
+        bad=np.isnan(r)|np.isneginf(r)|(np.isfinite(r)&((r<.05-1e-5)|(r>12.+1e-5)))
+        if bad.mean()>.10:return
+        scan=Scan(tuple(r),float(angles[0]),float(angles[1]),stamp_ns/1e9)
+        pose=Pose(0.,0.,0.)
+        frame=decode(scan,pose,pose,acquisition_s=0.,mask=DEFAULT_MASK)
+        self.points=np.array([p for group in frame.clusters for p in group.points],dtype=float).reshape(-1,2)
+        self.valid=True;self.scan_updates+=1
+    def apply(self,v,w,state,age_s,stamp_delta_s,follow=None,previous_speed=0.):
+        self.gap=None;self.cap=None
+        if not self.valid or not 0<=age_s<=MAX_AGE or not -.10<=stamp_delta_s<=MAX_AGE:
+            self.reason='LIDAR_STALE_OR_INVALID';self.stale+=1
+            if v>0:self.stopped+=1
+            return 0.,0.,'LIDAR_UNAVAILABLE'
+        if v<=0:
+            self.reason='NO_MOVING_CAMERA_PATH';return v,w,state
+        k=w/v
+        # Use prior accepted command as a conservative proxy, NOT measured
+        # speed. Age adds to reaction budget; braking remains provisional.
+        speed=max(v,previous_speed)
+        reaction=REACTION+max(age_s,stamp_delta_s,0.)
+        horizon=min(4.0,max(.5,speed*reaction+speed*speed/(2*BRAKE)+.20))
+        self.gap=swept_gap(self.points,k,horizon,follow)
+        if self.gap is None:
+            self.reason='NO_OBSERVED_CONFLICT_UNKNOWN';self.unknown+=1
+            return v,w,state
+        gap=max(0.,self.gap-STEP-.10)
+        self.cap=max(0.,math.sqrt((BRAKE*reaction)**2+2*BRAKE*gap)-BRAKE*reaction)
+        cap=min(v,self.cap)
+        if cap<=.05:
+            self.reason='LIDAR_OBSERVED_STOP';self.stopped+=1
+            return 0.,0.,'LIDAR_OBSTACLE_STOP'
+        if cap<v-1e-9:
+            self.reason='LIDAR_OBSERVED_SLOW';self.slowed+=1
+            return cap,cap*k,state
+        self.reason='LIDAR_OBSERVED_AHEAD'
+        return v,w,state
+    def evidence(self):
+        return dict(lidar_control_enabled=True,lidar_control_mode='OBSERVED_SURFACE_FOLLOW_BRAKE_EXPERIMENTAL',
+                    lidar_algorithm_sha='c91f5a8242afaa946e840f20e9a65cb188dd1100',lidar_scan_updates=self.scan_updates,
+                    lidar_slowed_frames=self.slowed,lidar_stopped_frames=self.stopped,
+                    lidar_stale_frames=self.stale,lidar_unknown_frames=self.unknown,
+                    lidar_lane_change_allowed=False,lidar_visibility_verified=False)

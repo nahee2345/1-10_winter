@@ -25,6 +25,8 @@ for lighting in ('normal','bright','dark','mixed'):
         merge_2_to_1_uncertain=(((r.get('transition_controls') or {}).get('2_to_1') or {}).get('states') or {}).get('CENTRAL_PATH_UNCERTAIN',0) if r.get('transition_controls') is not None else None,
         hardware_sha=r.get('hardware_sha'),vehicle_profile=r.get('vehicle_profile'),
         lidar_enabled=r.get('lidar_enabled'),lidar_control_enabled=r.get('lidar_control_enabled'),
+        lidar_algorithm_sha=r.get('lidar_algorithm_sha'),lidar_control_mode=r.get('lidar_control_mode'),
+        lidar_slowed_frames=r.get('lidar_slowed_frames'),lidar_stopped_frames=r.get('lidar_stopped_frames'),lidar_stale_frames=r.get('lidar_stale_frames'),lidar_unknown_frames=r.get('lidar_unknown_frames'),
         lidar_scan_status=r.get('lidar_scan_status'),lidar_scan_frames=r.get('lidar_scan_frames'),
         lidar_scan_hz_sim=r.get('lidar_scan_hz_sim'),lidar_scan_hz_wall=r.get('lidar_scan_hz_wall'),
         lidar_invalid_frames=r.get('lidar_invalid_frames'),lidar_max_sim_gap_ms=r.get('lidar_max_sim_gap_ms'),

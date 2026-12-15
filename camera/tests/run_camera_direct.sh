@@ -4,12 +4,21 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 unset TT02_ROS2 TT02_CPU_CI TT02_DIRECT_DIAGNOSTIC TT02_ROS_IMAGE_BACKEND TT02_CORRIDOR_CONTROL TT02_STAGE75 TT02_STAGE77 TT02_WIDE_RANGE TT02_BATCH_ROOT
 export TT02_VARIABLE_BRANCH=1 TT02_BOUNDARY_CONTROL=1
-export TT02_DIRECT_REFINE="${TT02_DIRECT_REFINE:-10}"
-case "$TT02_DIRECT_REFINE" in 0|1|2|3|4|5|6|7|8|9|10) ;; *) echo 'TT02_DIRECT_REFINE must be 0 through 10' >&2;exit 2;; esac
+export TT02_DIRECT_REFINE="${TT02_DIRECT_REFINE:-11}"
+case "$TT02_DIRECT_REFINE" in 0|1|2|3|4|5|6|7|8|9|10|11) ;; *) echo 'TT02_DIRECT_REFINE must be 0 through 11' >&2;exit 2;; esac
 python camera/tests/test_direct_refine.py
 export TT02_GUI="${TT02_GUI:-1}"
 export TT02_VEHICLE_PROFILE="${TT02_VEHICLE_PROFILE:-c1}"
 case "$TT02_VEHICLE_PROFILE" in legacy|c1) ;; *) echo 'vehicle profile must be legacy or c1' >&2;exit 2;; esac
+if [[ "$TT02_DIRECT_REFINE" == 11 && "$TT02_VEHICLE_PROFILE" == c1 ]]; then
+    export TT02_LIDAR_CONTROL="${TT02_LIDAR_CONTROL:-1}"
+else
+    export TT02_LIDAR_CONTROL="${TT02_LIDAR_CONTROL:-0}"
+fi
+case "$TT02_LIDAR_CONTROL" in 0|1) ;; *) echo 'lidar control must be 0 or 1' >&2;exit 2;; esac
+if [[ "$TT02_LIDAR_CONTROL" == 1 && ( "$TT02_DIRECT_REFINE" != 11 || "$TT02_VEHICLE_PROFILE" != c1 ) ]]; then
+    echo 'lidar control requires R11 and c1' >&2;exit 2
+fi
 case "${1:-normal}" in
   all) exec bash camera/tests/run_variable_four_maps.sh ;;
   normal|bright|dark|mixed)

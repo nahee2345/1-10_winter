@@ -35,18 +35,22 @@ def straight_curvature(offset,heading,lookahead,refine=False):
     # overshoot, only for a confirmed straight fit; no new corner law.
     gain=2.15 if refine else 1.8
     lateral_gain=1.6
-    if refine in (2,3,4,5,6,7,8,9,10):
+    if refine in (2,3,4,5,6,7,8,9,10,11):
         # Preserve R1 around the center. Increase restoring and damping gains
         # together as the fitted deviation grows; no abrupt gain switch.
         blend=smoothstep((abs(offset)-.015)/.025)
         lateral_gain+=.30*blend
         gain+=.20*blend
-    if refine in (9,10):
+    if refine in (9,10,11):
         # Preserve the R8 small-error region and increase restoring action
         # together with heading damping as the lateral fit moves away.
         recovery=smoothstep((abs(offset)-.018)/.022)
         lateral_gain+=.45*recovery
         gain+=.32*recovery
+    if refine==11:
+        # Slight additional heading damping near the center, tapered away
+        # before the existing R9 larger-error restoration region.
+        gain+=.25*(1.-smoothstep((abs(offset)-.010)/.020))
     return float(np.clip(lateral_gain*e/lookahead**2+gain*math.sin(heading)/lookahead,-MAX_K,MAX_K))
 
 def straight_error_cap(offset,heading):
@@ -92,7 +96,7 @@ def straight_r10_accel(offset,heading,curvature,preview,confirmed,boundary_confi
 
 class Stage71Controller:
     def __init__(self,refine=False):
-        if refine not in (0,1,2,3,4,5,6,7,8,9,10):raise ValueError('invalid direct refinement')
+        if refine not in (0,1,2,3,4,5,6,7,8,9,10,11):raise ValueError('invalid direct refinement')
         self.refine=int(refine)
         self.error_cap_mps=None;self.error_limited_frames=0
         self.predicted_offset_m=None;self.predictive_limited_frames=0;self.r9_limited_frames=0
@@ -102,7 +106,7 @@ class Stage71Controller:
         self.straight=False;self.normal=False;self.fast=False;self.hold_s=0.;self.delta=0.;self.last_fit=None
         self.offset=None;self.heading=None;self.mode='STOP';self.lookahead_m=.55
         self.preview_m=0.;self.speed_limit_mps=0.;self.raw_k=0.;self.mode_reason='START'
-        self.blend=0.;self.curve_distance_m=None
+        self.blend=0.;self.curve_distance_m=None;self.follow_points=None
     def reset_straight(self):
         self.straight=False;self.normal=False;self.fast=False;self.straight_frames=0;self.stable_time=0.
         self.fast_stable_time=0.;self.hold_s=0.;self.last_fit=None;self.blend=0.
@@ -110,7 +114,7 @@ class Stage71Controller:
         if not math.isfinite(speed) or not 0<speed<=MAX_SPEED+1e-9:raise ValueError('invalid stage71 speed')
         elapsed=.03 if self.stamp is None else (stamp_ns-self.stamp)/1e9
         dt=max(0.,min(.15,elapsed));self.stamp=stamp_ns
-        self.offset=None;self.heading=None;self.lookahead_m=.55;self.curve_distance_m=None;self.tight_preview=False;self.error_cap_mps=None;self.predicted_offset_m=None;self.accel_limit_mps2=ACCEL
+        self.offset=None;self.heading=None;self.lookahead_m=.55;self.curve_distance_m=None;self.tight_preview=False;self.error_cap_mps=None;self.predicted_offset_m=None;self.accel_limit_mps2=ACCEL;self.follow_points=None
         if elapsed<=0. or elapsed>.15:self.reset_straight()
         v,w,state=command(paths,min(speed,BASE_SPEED))
         if state!='TRACKING':
@@ -120,6 +124,8 @@ class Stage71Controller:
         base_k=w/v;self.raw_k=base_k
         a=next(a for a in candidates(paths) if abs(a[0,1])<=.20)
         self.anchor=float(a[0,1]);wide=matched_wide(a,wide_paths)
+        if self.refine==11:
+            self.follow_points=(wide if wide is not None else a)+[CAMERA_X,0.]
         near_curves=curve_limits(a)
         far_curves=curve_limits(wide) if wide is not None else []
         self.tight_preview=any(k>=1.2 and d<=.65 for d,k in near_curves+far_curves)
@@ -155,7 +161,7 @@ class Stage71Controller:
             self.offset,self.heading=fit;self.last_fit=fit
             self.lookahead_m=float(np.interp(self.speed,[0.,FALLBACK,NORMAL_SPEED,MAX_SPEED],[.85,1.,1.25,1.50]))
             k0=straight_curvature(self.offset,self.heading,self.lookahead_m,
-                                  self.refine if not entry and not relaxed else 0)
+                                  (10 if self.refine==11 and transition else self.refine) if not entry and not relaxed else 0)
             goal=math.atan(L*k0)
             if transition:
                 # Blend two CURRENT commands, not the previous corner angle.
@@ -186,15 +192,15 @@ class Stage71Controller:
             if self.fast_stable_time>=.7:self.fast=True
             if relaxed or transition or not known or self.preview_m<FAST_PREVIEW or abs(self.offset)>.025 or abs(self.heading)>math.radians(3):self.fast=False
             if not self.fast:cap=min(cap,NORMAL_SPEED)
-            if self.refine in (2,3,4,5,6,7,8,9,10) and not relaxed and not transition:
+            if self.refine in (2,3,4,5,6,7,8,9,10,11) and not relaxed and not transition:
                 self.error_cap_mps=straight_error_cap(self.offset,self.heading)
-                if self.refine in (3,4,5,6,7,8,9,10):
+                if self.refine in (3,4,5,6,7,8,9,10,11):
                     previous_cap=self.error_cap_mps
                     self.error_cap_mps,self.predicted_offset_m=straight_predictive_cap(
                         self.offset,self.heading,self.speed)
                     if self.error_cap_mps<min(speed,cap,previous_cap)-1e-9:
                         self.predictive_limited_frames+=1
-                if self.refine in (9,10):
+                if self.refine in (9,10,11):
                     old=self.error_cap_mps
                     self.error_cap_mps,self.predicted_offset_m=straight_r9_cap(self.offset,self.heading,self.speed)
                     if self.error_cap_mps<min(speed,cap,old)-1e-9:self.r9_limited_frames+=1
@@ -204,7 +210,7 @@ class Stage71Controller:
             self.mode_reason='BEND' if bend else 'STRAIGHT_UNCONFIRMED'
             cap=min(cap,FALLBACK)
         self.speed_limit_mps=min(speed,cap)
-        if self.refine==10 and self.mode=='STRAIGHT_STABILIZED' and known and self.clear_frames>=3 and not self.tight_preview and 0<elapsed<=.15:
+        if self.refine in (10,11) and self.mode=='STRAIGHT_STABILIZED' and known and self.clear_frames>=3 and not self.tight_preview and 0<elapsed<=.15:
             self.accel_limit_mps2=straight_r10_accel(self.offset,self.heading,k,self.preview_m,True,self.allow_straight_boost)
         old_ramp=min(self.speed_limit_mps,self.speed+ACCEL*dt)
         self.speed=min(self.speed_limit_mps,self.speed+self.accel_limit_mps2*dt)
