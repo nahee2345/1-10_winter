@@ -11,6 +11,8 @@ from math import isfinite,inf
 from c1_core import Scan,MIN_RANGE,MAX_RANGE
 from c1_perception import Perception,valid_geometry
 from c1_realistic import RollingC1,Profile
+from c1_pipeline_v3 import FrontC1V3
+from c1_tracking import Pose,DEFAULT_MASK
 
 TOPIC='/lidar/c1/scan'
 
@@ -53,6 +55,7 @@ def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('--topic',default=None)
     ap.add_argument('--realistic',action='store_true')
+    ap.add_argument('--stationary-v3',action='store_true',help='parked ego only; known zero motion, no truth pose')
     ap.add_argument('--hz',type=float,default=10.)
     ap.add_argument('--seed',type=int,default=1)
     ap.add_argument('--dark-scene',action='store_true')
@@ -81,6 +84,8 @@ def main():
     node=Node()
     if not node.subscribe(LaserScan,args.topic,callback):raise RuntimeError('subscribe failed')
     engine=Perception(mask=()) if args.unmasked_fixture else Perception()
+    v3=FrontC1V3(mask=() if args.unmasked_fixture else DEFAULT_MASK) if args.stationary_v3 else None
+    origin=Pose(0.,0.,0.)
     start=time.monotonic();last_arrival=start;processed=0;stale=False
     while True:
         item=box.take(min(.1,args.watchdog))
@@ -99,6 +104,10 @@ def main():
             continue
         try:
             report=engine.ingest(scan)
+            if v3 is not None:
+                v3.ingest(scan,origin,origin,meta['acquisition_s'])
+                report['v3']=v3.report(scan.stamp,origin,(0.,0.),advise=False)
+                report['v3_tracks']=[dict(id=t.id,points_m=t.points,velocity_mps=t.velocity,fresh=t.stamp==scan.stamp) for t in v3.tracks]
         except ValueError as exc:
             # Simulator reset / duplicate stamps must not silently reuse tracks.
             emit(dict(health='INVALID',error=str(exc),lane_change_allowed=False))
