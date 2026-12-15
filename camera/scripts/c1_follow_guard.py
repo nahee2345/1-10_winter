@@ -64,6 +64,27 @@ def swept_gap(points,k,horizon,follow=None,*,lateral_pad=PAD):
                 if other is not None:best=other if best is None else min(best,other)
     return best
 
+class ScanRecoveryGate:
+    """Stop on any stale scan; require a short fresh sequence after dropout.
+    Uses wall clock for outage timing and distinct scan IDs for recovery.
+    """
+    def __init__(self):
+        self.paused=False;self.first_good=None;self.last_seq=None;self.samples=0
+        self.events=0;self.recovered=0;self.wait_frames=0
+    def update(self,now,guard,age,delta):
+        healthy=guard.valid and 0<=age<=MAX_AGE and -.10<=delta<=MAX_AGE
+        if not healthy:
+            if not self.paused:self.events+=1
+            self.paused=True;self.first_good=None;self.last_seq=None;self.samples=0
+            self.wait_frames+=1;return 'LOST'
+        if not self.paused:return 'READY'
+        if self.first_good is None:self.first_good=now
+        if guard.seq!=self.last_seq:
+            self.last_seq=guard.seq;self.samples+=1
+        if self.samples>=2 and now-self.first_good>=.10:
+            self.paused=False;self.recovered+=1;return 'RECOVERED'
+        self.wait_frames+=1;return 'WAIT'
+
 class PaceEligibility:
     """Opt-in speed increment gate; absence of returns never certifies rear safety.
     Keep the proven baseline near observed traffic, during maneuvers and
