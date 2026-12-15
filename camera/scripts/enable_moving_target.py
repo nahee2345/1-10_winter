@@ -6,6 +6,10 @@ from pathlib import Path
 import xml.etree.ElementTree as E
 from lidar_traffic_original import add,routes,sample,TARGETS,target
 
+def encounter_specs():
+    # Keep the fast rear approach; reduce only the subsequent cruise speed.
+    return [(1,0,12.,4.5,None),(2,1,-4.,12.,(8.,4.,3.5))]
+
 def distinct_rear_guide(paths,station,arc_at_station):
     """Select a physically separate white guide, not a coincident lane slot."""
     def at(path,s):
@@ -48,13 +52,13 @@ def configure(out,plugin):
     # not an unrelated per-guide arc length. No ego feedback to opponents.
     # Blue begins ahead on the original guide; yellow approaches from the
     # adjacent guide behind, then slows on a predetermined schedule.
-    encounter_specs=[(1,0,12.,4.5,None),(2,1,-4.,12.,(8.,4.,4.5))]
+    specs=encounter_specs()
     def arc_at_station(path,station):
         _,f,arc,_=path
         with f.open() as stream:cs=[float(row[3]) for row in csv.reader(stream)]
         q=station%cs[-1];j=bisect.bisect_right(cs,q)-1
         return arc[j]+(arc[j+1]-arc[j])*(q-cs[j])/(cs[j+1]-cs[j])
-    for index,lane,station,kmh,profile in encounter_specs[:count-1]:
+    for index,lane,station,kmh,profile in specs[:count-1]:
         name,_,_,color=TARGETS[index]
         path=distinct_rear_guide(paths,station,arc_at_station) if station<0 else paths[lane]
         g,f,arc,points=path
