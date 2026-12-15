@@ -1,0 +1,73 @@
+name: Mounted C1 hardware model
+on:
+  push:
+    branches: [production/hardware-c1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [ideal, rolling]
+    env:
+      TT02_C1_ROLLING: ${{ matrix.mode == 'rolling' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate full vehicle variants and validate structure
+        run: |
+          python3 scripts/generate_hardware_variants.py
+          python3 scripts/generate_wishbone.py
+          python3 scripts/generate_full_hardware.py
+          python3 scripts/generate_physics_drive.py
+          extra=()
+          if [ "$TT02_C1_ROLLING" = 1 ]; then extra+=(--rolling); fi
+          python3 scripts/check_hardware_c1.py "${extra[@]}"
+      - name: Install Harmonic
+        run: |
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y curl gnupg lsb-release
+          sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
+          sudo apt-get update
+          sudo apt-get install -y gz-harmonic xvfb xauth libgl1-mesa-dri
+      - name: Validate SDF and actual native camera and C1 publication
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          GZ_PARTITION: c1-hw-${{ github.run_id }}-${{ matrix.mode }}
+        run: |
+          export GZ_SIM_RESOURCE_PATH="$PWD/models"
+          for file in worlds/{integrated,compliant,torque,wishbone,full_hardware,physics_drive,physics_fixed_arm,physics_torque,physics_full_duty}_bench.sdf; do gz sdf -k "$file"; done
+          gz sdf -k models/tt02_bumperless/integrated.sdf
+          mkdir -p results/c1_hardware
+          xvfb-run -a gz sim -v 4 -s -r worlds/integrated_bench.sdf > results/c1_hardware/gz.log 2>&1 &
+          sim=$!
+          trap 'kill "$sim" 2>/dev/null || true' EXIT
+          topic=/lidar/c1/scan
+          if [ "$TT02_C1_ROLLING" = 1 ]; then topic=/lidar/c1/snapshot; fi
+          timeout 90s gz topic -e -n 1 -t "$topic" > results/c1_hardware/scan.txt
+          timeout 90s gz topic -e -n 1 -t /hardware/camera/image > results/c1_hardware/camera.txt
+          test -s results/c1_hardware/scan.txt
+          test -s results/c1_hardware/camera.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import os,re
+          s=Path('results/c1_hardware/scan.txt').read_text()
+          expected=1000 if os.environ['TT02_C1_ROLLING']=='1' else 500
+          assert re.search(r'^count:\s*'+str(expected)+r'\s*$',s,re.M),s[:500]
+          assert len(re.findall(r'^ranges:',s,re.M))==expected
+          print('Actual Gazebo native C1 frame count:',expected)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c1-hardware-${{ matrix.mode }}
+          path: |
+            results/c1_hardware_check.json
+            results/c1_hardware/
+            results/model_parameters.json
+            models/tt02_bumperless/
+            worlds/*bench.sdf
