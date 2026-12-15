@@ -45,6 +45,12 @@ case "${TT02_TEST_SPEED_KMH:-3}" in
     ;;
   *) echo 'test speed must be 3, 6, 8, 10 or 11 km/h' >&2;exit 2;;
 esac
+if [[ "${TT02_TRAFFIC_MOVING:-0}" == 1 ]]; then
+    cmake -S camera/tests/traffic_build -B "$out/traffic_build"
+    cmake --build "$out/traffic_build" -j2
+    test -s "$out/traffic_build/libtt02_scripted_traffic.so"
+    python camera/scripts/enable_moving_target.py "$out" "$out/traffic_build/libtt02_scripted_traffic.so"
+fi
 export GZ_SIM_RESOURCE_PATH="$hw/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
 export GZ_PARTITION="${TT02_PARTITION:-tt02-camera-moving-oval}"
 gz sdf -k "$out/moving_oval.sdf"
