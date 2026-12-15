@@ -97,6 +97,7 @@ class Stage71Controller:
         self.error_cap_mps=None;self.error_limited_frames=0
         self.predicted_offset_m=None;self.predictive_limited_frames=0;self.r9_limited_frames=0
         self.allow_straight_boost=False;self.straight_boost_planned_frames=0;self.accel_limit_mps2=ACCEL
+        self.monitor_near=None;self.monitor_wide=None
         self.anchor=None;self.recovery=0;self.speed=0.;self.stamp=None
         self.clear_frames=0;self.straight_frames=0;self.stable_time=0.;self.fast_stable_time=0.
         self.straight=False;self.normal=False;self.fast=False;self.hold_s=0.;self.delta=0.;self.last_fit=None
@@ -108,6 +109,7 @@ class Stage71Controller:
         self.fast_stable_time=0.;self.hold_s=0.;self.last_fit=None;self.blend=0.
     def update(self,paths,speed,wide_paths,stamp_ns):
         if not math.isfinite(speed) or not 0<speed<=MAX_SPEED+1e-9:raise ValueError('invalid stage71 speed')
+        self.monitor_near=None;self.monitor_wide=None
         elapsed=.03 if self.stamp is None else (stamp_ns-self.stamp)/1e9
         dt=max(0.,min(.15,elapsed));self.stamp=stamp_ns
         self.offset=None;self.heading=None;self.lookahead_m=.55;self.curve_distance_m=None;self.tight_preview=False;self.error_cap_mps=None;self.predicted_offset_m=None;self.accel_limit_mps2=ACCEL
@@ -120,6 +122,7 @@ class Stage71Controller:
         base_k=w/v;self.raw_k=base_k
         a=next(a for a in candidates(paths) if abs(a[0,1])<=.20)
         self.anchor=float(a[0,1]);wide=matched_wide(a,wide_paths)
+        self.monitor_near=a;self.monitor_wide=wide
         near_curves=curve_limits(a)
         far_curves=curve_limits(wide) if wide is not None else []
         self.tight_preview=any(k>=1.2 and d<=.65 for d,k in near_curves+far_curves)

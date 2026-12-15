@@ -1,0 +1,39 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TT-02 Camera R10 Monitor</title>
+<style>*{box-sizing:border-box}body{margin:16px;background:#111820;color:#e6eef7;font:14px system-ui,sans-serif}header{display:flex;align-items:center;justify-content:space-between;gap:12px}h1{font-size:22px;margin:0}h2{font-size:15px;margin:0 0 8px}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:12px 0}.stats div,section{background:#1c2734;border:1px solid #35475b;border-radius:8px;padding:12px}.stats b{display:block;font-size:21px;margin-top:5px}.grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}img{width:100%;height:290px;object-fit:contain;background:#090e13;border-radius:4px}small,footer{color:#9badc1}.split{display:grid;grid-template-columns:1fr 1fr;gap:6px}.split img{height:290px}.empty{height:290px;display:grid;place-items:center;background:#111820;color:#8da1b8;text-align:center;border-radius:4px}.legend{display:flex;gap:12px;flex-wrap:wrap;margin:10px 0}.green{color:#64f080}.blue{color:#46aaf0}.pink{color:#f06ec8}.orange{color:#ffa500}.yellow{color:#ffd700}.status{margin:10px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px}.status span{display:block;padding:7px;background:#1c2734;border-radius:4px}#state{color:#9badc1}@media(max-width:1100px){.grid{grid-template-columns:1fr 1fr}}@media(max-width:680px){.grid{grid-template-columns:1fr}img,.split img,.empty{height:230px}}</style>
+<header><h1>TT-02 | Camera R10 Monitor</h1><span id="state">데이터 대기</span></header>
+<div class="stats" id="stats"></div>
+<div class="grid">
+<section><h2>01 원본 카메라</h2><img id="original" alt="원본 대기"><small>실제 1920×1200 입력 (표시용 축소)</small></section>
+<section><h2>02 BEV · 원본 변환</h2><div class="split"><div><small>근거리 1.0m</small><img id="near" alt="근거리 대기"></div><div><small>원거리 3.5m</small><img id="wide" alt="원거리 대기"></div></div></section>
+<section><h2>03 원본 + LiDAR 감지</h2><div class="empty">LiDAR 통합팀 연결 대기<br>미연결 데이터를 표시하지 않습니다.</div></section>
+<section><h2>04 근거리 인식 · 흰선 추종</h2><img id="near_paths" alt="차선 인식 대기"><small>실제 검출 마스크 및 현재 제어에 사용된 경로</small></section>
+<section><h2>05 원거리 인식 · 합류 / 분기</h2><img id="wide_paths" alt="원거리 경로 대기"><small>현재 추종 흰선과 확인된 좌우 인접 흰선</small></section>
+<section><h2>06 추월 / 복귀 경로</h2><div class="empty">추월 알고리즘 미연결<br>임의 후보 경로를 생성하지 않습니다.</div></section>
+</div>
+<div class="legend"><span class="green">━ 실제 선택 흰선</span><span class="blue">━ 좌측 인접 흰선</span><span class="pink">━ 우측 인접 흰선</span><span class="yellow">━ 노란 경계</span><span class="orange">━ 최종 조향 명령 원호</span><span>━ 기타 / 미분류 흰선</span></div>
+<div class="status" id="details"></div><footer>속도·조향각은 명령값. 좌우는 차량 기준, 고정 글로벌 차선 번호 아님. 오렌지 원호는 순간 명령 곡률의 0.8m 예측. 화면은 별도 프로세스이며 프레임 누락 가능. 실제 추월 및 LiDAR 융합은 통합팀 범위.</footer>
+<script>
+const $=id=>document.getElementById(id);
+const stats=[["목표 속도","target_kmh"," km/h",2],["등가 조향각","steering_deg","°",1],["입력 FPS (추정)","input_fps","",1],["제어 FPS","control_fps","",1],["표시 FPS","display_fps","",1],["연산 시간","processing_ms"," ms",1],["프레임 지연","frame_age_ms"," ms",1]];
+const details=[["제어 모드","mode"],["제어 판단","reason"],["합류/분기","branch_reason"],["경로 복구","reseed_reason"],["직선 추정 오차 (cm)","fit_offset_m",100],["방향 오차 (°)","fit_heading_rad",180/Math.PI],["관측 거리 (m)","preview_m",1],["조향 목표 거리 (m)","lookahead_m",1],["속도 상한 (km/h)","speed_limit_kmh",1],["예측 노란선 여유 (mm)","yellow_clearance_m",1000],["경계 보정","yellow_reason"],["명령 수락","accepted"],["모니터 누락","monitor_skipped",1]];
+let last=null,times=[],busy=false;
+function val(v,mul){return v==null?"—":typeof v==="number"?(v*(mul||1)).toFixed(2):String(v)}
+function text(el,value){el.textContent=value}
+function init(){for(const [label,id] of stats){let e=document.createElement("div"),b=document.createElement("b");e.append(label,b);b.id="s_"+id;b.textContent="—";$("stats").append(e)}for(const [label,id] of details){let e=document.createElement("span");e.id="d_"+id;e.textContent=label+": —";$("details").append(e)}}init();
+async function loop(){
+ try{
+  let r=await fetch("/frame",{cache:"no-store"}),m=await r.json();
+  if(m.sequence==null){text($("state"),"데이터 대기 / STALE");for(const [,id] of stats)text($("s_"+id),"—");for(const [label,id] of details)text($("d_"+id),label+": —");for(const id of ["original","near","wide","near_paths","wide_paths"])$(id).removeAttribute("src");last=null;times=[]}
+  else if(m.wall!==last){
+   // Decode every panel before presenting this camera sequence.
+   const ims=Object.entries(m.images).map(([id,b64])=>{let im=new Image();im.src="data:image/jpeg;base64,"+b64;return [id,im]});
+   await Promise.all(ims.map(([,im])=>im.decode()));for(const [id,im] of ims)if($(id))$(id).src=im.src;
+   last=m.wall;let now=performance.now();times.push(now);times=times.filter(x=>now-x<1000);m.display_fps=times.length;
+   text($("state"),m.state+" · #"+m.sequence);
+   for(const [label,id,unit,prec] of stats)text($("s_"+id),m[id]==null?"—":Number(m[id]).toFixed(prec)+unit);
+   for(const [label,id,mul] of details)text($("d_"+id),label+": "+val(m[id],mul));
+  }
+ }catch(e){text($("state"),"모니터 연결 오류")}
+ requestAnimationFrame(loop)
+}loop();
+</script></html>

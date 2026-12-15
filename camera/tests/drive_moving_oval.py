@@ -65,6 +65,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         if not lib.bridge_enable_lidar(handle):
             lib.bridge_close(handle);proc.close();raise RuntimeError('native lidar subscription failed')
         lidar_stats=(C.c_int64*6)()
+    from camera_monitor_io import CameraPublisher
+    observer=CameraPublisher()
     monitor=None;recovery_frames=0;last_anchor=None;branch_control=None;yellow_guard=None
     boundary_mode=os.environ.get('TT02_BOUNDARY_CONTROL')=='1'
     if boundary_mode:
@@ -165,6 +167,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 if command_ok:
                     accepted+=1
                     if v>0 and state in ('TRACKING','RECOVERING_WIDE'):moving_outputs+=1
+                if observer.enabled:
+                    observer.publish(seq,stamp,im,scales,controller,v,w,state,elapsed,age,command_ok,yellow_guard,branch_control,bad)
                 last_output_stamp=stamp
                 if state in ('TRACKING','RECOVERING_WIDE'):good+=1;loss=0
                 else:loss+=1
@@ -196,7 +200,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         output_end=time.monotonic_ns()
         if lidar_stats is not None:lib.bridge_lidar_stats(handle,lidar_stats)
         for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
-        lib.bridge_close(handle);proc.close()
+        observer.close();lib.bridge_close(handle);proc.close()
     result=dict(end=end,error=error,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage71' if stage71 else 'stage70' if stage70 else 'stage69' if stage69 else 'stage68' if stage68 else ('stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')))),corner_target_kmh=7. if stage67 or stage68 or stage69 or stage70 or stage71 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_control_c1_monitor_only' if lidar_enabled else 'camera_only_experimental_moving_trial',full_lap_verified=False)
     if lidar_stats is not None:
         n,bad,sim_ns,wall_ns,gap,age=map(int,lidar_stats)
