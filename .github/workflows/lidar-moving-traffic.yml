@@ -1,0 +1,24 @@
+name: LiDAR moving traffic preflight
+on:
+  push:
+    branches: ['validation/lidar-moving-traffic']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y ros-jazzy-gz-sim-vendor ros-jazzy-gz-plugin-vendor cmake g++
+      - shell: bash
+        run: |
+          set -eo pipefail
+          source /opt/ros/jazzy/setup.bash
+          bash -n camera/tests/run_lidar_traffic.sh camera/tests/run_moving_oval.sh
+          python3 camera/tests/test_lidar_traffic.py
+          cmake -S camera/tests/traffic_build -B /tmp/traffic-build
+          cmake --build /tmp/traffic-build --parallel 2
+          echo 'Static checks and native compilation only; motion and lidar detection not certified.'

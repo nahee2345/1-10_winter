@@ -42,6 +42,12 @@ case "${TT02_TEST_SPEED_KMH:-3}" in
 esac
 export GZ_SIM_RESOURCE_PATH="$hw/models${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
 export GZ_PARTITION="${TT02_PARTITION:-tt02-camera-moving-oval}"
+if [[ "${TT02_LIDAR_TRAFFIC:-0}" == 1 ]]; then
+    [[ "${TT02_TRACK100M:-0}" == 1 ]] || { echo 'Traffic requires 100m track' >&2;exit 2; }
+    cmake -S camera/tests/traffic_build -B "$out/traffic_build" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$out/traffic_build" --parallel 2
+    python camera/scripts/add_lidar_traffic.py "$out" "$out/traffic_build/libtt02_scripted_traffic.so"
+fi
 gz sdf -k "$out/moving_oval.sdf"
 bash camera/tests/build_direct_bridge.sh "$out" "${TT02_TEST_SPEED_KMH:-3}"
 if [[ "${TT02_GUI:-1}" == 0 ]]; then
