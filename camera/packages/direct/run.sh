@@ -13,8 +13,8 @@ lighting="${1:-normal}"
 case "$lighting" in all) maps=(normal bright dark mixed);; normal|bright|dark|mixed) maps=("$lighting");; *) echo 'Use normal|bright|dark|mixed|all' >&2;exit 2;; esac
 # These flags select the recorded Stage73 branch-continuity trial only.
 export TT02_ROS2=0 TT02_NATIVE_ONLY=1 TT02_CPU_CI=0 TT02_VARIABLE_BRANCH=1
-export TT02_DIRECT_MERGE_GUARD="${TT02_DIRECT_MERGE_GUARD:-1}"
-case "$TT02_DIRECT_MERGE_GUARD" in 0|1) ;; *) echo 'TT02_DIRECT_MERGE_GUARD must be 0 or 1' >&2;exit 2;; esac
+export TT02_DIRECT_MERGE_GUARD="${TT02_DIRECT_MERGE_GUARD:-2}"
+case "$TT02_DIRECT_MERGE_GUARD" in 0|1|2) ;; *) echo 'TT02_DIRECT_MERGE_GUARD must be 0, 1 or 2' >&2;exit 2;; esac
 unset TT02_BOUNDARY_CONTROL TT02_CORRIDOR_CONTROL TT02_STAGE75 TT02_STAGE77 TT02_WIDE_RANGE TT02_COMMON_TIMING_GUARD TT02_DIRECT_DIAGNOSTIC
 python -c 'import cupy as cp, cv2; assert cp.cuda.runtime.getDeviceCount()>0; print("CUDA device available")'
 bash "$here/preflight.sh"

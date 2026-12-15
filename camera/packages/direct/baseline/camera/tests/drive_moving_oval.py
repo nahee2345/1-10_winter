@@ -73,13 +73,17 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     output_start=None;output_end=None;accepted=0;moving_outputs=0;first_output_stamp=None;last_output_stamp=None
     rx_first=rx_last=None
     merge_guard=None;loss_start=None
-    if os.environ.get('TT02_DIRECT_MERGE_GUARD')=='1':
-        from direct_merge_guard import MergeGuard,observed_points
+    guard_version=os.environ.get('TT02_DIRECT_MERGE_GUARD','0')
+    if guard_version in ('1','2'):
+        if guard_version=='2':
+            from direct_merge_guard_v2 import MergeGuard,observed_points
+        else:
+            from direct_merge_guard import MergeGuard,observed_points
         merge_guard=MergeGuard()
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
-            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','merge_guard_reason','yellow_predicted_clearance_m','yellow_point_count','guard_horizon_m','guard_ms'])
+            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','merge_guard_reason','yellow_predicted_clearance_m','yellow_point_count','guard_horizon_m','guard_ms','guard_initial_clearance_m','guard_future_clearance_m','offset_candidates_total','offset_rejected_total'])
             while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
                 if monitor is not None:
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
@@ -91,6 +95,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                 cv2.imwrite(str(root/'boundary_camera.jpg'),im)
                                 cv2.imwrite(str(root/'boundary_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                                 cv2.imwrite(str(root/'boundary_wide.png'),overlay(scales[1]['im'],scales[1]['paths']['paths'],wide.resolution))
+                                cv2.imwrite(str(root/'boundary_yellow_near.png'),scales[0]['result']['yellow'])
+                                cv2.imwrite(str(root/'boundary_yellow_wide.png'),scales[1]['result']['yellow'])
                                 (root/'boundary_paths.json').write_text(json.dumps(dict(near=paths,wide=scales[1]['paths']['paths'],pose=list(pose),stamp=stamp,guard_reason=merge_guard.reason if merge_guard else None,predicted_clearance_m=merge_guard.predicted if merge_guard else None,yellow_points=yellow.tolist() if yellow is not None else []),indent=2))
                             break
                     else:
@@ -159,7 +165,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 else:
                     loss+=1
                     if loss_start is None:loss_start=stamp
-                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),merge_guard.reason if merge_guard else None,merge_guard.predicted if merge_guard else None,merge_guard.point_count if merge_guard else None,merge_guard.horizon if merge_guard else None,guard_ms])
+                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),merge_guard.reason if merge_guard else None,merge_guard.predicted if merge_guard else None,merge_guard.point_count if merge_guard else None,merge_guard.horizon if merge_guard else None,guard_ms,getattr(merge_guard,'initial_clearance',None),getattr(merge_guard,'future_clearance',None),getattr(merge_guard,'candidates',None),getattr(merge_guard,'rejected',None)])
                 count+=1
                 if count%(120 if fast_path else 30)==1:
                     mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
@@ -204,7 +210,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if merge_guard is not None:result.update(merge_guard.evidence())
     from transport_fps import input_metrics
     result.update(input_metrics(rx_first,rx_last))
-    result.update(transport='direct',perception_backend='cuda',controller_revision='stage73_merge_guard' if merge_guard is not None else 'stage73_branch',
+    result.update(transport='direct',perception_backend='cuda',controller_revision='stage73_offset_arc_v2' if guard_version=='2' else ('stage73_merge_guard' if merge_guard is not None else 'stage73_branch'),
                   baseline_source_sha='f10bc3367cc54956c7f68aee7223b2167fd6b14a',package_commit=meta['camera_sha'])
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)

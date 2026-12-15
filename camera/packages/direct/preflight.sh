@@ -6,3 +6,4 @@ python -m py_compile camera/tests/drive_moving_oval.py camera/scripts/prepare_fa
 python camera/tests/test_control_scale.py
 python camera/tests/test_variable_branch_control.py
 python camera/tests/test_direct_merge_guard.py
+PYTHONPATH="$PWD/camera/scripts${PYTHONPATH:+:$PYTHONPATH}" python camera/tests/test_direct_merge_guard_v2.py
