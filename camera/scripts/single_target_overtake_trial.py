@@ -86,6 +86,32 @@ def recover_local_guide(near,wide,last_fit):
     if not ranked or (len(ranked)>1 and ranked[1][0]-ranked[0][0]<.025):return None
     return ranked[0][1],ranked[0][2]
 
+def observed_front_conflict(guard,follow,k):
+    """Only currently observed forward points on the selected white guide.
+    A side obstacle or absent return is not an overtaking trigger.
+    """
+    if follow is None or not guard.valid:return None
+    a=np.asarray(follow,float);p=np.asarray(guard.points,float)
+    if a.ndim!=2 or a.shape[1]!=2 or len(a)<8 or not np.isfinite(a).all() or np.any(np.diff(a[:,0])<-.005) or not len(p):return None
+    p=p[(p[:,0]>=max(.30,float(a[0,0])))&(p[:,0]<=min(float(a[-1,0]),4.+FRONT_EXTENT))]
+    if not len(p):return None
+    y=np.interp(p[:,0],a[:,0],a[:,1])
+    p=p[np.abs(p[:,1]-y)<=CAR_WIDTH/2+.045]
+    if not len(p):return None
+    # Use the same swept-envelope distance as the braking controller.
+    return swept_gap(p,k,4.,a)
+
+def adjacent_available(fit,current,yellow,guard):
+    """Cheap observed-corridor rejection before creating a transition."""
+    d=fit[0]-current[0]
+    if not .32<=abs(d)<=.58 or abs(fit[1]-current[1])>.10:return False
+    if lane_signature(yellow,fit) is None:return False
+    p=guard.points
+    if len(p):
+        forward=(p[:,0]>=.25)&(p[:,0]<=1.65+FRONT_EXTENT)
+        if np.any(forward & (np.abs(p[:,1]-fit[0]-fit[1]*p[:,0])<=CAR_WIDTH/2+.13)):return False
+    return True
+
 def transition(offset,slope,horizon=1.65):
     # Observed straight stripe plus cubic lateral blend. No global map.
     length=max(.70,min(1.50,1.50*math.sqrt(abs(offset)/.45)))
@@ -186,6 +212,7 @@ class SingleTargetOvertakeTrial:
         self.early_base_frames=0;self.recovery_follow=None;self.near_abort_frames=0
         self.target_signature=None;self.pending_signature=None;self.recovery_deadline=None
         self.recovered_changes=0;self.recovery_identity_frames=0;self.recovery_identity_expired=0
+        self.front_trigger_frames=0;self.candidate_generated=0;self.no_front_frames=0;self.no_adjacent_frames=0
     def wait(self,reason):
         self.centered_time=0.;self.waited+=1;self.reason=reason
         return 0.,0.,'OVERTAKE_WAIT'
@@ -252,8 +279,18 @@ class SingleTargetOvertakeTrial:
             # Count closing motion even when the current guide is temporarily lost.
             # No forward credit after a missed frame or during a stopped command.
             self.front_proxy+=(self.TARGET_MAX-self.EGO_FACTOR*max(0.,previous_speed))*dt
-        fits=guides(wide)
         if self.phase=='RETURN_COMPLETE':self.phase='FOLLOW'
+        # Ordinary driving does not fit adjacent stripes or generate an
+        # overtaking path until the current forward corridor is obstructed.
+        if self.phase in ('FOLLOW','PREPARE'):
+            current=straight_fit(follow) if follow is not None else None
+            eligible=state=='TRACKING' and v>0 and current is not None and abs(current[0])<=.10 and abs(current[1])<=.15 and abs(w/v)<=.35
+            gap=observed_front_conflict(guard,follow,w/v) if eligible else None
+            if gap is None or not .85<=gap<=4.:
+                self.phase='FOLLOW';self.prepared=0.;self.no_front_frames+=1
+                self.reason='FOLLOW' if eligible else 'FOLLOW_NO_STABLE_CURRENT_GUIDE'
+                return v,w,state
+        fits=guides(wide)
         # After alignment, ordinary camera steering owns the vehicle. The
         # overtaking state only observes the other lane and may request return.
         if self.phase=='PASSING':
@@ -317,19 +354,21 @@ class SingleTargetOvertakeTrial:
             if current is None or abs(current[0])>.10 or abs(current[1])>.15 or abs(w/v)>.35:
                 if preparing:return self.wait('PREPARE_CURRENT_GUIDE_UNCERTAIN')
                 return v,w,state
-            gap=swept_gap(guard.points,w/v,4.,follow)
+            gap=observed_front_conflict(guard,follow,w/v)
             if gap is None or not .85<=gap<=4.:
                 self.phase='FOLLOW';self.prepared=0
                 return v,w,state
+            self.front_trigger_frames+=1
             options=[]
             for fit in fits:
                 d=fit[0]-current[0]
-                if not .32<=abs(d)<=.58 or abs(fit[1]-current[1])>.10:continue
+                if not adjacent_available(fit,current,yellow,guard):continue
                 path=transition(*fit)
                 if self.safe(path,yellow,guard):
                     options.append((abs(abs(d)-.45),fit,path,d))
             if not options:
                 self.phase='FOLLOW';self.prepared=0
+                self.no_adjacent_frames+=1
                 self.reason='NO_OBSERVED_SAFE_ADJACENT_GUIDE';return v,w,state
             options.sort(key=lambda item:item[0])
             _,fit,plan,d=options[0]
@@ -341,6 +380,7 @@ class SingleTargetOvertakeTrial:
                 self.prepared=self.prepared+dt if previous_speed<=self.ENTRY_SPEED else 0.
                 if self.prepared<self.prepare_required:
                     cap=min(v,self.ENTRY_SPEED);return cap,cap*w/v,state
+            self.candidate_generated+=1
             self.last_fit=fit;self.path=plan
             self.target_signature=lane_signature(yellow,fit);self.pending_signature=None
             self.side=1 if d>0 else -1;self.spacing=abs(d)
@@ -497,6 +537,8 @@ class SingleTargetOvertakeTrial:
             experimental_overtake_wait_frames=self.waited,experimental_overtake_phase=self.phase,
             experimental_overtake_reason=self.reason,experimental_slow_entry_frames=self.slow_entry_frames,experimental_completion_checks=self.completion_checks,experimental_return_started=self.return_started,
             experimental_return_completed=self.return_completed,
+            experimental_front_trigger_frames=self.front_trigger_frames,experimental_overtake_paths_activated=self.candidate_generated,
+            experimental_no_front_frames=self.no_front_frames,experimental_no_adjacent_frames=self.no_adjacent_frames,
             experimental_recovered_lane_changes=self.recovered_changes,experimental_recovery_identity_frames=self.recovery_identity_frames,
             experimental_recovery_identity_expired=self.recovery_identity_expired,experimental_base_handoff_frames=self.base_handoff_frames,experimental_early_base_frames=self.early_base_frames,experimental_near_abort_frames=self.near_abort_frames,experimental_local_guide_recovered=self.local_recovered,
             experimental_maneuver_aborts=self.handoff_aborts,experimental_merge_entries=self.merge_entries,experimental_merge_follow_frames=self.merge_follow_frames,
