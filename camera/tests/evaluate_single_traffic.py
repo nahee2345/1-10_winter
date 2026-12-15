@@ -57,17 +57,20 @@ def evaluate(root):
     tail=p[ts>=ts[-1]-1_000_000_000]
     stopped=bool(len(tail)>=2 and np.linalg.norm(np.diff(tail[:,:2],axis=0),axis=1).sum()<=.05)
     remaining=float(tx-rear-(p[-1,0]+.377))
+    # Measure conservative longitudinal gap while still behind in the same lane.
+    front_x=p[:,0]+.3785*np.cos(p[:,2])+.0945*np.abs(np.sin(p[:,2]))
+    minimum_gap=float(np.min(tx-rear-front_x)) if fixture['case']=='same' else None
     passed=bool(np.max(p[:,0])>=tx+1.)
     common=bool(run.get('end')=='TIME_LIMIT' and not run.get('error') and run.get('lidar_control_enabled') and run.get('lidar_scan_status')=='PASS' and gap_ms<=250 and hits>=2 and collisions==0 and run.get('min_yellow_clearance_m',0)>0)
     if fixture['case']=='same':
-        ok=common and (slow+stop)>0 and stopped and .03<=remaining<=1.0 and not passed
+        ok=common and (slow+stop)>0 and stopped and .10<=remaining<=1.0 and minimum_gap>=.10 and not passed
     else:
         ok=common and passed and slow==0 and stop==0
     return dict(status='PASS' if ok else 'FAIL',case=fixture['case'],target_count=1,
         target_static=True,target_source_sha=fixture.get('target_source_sha'),target_dimensions_m=fixture.get('target_dimensions_m'),observed_target_scan_frames=hits,aligned_valid_scans=valid,
         sampled_envelope_overlaps=collisions,pose_max_gap_ms=gap_ms,
         lidar_obstacle_slow_frames=slow,lidar_obstacle_stop_frames=stop,
-        actual_stationary_last_second=stopped,final_longitudinal_gap_m=remaining,
+        actual_stationary_last_second=stopped,final_longitudinal_gap_m=remaining,minimum_longitudinal_gap_m=minimum_gap,required_safety_gap_m=.10,
         passed_target=passed,actual_overtake_status='NOT_IMPLEMENTED',
         lane_change_allowed=False,termination=run.get('end'),package_commit=run.get('package_commit'),
         scope='stationary target only; sampled nominal footprint evaluation, not dynamic TTC or overtaking certification')
