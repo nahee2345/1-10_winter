@@ -75,8 +75,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if lidar_control:
         if not lidar_enabled or direct_refine not in (11,12) or not stage71:
             lib.bridge_close(handle);proc.close();raise ValueError('lidar control requires C1 R11/R12 Stage71')
-        from c1_follow_guard import C1FollowGuard
-        lidar_guard=C1FollowGuard()
+        from c1_follow_guard import C1FollowGuard,PaceEligibility
+        lidar_guard=C1FollowGuard();pace_gate=PaceEligibility() if speed6 else None
         if os.environ.get('TT02_EXPERIMENTAL_OVERTAKE')=='1':
             fixture=json.loads((root/'traffic_fixture.json').read_text())
             if os.environ.get('TT02_TRAFFIC_MOVING')!='1' or fixture.get('target_count') not in (1,2,3) or fixture.get('target_static') is not False:
@@ -183,6 +183,25 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 paths=scales[0]['paths']['paths']
                 if do_wide:last_wide=scales[1]
                 wp=scales[1]['paths']['paths'] if do_wide else []
+                lidar_age_ms=None
+                if lidar_guard is not None:
+                    got=lib.bridge_read_lidar(handle,scan_ranges,scan_angles,scan_info,lidar_guard.seq)
+                    if got<0:
+                        # Last native message invalid: cannot reuse the older scan.
+                        lidar_guard.valid=False;lidar_guard.scan_reason='NATIVE_INVALID_OR_WAIT'
+                        age_s=float('inf');delta_s=float('inf')
+                    else:
+                        if got==1:
+                            lidar_guard.ingest(int(scan_info[0]),int(scan_info[1]),scan_angles,scan_ranges)
+                            if traffic_scan_log is not None:
+                                traffic_scan_log.write(json.dumps(dict(stamp_ns=int(scan_info[1]),valid=lidar_guard.valid,points_m=lidar_guard.points.tolist()),allow_nan=False)+'\n')
+                        age_s=scan_info[2]/1e9;delta_s=(stamp-scan_info[1])/1e9
+                        lidar_age_ms=age_s*1000
+                if speed6:
+                    eligible=pace_gate.update(int(stamp),lidar_guard,age_s,delta_s,
+                        overtake_trial.phase if overtake_trial is not None else 'FOLLOW')
+                    controller.speed6=eligible
+                    yellow_guard.speed6=eligible
                 guard_ms=0.;pre_yellow_speed=None;previous_speed=controller.speed
                 if branch_control is not None:
                     guard_start=time.perf_counter()
@@ -207,21 +226,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                         if recovered is not None:
                             v,w=recovered;state='RECOVERING_WIDE';recovery_frames+=1
                     # If no current confirmed path, keep zero command and observe.
-                pre_lidar_speed=v;lidar_age_ms=None
+                pre_lidar_speed=v
                 camera_state=state
                 if lidar_guard is not None:
-                    got=lib.bridge_read_lidar(handle,scan_ranges,scan_angles,scan_info,lidar_guard.seq)
-                    if got<0:
-                        # Last native message invalid: cannot reuse the older scan.
-                        lidar_guard.valid=False;lidar_guard.scan_reason='NATIVE_INVALID_OR_WAIT'
-                        age_s=float('inf');delta_s=float('inf')
-                    else:
-                        if got==1:
-                            lidar_guard.ingest(int(scan_info[0]),int(scan_info[1]),scan_angles,scan_ranges)
-                            if traffic_scan_log is not None:
-                                traffic_scan_log.write(json.dumps(dict(stamp_ns=int(scan_info[1]),valid=lidar_guard.valid,points_m=lidar_guard.points.tolist()),allow_nan=False)+'\n')
-                        age_s=scan_info[2]/1e9;delta_s=(stamp-scan_info[1])/1e9
-                        lidar_age_ms=age_s*1000
                     if state=='RECOVERING_WIDE' and v>0 and controller.follow_points is None and getattr(controller,'monitor_wide',None) is not None:
                         # Current camera recovery path, in rear-axle coordinates.
                         controller.follow_points=np.asarray(controller.monitor_wide,float)+[.1285,0.]
@@ -348,6 +355,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         result.update(required_laps=2 if seconds>=150 else 0,trial_timeout_s=seconds,monitor_publish_fps=publish_hz)
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded,merge_raster_confirmed_frames=branch_control.raster_confirmed_frames,merge_fast_branch_frames=branch_control.fast_branch_frames,merge_reseed_attempts=branch_control.reseed_attempts,merge_reseed_frames=branch_control.reseed_frames,merge_common_prefix_frames=branch_control.common_frames,merge_near_only_attempts=branch_control.near_only_attempts,merge_near_only_frames=branch_control.near_only_frames,merge_raw_attempts=branch_control.raw_attempts,merge_raw_frames=branch_control.raw_frames)
     if yellow_guard is not None:result.update(yellow_guard.evidence())
+    if speed6:result.update(pace_eligible_frames=pace_gate.enabled_frames,pace_blocked_frames=pace_gate.blocked_frames,pace_last_gate_reason=pace_gate.reason)
     from direct_receiver_fps import input_metrics
     result.update(input_metrics(rx_first,rx_last))
     result.update(speed6_profile=speed6,pace_target_kmh=6. if speed6 else None,pace_boost_frames=getattr(controller,'pace_boost_frames',0),
