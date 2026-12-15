@@ -819,6 +819,24 @@ class RefineTests(unittest.TestCase):
         world=E.fromstring('<world><model name="tt02_bumperless"><pose>0 0 .0355 0 0 0</pose></model></world>')
         with self.assertRaises(ValueError):
             append_target(world,world.find('model'),[row[:8]+(row[4],0.)],'adjacent')
+    def test_moving_traffic_lighting_dispatch(self):
+        import subprocess,tempfile,shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);testdir=root/'camera/tests';testdir.mkdir(parents=True)
+            shutil.copy(Path(__file__).with_name('run_camera_direct.sh'),testdir)
+            # Exercise the real dispatcher without starting Gazebo or nested tests.
+            (testdir/'run_track100m.sh').write_text('printf "%s|%s|%s|%s\\n" "$TT02_TRAFFIC_COUNT" "$1" "$2" "$3"\n')
+            bindir=root/'bin';bindir.mkdir()
+            fake=bindir/'python';fake.write_text('#!/bin/sh\nexit 0\n');fake.chmod(0o755)
+            env=dict(os.environ,PATH=str(bindir)+os.pathsep+os.environ['PATH'],
+                     TT02_DIRECT_REFINE='12',TT02_VEHICLE_PROFILE='c1',TT02_LIDAR_CONTROL='1')
+            for light in ('normal','bright','dark','mixed'):
+                proc=subprocess.run(['bash',str(testdir/'run_camera_direct.sh'),'traffic-moving-3',light],
+                    env=env,text=True,capture_output=True,check=True)
+                self.assertEqual(proc.stdout.strip(),f'3|{light}|two-laps|fast')
+            proc=subprocess.run(['bash',str(testdir/'run_camera_direct.sh'),'traffic-moving-3','invalid'],
+                env=env,text=True,capture_output=True)
+            self.assertEqual(proc.returncode,2)
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')
