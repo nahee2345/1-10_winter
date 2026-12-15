@@ -657,6 +657,17 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(t.changed,0)
         for _ in range(4):t.confirm_command(True,1.,'TRACKING',.1)
         self.assertEqual(t.changed,1);self.assertEqual(t.phase,'PASSING')
+    def test_rear_target_selects_distinct_guide_when_middle_coincides(self):
+        from enable_moving_target import distinct_rear_guide
+        # Near the actual track's start, right and mid slots coincide.
+        arc=[0.,90.,100.]
+        right=('right',None,arc,[(0.,0.),(-10.,0.),(0.,0.)])
+        mid=('mid',None,arc,[(0.,0.),(-10.,0.),(0.,0.)])
+        left=('left',None,arc,[(0.,.45),(-10.,.45),(0.,.45)])
+        to_arc=lambda path,s:s%100.
+        self.assertEqual(distinct_rear_guide([right,mid,left],-4.,to_arc)[0],'left')
+        with self.assertRaises(ValueError):
+            distinct_rear_guide([right,mid,mid],-4.,to_arc)
     def test_all_target_pass_requires_ahead_then_alongside_then_behind(self):
         from evaluate_moving_traffic import forward_pass_events
         self.assertEqual(forward_pass_events([-4,-3,-2,-1],[0,0,0,0]),(0,False))
