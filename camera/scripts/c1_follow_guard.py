@@ -7,12 +7,19 @@ from pathlib import Path
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'lidar_native'))
 from c1_core import Scan,FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
-from c1_tracking import decode,Pose,DEFAULT_MASK
+from c1_tracking import decode,Pose,DEFAULT_MASK,blocked
 BRAKE=1.5
 REACTION=.25
 MAX_AGE=.20
 PAD=.045
 STEP=.025
+# Only the pinned simulation hardware-c1 model c94ae0d: power proxy
+# center (.185,.020,.055), size (.070,.050,.035), intersects scan z=.0713.
+# Relative to sensor (.225,0), its near edge is x=-.005m, y=-.005..+.045.
+# Mask the analytically occluded rays, including the original rear mask.
+# Masked returns remain UNKNOWN; this is NOT a measured real C1 mask.
+POWER_MASK=(math.atan2(.045,-.005),math.atan2(-.005,-.005)%(2*math.pi))
+SIM_MASK=DEFAULT_MASK+(POWER_MASK,)
 
 def swept_gap(points,k,horizon,follow=None):
     """Sample the commanded arc and current observed camera guide.
@@ -54,21 +61,33 @@ class C1FollowGuard:
         self.seq=0;self.points=np.empty((0,2));self.valid=False
         self.reason='LIDAR_WAIT';self.gap=None;self.cap=None
         self.scan_updates=0;self.slowed=0;self.stopped=0;self.stale=0;self.unknown=0
+        self.scan_reason='WAIT';self.masked_count=0;self.bad_count=0;self.near_invalid_count=0;self.raw_ranges=None;self.angles=None
     def ingest(self,seq,stamp_ns,angles,ranges):
         if seq==self.seq:return
         self.seq=seq;self.valid=False;self.points=np.empty((0,2))
+        self.scan_reason='GEOMETRY';self.masked_count=0;self.bad_count=0;self.near_invalid_count=0
+        self.raw_ranges=None;self.angles=None
         if len(ranges)!=500 or not all(map(math.isfinite,angles)) or angles[1]<=0:return
         if abs(angles[1]*500-2*math.pi)>1e-3:return
         r=np.asarray(ranges,dtype=float)
-        # Positive infinity is a legitimate unknown/no return. NaN and
-        # impossible finite ranges are invalid; excessive corruption stops.
-        bad=np.isnan(r)|np.isneginf(r)|(np.isfinite(r)&((r<.05-1e-5)|(r>12.+1e-5)))
-        if bad.mean()>.10:return
+        self.raw_ranges=r.copy();self.angles=tuple(angles)
+        masked=np.array([blocked(angles[0]+i*angles[1],SIM_MASK) for i in range(len(r))],dtype=bool)
+        self.masked_count=int(masked.sum())
+        # Count invalid measurements only in the unmasked region. A
+        # below-minimum return outside self occlusion is still a hazard.
+        near_bad=(np.isneginf(r)|(np.isfinite(r)&(r<.05-1e-5)))&~masked
+        self.near_invalid_count=int(near_bad.sum())
+        bad=(np.isnan(r)|np.isneginf(r)|(np.isfinite(r)&((r<.05-1e-5)|(r>12.+1e-5))))&~masked
+        self.bad_count=int(bad.sum())
+        if self.near_invalid_count:
+            self.scan_reason='UNMASKED_NEAR_INVALID';return
+        if self.bad_count/max(1,len(r)-self.masked_count)>.10:
+            self.scan_reason='RANGE_CORRUPTION';return
         scan=Scan(tuple(r),float(angles[0]),float(angles[1]),stamp_ns/1e9)
         pose=Pose(0.,0.,0.)
-        frame=decode(scan,pose,pose,acquisition_s=0.,mask=DEFAULT_MASK)
+        frame=decode(scan,pose,pose,acquisition_s=0.,mask=SIM_MASK)
         self.points=np.array([p for group in frame.clusters for p in group.points],dtype=float).reshape(-1,2)
-        self.valid=True;self.scan_updates+=1
+        self.valid=True;self.scan_updates+=1;self.scan_reason='VALID'
     def apply(self,v,w,state,age_s,stamp_delta_s,follow=None,previous_speed=0.):
         self.gap=None;self.cap=None
         if not self.valid or not 0<=age_s<=MAX_AGE or not -.10<=stamp_delta_s<=MAX_AGE:
@@ -90,7 +109,8 @@ class C1FollowGuard:
         gap=max(0.,self.gap-STEP-.10)
         self.cap=max(0.,math.sqrt((BRAKE*reaction)**2+2*BRAKE*gap)-BRAKE*reaction)
         cap=min(v,self.cap)
-        if cap<=.05:
+        # A small ramp command at standstill is not an obstacle stop.
+        if self.cap<=.05:
             self.reason='LIDAR_OBSERVED_STOP';self.stopped+=1
             return 0.,0.,'LIDAR_OBSTACLE_STOP'
         if cap<v-1e-9:
@@ -98,6 +118,14 @@ class C1FollowGuard:
             return cap,cap*k,state
         self.reason='LIDAR_OBSERVED_AHEAD'
         return v,w,state
+    def diagnostic(self):
+        def encode(x):
+            return float(x) if math.isfinite(x) else ('inf' if x==math.inf else '-inf' if x==-math.inf else None)
+        return dict(sequence=self.seq,scan_reason=self.scan_reason,reason=self.reason,
+                    masked_count=self.masked_count,bad_unmasked=self.bad_count,near_invalid_unmasked=self.near_invalid_count,
+                    mask_deg=[[math.degrees(a),math.degrees(b)] for a,b in SIM_MASK],
+                    angles_rad=self.angles,raw_ranges=[encode(x) for x in self.raw_ranges] if self.raw_ranges is not None else None,
+                    observed_points_m=self.points.tolist(),gap_m=self.gap,cap_mps=self.cap)
     def evidence(self):
         return dict(lidar_control_enabled=True,lidar_control_mode='OBSERVED_SURFACE_FOLLOW_BRAKE_EXPERIMENTAL',
                     lidar_algorithm_sha='c91f5a8242afaa946e840f20e9a65cb188dd1100',lidar_scan_updates=self.scan_updates,

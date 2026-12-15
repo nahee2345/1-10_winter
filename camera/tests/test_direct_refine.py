@@ -359,6 +359,33 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(g.apply(0.,0.,'CENTRAL_PATH_UNCERTAIN',.05,.05),(0.,0.,'CENTRAL_PATH_UNCERTAIN'))
         rays[:]=np.nan;g.ingest(4,1300000000,angles,rays)
         self.assertEqual(g.apply(2.,0.,'TRACKING',.05,.05),(0.,0.,'LIDAR_UNAVAILABLE'))
+    def test_r11_c1_self_occlusion_and_launch_ramp(self):
+        from c1_follow_guard import C1FollowGuard,SIM_MASK
+        from c1_tracking import blocked
+        a=(-math.pi,2*math.pi/500)
+        g=C1FollowGuard()
+        mask=np.array([blocked(a[0]+i*a[1],SIM_MASK) for i in range(500)])
+        self.assertGreater(mask.sum(),200)
+        self.assertFalse(mask[250])
+        r=np.full(500,np.inf);r[mask]=-np.inf
+        # Modelled self occlusion is unknown, not a corrupt external scan.
+        g.ingest(1,1000000000,a,r)
+        self.assertTrue(g.valid);self.assertEqual(g.bad_count,0)
+        self.assertEqual(g.apply(.025,0.,'TRACKING',.05,.05),(.025,0.,'TRACKING'))
+        # Same below-minimum return in front remains a stop.
+        r[250]=-np.inf;g.ingest(2,1100000000,a,r)
+        self.assertFalse(g.valid);self.assertEqual(g.near_invalid_count,1)
+        self.assertEqual(g.apply(.025,0.,'TRACKING',.05,.05),(0.,0.,'LIDAR_UNAVAILABLE'))
+        # A farther observed surface in preview must not block a tiny
+        # initial ramp command if the computed permissible cap is higher.
+        r[250]=.50;g.ingest(3,1200000000,a,r)
+        self.assertTrue(g.valid)
+        v,w,state=g.apply(.025,0.,'TRACKING',.05,.05)
+        self.assertGreater(g.cap,.05)
+        self.assertEqual((v,w,state),(.025,0.,'TRACKING'))
+        # Actual close frontal obstacle still stops.
+        r[250]=.18;g.ingest(4,1300000000,a,r)
+        self.assertEqual(g.apply(.025,0.,'TRACKING',.05,.05),(0.,0.,'LIDAR_OBSTACLE_STOP'))
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')

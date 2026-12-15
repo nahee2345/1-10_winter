@@ -65,7 +65,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         if not lib.bridge_enable_lidar(handle):
             lib.bridge_close(handle);proc.close();raise RuntimeError('native lidar subscription failed')
         lidar_stats=(C.c_int64*6)()
-    lidar_guard=None
+    lidar_guard=None;lidar_last_diagnostic=None
     lidar_control=os.environ.get('TT02_LIDAR_CONTROL','0')=='1'
     if lidar_control:
         if not lidar_enabled or direct_refine!=11 or not stage71:
@@ -170,7 +170,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     got=lib.bridge_read_lidar(handle,scan_ranges,scan_angles,scan_info,lidar_guard.seq)
                     if got<0:
                         # Last native message invalid: cannot reuse the older scan.
-                        lidar_guard.valid=False
+                        lidar_guard.valid=False;lidar_guard.scan_reason='NATIVE_INVALID_OR_WAIT'
                         age_s=float('inf');delta_s=float('inf')
                     else:
                         if got==1:lidar_guard.ingest(int(scan_info[0]),int(scan_info[1]),scan_angles,scan_ranges)
@@ -179,6 +179,13 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     v,w,state=lidar_guard.apply(v,w,state,age_s,delta_s,controller.follow_points,previous_speed)
                     controller.speed=v
                     if branch_control is not None:branch_control.v=v
+                    diagnostic_key=(lidar_guard.reason,lidar_guard.scan_reason)
+                    if diagnostic_key!=lidar_last_diagnostic and lidar_guard.reason in ('LIDAR_STALE_OR_INVALID','LIDAR_OBSERVED_STOP','LIDAR_OBSERVED_SLOW'):
+                        record=lidar_guard.diagnostic()
+                        record.update(camera_stamp_ns=int(stamp),scan_age_s=age_s if np.isfinite(age_s) else None,
+                                      scan_delta_s=delta_s if np.isfinite(delta_s) else None,pre_lidar_speed_mps=pre_lidar_speed)
+                        (root/'lidar_last_intervention.json').write_text(json.dumps(record,indent=2,allow_nan=False))
+                    lidar_last_diagnostic=diagnostic_key
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
                 if age>150_000_000:v=w=0.;state='STALE_FRAME';controller.speed=0.
@@ -199,7 +206,11 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     cv2.imwrite(str(root/'latest_camera.jpg'),im)
                     cv2.imwrite(str(root/'latest_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                     if last_wide is not None:cv2.imwrite(str(root/'latest_wide.png'),overlay(last_wide['im'],last_wide['paths']['paths'],wide.resolution))
-                    f.flush();print('frame',count,'state',state,'speed',v,'paths',len(paths),flush=True)
+                    f.flush();print('frame',count,'state',state,'speed',v,'paths',len(paths),
+                                    'lidar',lidar_guard.reason if lidar_guard is not None else 'monitor',
+                                    'scan',lidar_guard.scan_reason if lidar_guard is not None else '',
+                                    'masked',lidar_guard.masked_count if lidar_guard is not None else 0,
+                                    'bad',lidar_guard.bad_count if lidar_guard is not None else 0,flush=True)
                 if loss in (1,15):
                     cv2.imwrite(str(root/f'loss_{loss}_camera.jpg'),im)
                     cv2.imwrite(str(root/f'loss_{loss}_near.png'),overlay(scales[0]['im'],paths,near.resolution))
