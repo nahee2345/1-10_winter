@@ -10,6 +10,7 @@ from threading import Condition
 from math import isfinite,inf
 from c1_core import Scan,MIN_RANGE,MAX_RANGE
 from c1_perception import Perception,valid_geometry
+from c1_realistic import RollingC1,Profile
 
 TOPIC='/lidar/c1/scan'
 
@@ -50,7 +51,11 @@ def emit(report):
 
 def main():
     ap=argparse.ArgumentParser()
-    ap.add_argument('--topic',default=TOPIC)
+    ap.add_argument('--topic',default=None)
+    ap.add_argument('--realistic',action='store_true')
+    ap.add_argument('--hz',type=float,default=10.)
+    ap.add_argument('--seed',type=int,default=1)
+    ap.add_argument('--dark-scene',action='store_true')
     ap.add_argument('--frames',type=int,default=0,help='exit after N valid scans; zero runs continuously')
     ap.add_argument('--timeout',type=float,default=30.,help='startup and finite-run wall timeout')
     ap.add_argument('--watchdog',type=float,default=.5)
@@ -59,11 +64,20 @@ def main():
     if args.frames<0 or args.timeout<=0 or args.watchdog<=0:ap.error('invalid limits')
     from gz.transport13 import Node
     from gz.msgs10.laserscan_pb2 import LaserScan
+    args.topic=args.topic or ('/lidar/c1/snapshot' if args.realistic else TOPIC)
+    rolling=RollingC1(Profile(hz=args.hz,dark_scene=args.dark_scene),args.seed) if args.realistic else None
     box=Latest()
     def callback(msg):
         arrival=time.monotonic()
-        try:box.put((arrival,convert(msg),None))
-        except (ValueError,TypeError,OverflowError) as exc:box.put((arrival,None,str(exc)))
+        try:
+            scan=convert(msg)
+            if rolling:
+                for f in rolling.push(scan):
+                    box.put((arrival,f.scan,None,dict(acquisition_s=f.acquisition_s,
+                        source_missing=f.source_missing,simulated_dropout=f.dropped,
+                        emitted_at_sim_s=f.emitted_at_sim_s)))
+            else:box.put((arrival,scan,None,dict(acquisition_s=0.)))
+        except (ValueError,TypeError,OverflowError) as exc:box.put((arrival,None,str(exc),{}))
     node=Node()
     if not node.subscribe(LaserScan,args.topic,callback):raise RuntimeError('subscribe failed')
     engine=Perception(mask=()) if args.unmasked_fixture else Perception()
@@ -79,7 +93,7 @@ def main():
                 emit(dict(health='STALE',source='wall_watchdog',lane_change_allowed=False,processed=processed))
                 stale=True
             continue
-        arrival,scan,error=item
+        arrival,scan,error,meta=item
         if error is not None or now-arrival>args.watchdog:
             emit(dict(health='INVALID' if error else 'STALE',error=error,lane_change_allowed=False))
             continue
@@ -91,11 +105,11 @@ def main():
             return 3
         last_arrival=arrival;stale=False;processed+=1
         finite=[x for x in scan.ranges if isfinite(x) and MIN_RANGE<=x<=MAX_RANGE]
-        emit(dict(report,source='gazebo_native',topic=args.topic,scan_count=len(scan.ranges),
+        emit(dict(report,**meta,source='gazebo_rolling' if rolling else 'gazebo_native',topic=args.topic,scan_count=len(scan.ranges),
                   finite_returns=len(finite),min_range_m=min(finite) if finite else None,
                   received=box.received,dropped=box.dropped,processed=processed,
                   processing_ms=(time.monotonic()-arrival)*1000,
-                  raw_ranges=[x if isfinite(x) else None for x in scan.ranges]))
+                  raw_ranges=[x if isfinite(x) else ('inf' if x==inf else None) for x in scan.ranges]))
         if args.frames and processed>=args.frames:return 0
 
 if __name__=='__main__':
