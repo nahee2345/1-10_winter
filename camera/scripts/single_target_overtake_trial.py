@@ -106,12 +106,34 @@ class SingleTargetOvertakeTrial:
         self.prepared=0.;self.entry_fit=None;self.slow_entry_frames=0;self.guard_clearance=None
         self.prepare_required=.25
         self.centered_time=0.;self.completion_pending=False;self.completion_checks=0
+        self.merge_entries=0;self.merge_follow_frames=0;self.merge_wait_frames=0
+        self.merge_clear_time=0.;self.merge_released=0
     def wait(self,reason):
         self.centered_time=0.;self.waited+=1;self.reason=reason
         return 0.,0.,'OVERTAKE_WAIT'
     def safe(self,path,yellow,guard,required=2):
         return (boundaries_visible(yellow,path,required) and
                 path_clearance(yellow,path,(X_MIN,X_MAX,HALF_WIDTH))>=.035 and path_clearance(guard.points,path)>=.13)
+    def merge_follow(self,v,w,state,follow,yellow,guard,reason):
+        # Only a completed lateral change can hand over to the ordinary
+        # branch controller; no blind lateral jump during CHANGING/RETURNING.
+        if self.phase!='MERGE_FOLLOW':
+            self.phase='MERGE_FOLLOW';self.merge_entries+=1;self.merge_clear_time=0.
+        self.path=None;self.front_proxy=None;self.side_scans=0
+        self.centered_time=0.;self.completion_pending=False
+        self.reason=reason
+        a=np.asarray(follow,float) if follow is not None else np.empty((0,2))
+        if (v<=0 or state not in ('TRACKING','RECOVERING_WIDE') or
+            a.ndim!=2 or a.shape[1]!=2 or len(a)<4 or not np.isfinite(a).all() or
+            not .15<=a[0,0]<=.65 or abs(a[0,1])>.20 or
+            a[-1,0]-a[0,0]<.20 or np.any(np.diff(a[:,0])<-.005) or
+            yellow is None or len(yellow)<8):
+            self.merge_wait_frames+=1
+            return self.wait('MERGE_WAIT_CURRENT_CAMERA_PATH')
+        # Base command has already passed camera/branch and yellow checks.
+        # Final C1 braking still runs in the caller on this current path.
+        self.merge_follow_frames+=1
+        return v,w,state
     def progress(self,fit,guard,dt,previous_speed):
         # After an actual adjacent-side observation, estimate a conservative
         # front-position proxy. Missing returns alone never certify passage.
@@ -147,6 +169,15 @@ class SingleTargetOvertakeTrial:
             self.front_proxy+=(self.TARGET_MAX-self.EGO_FACTOR*max(0.,previous_speed))*dt
         fits=guides(wide)
         if self.phase=='RETURN_COMPLETE':self.phase='FOLLOW'
+        if self.phase=='MERGE_FOLLOW':
+            # Rearm only after two distinct, parallel observed stripes persist.
+            current=straight_fit(follow) if follow is not None else None
+            distinct=current is not None and any(.32<=abs(q[0]-current[0])<=.58 and abs(q[1]-current[1])<=.10 for q in fits)
+            ready=bool(distinct and v>0 and state=='TRACKING' and abs(current[0])<.10 and abs(current[1])<.15 and boundary_support(yellow,current) is not None)
+            self.merge_clear_time=self.merge_clear_time+dt if ready else 0.
+            if self.merge_clear_time<.50:
+                return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_REARM_WAIT')
+            self.phase='FOLLOW';self.merge_released+=1;self.prepared=0.;self.last_fit=None
         if self.phase in ('FOLLOW','PREPARE'):
             preparing=self.phase=='PREPARE'
             self.reason='FOLLOW' if not preparing else 'PREPARE_DECEL'
@@ -195,14 +226,22 @@ class SingleTargetOvertakeTrial:
             if not options:
                 options=matching(guides(list(wide)+list(near),.90));short=True
             if not options:
+                if self.phase=='PASSING':
+                    return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_TARGET_GUIDE_LOST')
                 # A fresh adjacent stripe may identify the target by the measured
                 # lane spacing, but cannot itself authorize steering to an unseen stripe.
                 return self.wait('TARGET_GUIDE_LOST')
             fit=options[0]
             path=transition(*fit,horizon=.90 if short else 1.65)
             if not self.safe(path,yellow,guard,required=1):
+                if self.phase=='PASSING':
+                    return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_CURVED_OR_BLOCKED')
                 return self.wait('CANDIDATE_CLEARANCE_UNKNOWN_OR_BLOCKED')
             self.last_fit=fit;self.path=path
+            if self.phase=='PASSING':
+                distinct=any(.32<=-self.side*(q[0]-fit[0])<=.58 and abs(q[1]-fit[1])<.12 for q in fits)
+                if not distinct or short or abs(fit[1])>.25:
+                    return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_NO_PARALLEL_LANE')
             if self.phase in ('CHANGING','PASSING'):
                 if abs(fit[1])<=.15 and self.phase=='PASSING' and not short:
                     self.progress(fit,guard,dt,previous_speed)
@@ -259,7 +298,10 @@ class SingleTargetOvertakeTrial:
                 d=yellow_arc_clearance(boundary,q,horizon,cap=.15,step=.025)
                 if d>=.055 and swept_gap(guard.points,q,horizon) is None:
                     alternatives.append((abs(q-k),q,d))
-            if not alternatives:return self.wait('PREDICTED_YELLOW_UNSAFE')
+            if not alternatives:
+                if self.phase=='PASSING':
+                    return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_BOUNDARY_RISK')
+                return self.wait('PREDICTED_YELLOW_UNSAFE')
             _,k,self.guard_clearance=min(alternatives);speed=min(speed,.45)
         self.commanded_frames+=1
         return speed,speed*k,'TRACKING'
@@ -281,5 +323,7 @@ class SingleTargetOvertakeTrial:
             experimental_overtake_wait_frames=self.waited,experimental_overtake_phase=self.phase,
             experimental_overtake_reason=self.reason,experimental_slow_entry_frames=self.slow_entry_frames,experimental_completion_checks=self.completion_checks,experimental_return_started=self.return_started,
             experimental_return_completed=self.return_completed,
+            experimental_merge_entries=self.merge_entries,experimental_merge_follow_frames=self.merge_follow_frames,
+            experimental_merge_wait_frames=self.merge_wait_frames,experimental_merge_rearmed=self.merge_released,
             return_progress_source='SIDE_SCAN_AND_UNVERIFIED_COMMAND_PROXY',
             return_allowed=False)
