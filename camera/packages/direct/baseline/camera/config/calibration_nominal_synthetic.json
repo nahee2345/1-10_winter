@@ -1,0 +1,42 @@
+{
+  "source": "synthetic_image_calibration_nominal_only",
+  "opencv": "4.13.0",
+  "width": 1920,
+  "height": 1200,
+  "distortion_model": "plumb_bob",
+  "K": [
+    [
+      742.1577200861472,
+      0,
+      959.9533796109079
+    ],
+    [
+      0,
+      742.0988648135015,
+      599.4908566026838
+    ],
+    [
+      0,
+      0,
+      1
+    ]
+  ],
+  "D": [
+    -0.11927224457118293,
+    0.024975632065862067,
+    0.0010234870252287536,
+    -0.0009127106826399413,
+    0
+  ],
+  "train_views": 30,
+  "holdout_views": 8,
+  "train_rms_px": 0.3801528508929677,
+  "holdout_rms_px": 0.3823752974613669,
+  "holdout_p95_px": 0.5797613710165024,
+  "coverage_xy": [
+    0.6663509368896484,
+    0.6501673380533854
+  ],
+  "gazebo_verified": false,
+  "hardware_verified": false
+}

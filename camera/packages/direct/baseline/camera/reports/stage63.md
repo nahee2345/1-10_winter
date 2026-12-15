@@ -1,0 +1,2 @@
+# Stage 63 — isolate track straight length
+Extend both straights from 4 to 15 m in a run-local fixture using the pinned generator. Preserve radii, lane and line widths, texture density, car, drive and controller. Floor 23 x 8 m. Independent evaluator uses the track length; original tolerances unchanged. Trial duration 90 simulated seconds for the longer course. Command: bash camera/tests/run_all_lanes.sh 10 15. GPU runtime not verified.

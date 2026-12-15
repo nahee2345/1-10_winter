@@ -1,0 +1,28 @@
+# Manufacturer values and provisional simulation assumptions are distinct.
+hardware:
+  model: e-CAM25_CUONX
+  sensor: AR0234
+  shutter: global
+  width: 1920
+  height: 1200
+  fps: 60
+  hfov_deg: 104.6
+  vfov_deg: 61.6
+  lens: supplied_M12
+  interface: MIPI_CSI_2
+simulation:
+  projection: provisional_rectilinear_hfov
+  hfov_rad: 1.8256143976
+  calibration_status: uncalibrated
+  distortion: null
+  optical_center_height_m: 0.280
+  downward_pitch_deg: 35
+  pitch_candidates_deg: [25, 30, 33, 35, 37, 39, 41, 43, 45]
+  near_bev_target_m: 1.0
+  wide_bev_target_m: 3.0
+  runtime_verified: false
+track:
+  nominal_lane_width_m: 0.45
+  center_stripe_width_m: 0.03
+  yellow_boundary_width_m: 0.05
+  historical_inner_radius_m: 0.5
