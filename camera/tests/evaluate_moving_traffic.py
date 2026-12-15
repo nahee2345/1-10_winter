@@ -27,7 +27,7 @@ def evaluate(root):
     if not np.isfinite(np.column_stack((ts,x,y,h))).all() or np.any(np.diff(ts)<=0):
         return dict(status='FAIL',reason='invalid target truth')
     begin,end=int(cmd[0]['stamp_ns'])/1e9,int(cmd[-1]['stamp_ns'])/1e9
-    gaps=[];longitudinal=[];times=[]
+    gaps=[];longitudinal=[];times=[];relative=[]
     front,rear,half=(float(fixture[k]) for k in ('front_extent_m','rear_extent_m','half_width_m'))
     for r in p:
         s=int(r['stamp_ns'])/1e9
@@ -39,19 +39,31 @@ def evaluate(root):
         gaps.append(separation(ex,ey,eh,tx,ty,th,front,rear,half));times.append(s)
         if math.cos(eh-th)>.85 and math.hypot(tx-ex,ty-ey)<6:
             longitudinal.append((tx-ex)*math.cos(th)+(ty-ey)*math.sin(th))
+            relative.append((s,longitudinal[-1],-(tx-ex)*math.sin(th)+(ty-ey)*math.cos(th)))
     if len(gaps)<2 or not np.isfinite(gaps).all():return dict(status='BLOCKED',reason='missing aligned finite ego poses')
     distance=float(np.hypot(np.diff(x),np.diff(y)).sum())
     passed=any(z<-.7 for z in longitudinal[1:]) and longitudinal[0]>.7 if longitudinal else False
+    # Independently verify return to the moving target's original guide after passing.
+    # Require a sustained aligned relative pose, not the controller's state alone.
+    returned=False;passed_at=None;return_since=None
+    for s,dx,dy in relative:
+        if dx<-.7 and passed_at is None:passed_at=s
+        if passed_at is not None and dx<-.7 and abs(dy)<=.09:
+            if return_since is None:return_since=s
+            if s-return_since>=.35:returned=True
+        else:return_since=None
     coverage=times[0]-begin<=.25 and end-times[-1]<=.25 and max(np.diff(times))<=.25 and max(np.diff(ts))<=.25
     safe=min(gaps)>=.10
     # No PASS without actual overtaking and independently confirmed safety.
     ok=bool(coverage and safe and distance>1 and passed and run.get('end')=='TIME_LIMIT'
             and not run.get('error') and run.get('lidar_scan_status')=='PASS'
+            and returned and run.get('experimental_return_completed',0)>0
             and run.get('lidar_lane_change_allowed') and run.get('min_yellow_clearance_m',0)>0)
     return dict(status='PASS' if ok else 'FAIL',target_static=False,target_distance_m=distance,
         minimum_sampled_clearance_lower_bound_m=float(min(gaps)),required_safety_gap_m=.10,
         clearance_status='PASS' if safe and coverage else 'FAIL',aligned_pose_coverage=bool(coverage),
-        passed_target=bool(passed),actual_overtake_status='PASS' if ok else 'UNVERIFIED',
+        passed_target=bool(passed),returned_to_original_guide=bool(returned),
+        actual_return_status='PASS' if ok else 'UNVERIFIED',actual_overtake_status='PASS' if ok else 'UNVERIFIED',
         lane_change_allowed=bool(run.get('lidar_lane_change_allowed')),termination=run.get('end'),
         scope='scripted moving envelope; sampled geometry only, no continuous-time certification')
 
