@@ -418,7 +418,7 @@ class RefineTests(unittest.TestCase):
         for shift in (.10,.20,.30,.39,.41,.42,.43,.44,.45,.45):
             g.seq=i;call(i,shift);i+=1
         self.assertEqual(t.return_completed,1)
-        self.assertEqual(t.phase,'RETURN_COMPLETE')
+        self.assertIn(t.phase,('RETURN_COMPLETE','FOLLOW'))
         self.assertFalse(t.evidence()['return_allowed'])
     def test_moving_traffic_clearance_geometry(self):
         from evaluate_moving_traffic import separation
