@@ -13,7 +13,7 @@ from c1_perception import Perception,valid_geometry
 from c1_realistic import RollingC1,Profile
 from c1_pipeline_v3 import FrontC1V3
 from c1_tracking import Pose,DEFAULT_MASK
-from c1_relative import RelativeC1
+from c1_relative import RelativeC1,mount_shadows
 
 TOPIC='/lidar/c1/scan'
 
@@ -56,6 +56,7 @@ def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('--topic',default=None)
     ap.add_argument('--realistic',action='store_true')
+    ap.add_argument('--relative-height-mm',type=float,default=104.8)
     ap.add_argument('--relative-only',action='store_true',help='C1 only, moving ego, no absolute odometry')
     ap.add_argument('--stationary-v3',action='store_true',help='parked ego only; known zero motion, no truth pose')
     ap.add_argument('--hz',type=float,default=10.)
@@ -86,7 +87,7 @@ def main():
     node=Node()
     if not node.subscribe(LaserScan,args.topic,callback):raise RuntimeError('subscribe failed')
     if args.relative_only and args.stationary_v3:ap.error('select one perception mode')
-    engine=(RelativeC1(boxes=()) if args.unmasked_fixture else RelativeC1()) if args.relative_only else (Perception(mask=()) if args.unmasked_fixture else Perception())
+    engine=(RelativeC1(boxes=()) if args.unmasked_fixture else RelativeC1(boxes=mount_shadows(args.relative_height_mm))) if args.relative_only else (Perception(mask=()) if args.unmasked_fixture else Perception())
     v3=FrontC1V3(mask=() if args.unmasked_fixture else DEFAULT_MASK) if args.stationary_v3 else None
     origin=Pose(0.,0.,0.)
     start=time.monotonic();last_arrival=start;processed=0;stale=False
