@@ -17,12 +17,13 @@ def lap_progress(station,length):
     if len(a)<2 or not np.isfinite(a).all() or not math.isfinite(length) or length<=0:return np.zeros(len(a))
     return np.r_[0.,np.cumsum((np.diff(a)+length/2)%length-length/2)]
 
-def evaluate(root):
+def evaluate_target(root,target_name=None):
     required=('traffic_fixture.json','traffic_truth.csv','run_summary.json','poses.csv','perception.csv')
     if not all((root/f).is_file() for f in required):return dict(status='BLOCKED',reason='missing moving target evidence')
     fixture=json.loads((root/'traffic_fixture.json').read_text());run=json.loads((root/'run_summary.json').read_text())
     if fixture.get('target_static') is not False:return dict(status='FAIL',reason='target not configured to move')
-    with (root/'traffic_truth.csv').open() as f:t=[r for r in csv.DictReader(f) if r['name']==fixture['target_name']]
+    name=target_name or fixture['target_name']
+    with (root/'traffic_truth.csv').open() as f:t=[r for r in csv.DictReader(f) if r['name']==name]
     with (root/'poses.csv').open() as f:p=list(csv.DictReader(f))
     with (root/'perception.csv').open() as f:cmd=list(csv.DictReader(f))
     if len(t)<2 or len(p)<2 or len(cmd)<2:return dict(status='BLOCKED',reason='insufficient moving evidence')
@@ -65,7 +66,7 @@ def evaluate(root):
     # For a long trial, reject unrelated passes across the closed-loop seam.
     if track.is_file():
         tp=lap_progress(ref.project(target_xy)[0],ref.lap)
-        initial=(ref.project(target_xy[:1])[0][0]-station[0]+ref.lap/2)%ref.lap-ref.lap/2
+        initial=(ref.project(target_xy[:1])[0][0]-station[0])%ref.lap if fixture.get('target_count',1)>1 else (ref.project(target_xy[:1])[0][0]-station[0]+ref.lap/2)%ref.lap-ref.lap/2
         delta_station=initial+tp-progress
         passed=bool(initial>.7 and np.any(delta_station<-.7))
         station_by_time=dict(zip(times,station));delta_by_time=dict(zip(times,delta_station))
@@ -106,7 +107,7 @@ def evaluate(root):
                 ego_xy=list(ego_xy[j]),target_xy=list(target_xy[j]),ego_yaw_rad=ego_yaw[j],target_yaw_rad=target_yaw[j],
                 road_station_m=float(station[j]) if track.is_file() else None,
                 commands=[{k:r.get(k) for k in ('sequence','stamp_ns','state','speed','yaw_rate','branch_reason','merge_reseed_reason','overtake_phase','overtake_reason','lidar_reason','lidar_age_ms','pre_lidar_speed_mps')} for r in cmd if abs(int(r['stamp_ns'])/1e9-t_min)<=.5])
-    (root/'minimum_clearance_diagnostic.json').write_text(json.dumps(detail,indent=2))
+    (root/('minimum_clearance_diagnostic.json' if target_name is None else f'minimum_clearance_{name}.json')).write_text(json.dumps(detail,indent=2))
     # No PASS without actual overtaking and independently confirmed safety.
     required_two=run.get('required_laps',2)==2
     termination_ok=lap_verified if required_two else run.get('end')=='TIME_LIMIT'
@@ -115,7 +116,7 @@ def evaluate(root):
             and changed and run.get('experimental_lane_change_completed',0)>0
             and returned and run.get('experimental_return_completed',0)>0
             and run.get('lidar_lane_change_allowed') and run.get('min_yellow_clearance_m',0)>0)
-    return dict(status='PASS' if ok else 'FAIL',target_static=False,target_distance_m=distance,
+    return dict(status='PASS' if ok else 'FAIL',target_name=name,target_static=False,target_distance_m=distance,
         minimum_sampled_clearance_lower_bound_m=float(min(gaps)),required_safety_gap_m=.10,
         clearance_status='PASS' if safe and coverage else 'FAIL',aligned_pose_coverage=bool(coverage),
         required_laps=2 if required_two else None,completed_laps=completed_laps,lap_progress_m=progress_m,lap_length_m=lap_length,
@@ -125,6 +126,32 @@ def evaluate(root):
         actual_return_status='PASS' if returned and safe and coverage else 'UNVERIFIED',actual_overtake_status='PASS' if passed and changed and safe and coverage else 'UNVERIFIED',
         lane_change_allowed=bool(run.get('lidar_lane_change_allowed')),termination=run.get('end'),
         scope='scripted moving envelope; sampled geometry only, no continuous-time certification')
+
+def evaluate(root):
+    p=root/'traffic_fixture.json'
+    if not p.is_file():return dict(status='BLOCKED',reason='missing moving target fixture')
+    fixture=json.loads(p.read_text())
+    count=fixture.get('target_count',1)
+    if count==1:return evaluate_target(root)
+    names=[t['name'] for t in fixture.get('targets',[])]
+    if count not in (2,3) or names!=[f'traffic_{i}' for i in range(1,count+1)]:
+        return dict(status='BLOCKED',reason='invalid target manifest')
+    results=[evaluate_target(root,n) for n in names]
+    run=json.loads((root/'run_summary.json').read_text())
+    completed=all(r.get('two_lap_status')=='PASS' for r in results)
+    safe=all(r.get('clearance_status')=='PASS' for r in results)
+    moving=all(r.get('target_distance_m',0)>1 for r in results)
+    ok=bool(completed and safe and moving and run.get('lidar_scan_status')=='PASS'
+            and not run.get('error') and run.get('min_yellow_clearance_m',0)>0)
+    gaps=[r['minimum_sampled_clearance_lower_bound_m'] for r in results if 'minimum_sampled_clearance_lower_bound_m' in r]
+    return dict(status='PASS' if ok else 'FAIL',scope='multi-target two-lap endurance; sampled ego-to-target clearance; intentional return not required',
+        target_count=count,required_laps=2,completed_laps=min(r.get('completed_laps',0) for r in results),
+        two_lap_status='PASS' if completed else 'FAIL',clearance_status='PASS' if safe else 'FAIL',
+        minimum_sampled_clearance_lower_bound_m=min(gaps) if gaps else None,required_safety_gap_m=.10,
+        lidar_scan_status=run.get('lidar_scan_status'),fps_status=run.get('fps_status'),
+        passed_targets=[r.get('target_name') for r in results if r.get('passed_target')],
+        actual_overtake_targets=[r.get('target_name') for r in results if r.get('actual_overtake_status')=='PASS'],
+        return_status='NOT_REQUIRED_MULTI_TARGET',termination=run.get('end'),target_results=results)
 
 if __name__=='__main__':
     root=Path(sys.argv[1]);r=evaluate(root)
