@@ -45,9 +45,6 @@ def worker(path,max_fps):
                     images[name]=jpeg(im[name],700)
                     images[name+"_paths"]=jpeg(overlay(im[name],im[name+"_white"],im[name+"_yellow"],m[name],m["selected_"+name],res,m["command_k"]),700)
                 except Exception:traceback.print_exc()
-            if m.get("overtake_path") and "wide" in im:
-                try:images["overtake_path"]=jpeg(overlay(im["wide"],im["wide_white"],im["wide_yellow"],m["wide"],m["overtake_path"],.005,m["command_k"]),700)
-                except Exception:traceback.print_exc()
             m["images"]=images;m["encoded_wall"]=time.monotonic()
             payload=json.dumps(m,separators=(",",":"),allow_nan=False).encode()
             with lock:latest=(payload,m["wall"])
