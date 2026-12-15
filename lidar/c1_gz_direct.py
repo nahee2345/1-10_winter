@@ -107,7 +107,7 @@ def main():
             emit(dict(health='INVALID' if error else 'STALE',error=error,lane_change_allowed=False))
             continue
         try:
-            report=engine.ingest(scan)
+            report=engine.ingest(scan,meta['acquisition_s']) if args.relative_only else engine.ingest(scan)
             if v3 is not None:
                 v3.ingest(scan,origin,origin,meta['acquisition_s'])
                 report['v3']=v3.report(scan.stamp,origin,(0.,0.),advise=False)
