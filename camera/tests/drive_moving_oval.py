@@ -65,7 +65,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         if not lib.bridge_enable_lidar(handle):
             lib.bridge_close(handle);proc.close();raise RuntimeError('native lidar subscription failed')
         lidar_stats=(C.c_int64*6)()
-    lidar_guard=None;lidar_last_diagnostic=None;overtake_trial=None;last_maneuver_log=None
+    lidar_guard=None;lidar_last_diagnostic=None;overtake_trial=None;last_maneuver_log=None;last_maneuver_stamp=None
     lidar_control=os.environ.get('TT02_LIDAR_CONTROL','0')=='1'
     if lidar_control:
         if not lidar_enabled or direct_refine not in (11,12) or not stage71:
@@ -222,11 +222,16 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 command_ok=lib.bridge_command(handle,v,w,seq,age)
                 if not command_ok:v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
                 if not command_ok and branch_control is not None:branch_control.v=0.;branch_control.stamp=None
+                if overtake_trial is not None:
+                    dt_confirm=(stamp-last_maneuver_stamp)/1e9 if last_maneuver_stamp is not None else 0.
+                    last_maneuver_stamp=stamp
+                    overtake_trial.confirm_command(command_ok and 0<dt_confirm<=.15,v,state,dt_confirm)
+                    controller.trial_overtake_reason=overtake_trial.reason
                 if command_ok:
                     accepted+=1
                     if v>0 and state in ('TRACKING','RECOVERING_WIDE'):moving_outputs+=1
                 if observer.enabled:
-                    observer.publish(seq,stamp,im,scales,controller,v,w,state,elapsed,age,command_ok,yellow_guard,branch_control,bad,camera_state=camera_state,camera_speed=pre_lidar_speed,lidar_reason=getattr(lidar_guard,'reason',None))
+                    observer.publish(seq,stamp,im,scales,controller,v,w,state,elapsed,age,command_ok,yellow_guard,branch_control,bad,camera_state=camera_state,camera_speed=pre_lidar_speed,lidar_reason=getattr(lidar_guard,'reason',None),lidar_guard=lidar_guard,lidar_age_ms=lidar_age_ms)
                 last_output_stamp=stamp
                 if state in ('TRACKING','RECOVERING_WIDE'):good+=1;loss=0
                 else:loss+=1
