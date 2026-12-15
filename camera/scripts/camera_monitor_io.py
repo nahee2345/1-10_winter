@@ -57,6 +57,7 @@ def lidar_snapshot(g,age_ms):
 class CameraPublisher:
     def __init__(self):
         self.fd=None;self.mm=None;self.enabled=False;self.history=deque();self.sent=0;self.skipped=0
+        self.min_publish_interval=0.;self.last_publish=0.
         name=os.getenv("TT02_CAMERA_MONITOR_FILE")
         if not name:return
         try:
@@ -69,6 +70,8 @@ class CameraPublisher:
         now=time.monotonic()
         self.history.append((now,int(seq),bool(ok and v>0 and state in ("TRACKING","RECOVERING_WIDE"))))
         while len(self.history)>1 and self.history[0][0]<now-1:self.history.popleft()
+        if now-self.last_publish<self.min_publish_interval:return
+        self.last_publish=now
         try:fcntl.flock(self.fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except OSError:self.skipped+=1;return
         try:
