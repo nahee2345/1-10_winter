@@ -33,6 +33,14 @@ def routes(out):
     # Common center station, separate true arc lengths for each white guide.
     with (out/"variable_reference.csv").open() as f:
         rows=list(csv.DictReader(f))
+    # Reference generators may include the closing sample or coincident segment endpoints.
+    clean=[]
+    def xy(r):return float(r["x"]),float(r["y"])
+    for r in rows:
+        if not clean or math.dist(xy(clean[-1]),xy(r))>1e-9:clean.append(r)
+    if len(clean)>1 and math.dist(xy(clean[-1]),xy(clean[0]))<=1e-9:clean.pop()
+    rows=clean
+    if len(rows)<3:raise ValueError("short center route")
     start=min(range(len(rows)),key=lambda i:math.hypot(float(rows[i]["right_x"]),float(rows[i]["right_y"])))
     rows=rows[start:]+rows[:start]
     center=[(float(r["x"]),float(r["y"])) for r in rows]
