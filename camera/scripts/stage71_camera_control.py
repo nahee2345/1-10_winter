@@ -95,9 +95,11 @@ def straight_r10_accel(offset,heading,curvature,preview,confirmed,boundary_confi
     return ACCEL+(2.20-ACCEL)*min(center,alignment)
 
 class Stage71Controller:
-    def __init__(self,refine=False):
+    def __init__(self,refine=False,*,speed6=False):
         if refine not in (0,1,2,3,4,5,6,7,8,9,10,11,12):raise ValueError('invalid direct refinement')
         self.refine=int(refine)
+        self.speed6=bool(speed6)
+        self.pace_boost_frames=0
         self.error_cap_mps=None;self.error_limited_frames=0
         self.predicted_offset_m=None;self.predictive_limited_frames=0;self.r9_limited_frames=0
         self.allow_straight_boost=False;self.straight_boost_planned_frames=0;self.accel_limit_mps2=ACCEL
@@ -176,10 +178,10 @@ class Stage71Controller:
             else:self.delta+=float(np.clip(goal-self.delta,-STEER_RATE*dt,STEER_RATE*dt))
             k=math.tan(self.delta)/L
         else:self.delta=math.atan(L*base_k)
-        cap,known,self.mode,self.preview_m=plan(a,wide_paths,k,max_speed=MAX_SPEED)
+        cap,known,self.mode,self.preview_m=plan(a,wide_paths,k,max_speed=MAX_SPEED,speed6=self.speed6)
         if entry:
             # Do not weaken the existing corner preview speed restriction.
-            cap=min(cap,plan(a,wide_paths,base_k,max_speed=MAX_SPEED)[0])
+            cap=min(cap,plan(a,wide_paths,base_k,max_speed=MAX_SPEED,speed6=self.speed6)[0])
         self.clear_frames=self.clear_frames+1 if known else 0
         if self.clear_frames<3:cap=min(cap,BASE_SPEED)
         if self.straight and fit is not None:
@@ -227,6 +229,12 @@ class Stage71Controller:
         self.speed_limit_mps=min(speed,cap)
         if self.refine in (10,11,12) and self.mode=='STRAIGHT_STABILIZED' and known and self.clear_frames>=3 and not self.tight_preview and 0<elapsed<=.15:
             self.accel_limit_mps2=straight_r10_accel(self.offset,self.heading,k,self.preview_m,True,self.allow_straight_boost)
+        # Accelerate earlier only after a currently observed, centered exit
+        # or straight. Retain the same geometric speed cap and brake model.
+        if self.speed6 and self.refine==12 and known and self.clear_frames>=3 and self.allow_straight_boost and not self.tight_preview and 0<elapsed<=.15:
+            if self.straight and fit is not None and not entry and not relaxed and self.preview_m>=1.8 and abs(self.offset)<=.018 and abs(self.heading)<=math.radians(2.) and abs(k)<.20:
+                self.accel_limit_mps2=max(self.accel_limit_mps2,2.50)
+                self.pace_boost_frames+=1
         old_ramp=min(self.speed_limit_mps,self.speed+ACCEL*dt)
         self.speed=min(self.speed_limit_mps,self.speed+self.accel_limit_mps2*dt)
         if self.speed>old_ramp+1e-9:self.straight_boost_planned_frames+=1
