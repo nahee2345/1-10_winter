@@ -24,8 +24,8 @@ class ScriptedTraffic : public gz::sim::System,
      if(s<0||s>=route.length()||speed<=0||speed>3.)throw std::runtime_error("invalid target");
      targets.push_back({t->Get<std::string>("name"),std::move(route),s,s,speed});
    }
-   if(targets.size()!=1&&targets.size()!=3)throw std::runtime_error("expected one or three targets");
-   if(targets.size()==3)advance_traffic(targets,0.);
+   if(targets.empty()||targets.size()>3)throw std::runtime_error("expected one to three targets");
+   if(targets.size()>1)advance_traffic(targets,0.);
    truth.open(cfg->Get<std::string>("truth"));
    if(!truth)throw std::runtime_error("cannot open truth");
    truth<<"sim_s,name,station_m,x,y,yaw_rad,speed_mps,center_station_m\n";
