@@ -1,0 +1,53 @@
+name: C1 native Gazebo fixture
+on:
+  push:
+    branches: [production/lidar-c1]
+    paths:
+      - 'lidar/**'
+      - 'scripts/generate_model.py'
+      - '.github/workflows/lidar-c1-native.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Harmonic and Python native transport
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl gnupg lsb-release
+          sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
+          sudo apt-get update
+          sudo apt-get install -y gz-harmonic python3-gz-transport13 python3-gz-msgs10 xvfb xauth libgl1-mesa-dri
+          /usr/bin/python3 -c 'from gz.transport13 import Node; from gz.msgs10.laserscan_pb2 import LaserScan'
+      - name: Generate model-derived sensor fixture
+        run: |
+          /usr/bin/python3 scripts/generate_model.py --mass 3kg --lidar-scan-height-mm 104.8
+          /usr/bin/python3 lidar/test_c1_gz_fixture.py generate
+          gz sdf -k results/c1_fixture.sdf
+      - name: Receive actual native sensor frames
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          GZ_PARTITION: c1-native-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          xvfb-run -a gz sim -v 4 -s -r results/c1_fixture.sdf > results/c1_gz.log 2>&1 &
+          sim=$!
+          trap 'kill "$sim" 2>/dev/null || true' EXIT
+          timeout 100s /usr/bin/python3 lidar/c1_gz_direct.py --frames 25 --timeout 90 --unmasked-fixture > results/c1_native.jsonl
+          gz topic -i -t /lidar/c1/scan > results/c1_topic_info.txt
+          /usr/bin/python3 lidar/test_c1_gz_fixture.py check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c1-native-evidence
+          path: |
+            results/c1_fixture.sdf
+            results/c1_gz.log
+            results/c1_native.jsonl
+            results/c1_native_summary.json
+            results/c1_topic_info.txt
