@@ -23,7 +23,7 @@ STOP_MARGIN=.05
 POWER_MASK=(math.atan2(.045,-.005),math.atan2(-.005,-.005)%(2*math.pi))
 SIM_MASK=DEFAULT_MASK+(POWER_MASK,)
 
-def swept_gap(points,k,horizon,follow=None):
+def swept_gap(points,k,horizon,follow=None,*,lateral_pad=PAD):
     """Sample the commanded arc and current observed camera guide.
     Return earliest padded footprint overlap, or None (unknown, NOT clear).
     Camera guide is in rear-axle coordinates; no invented continuation.
@@ -37,7 +37,7 @@ def swept_gap(points,k,horizon,follow=None):
         dx=points[None,:,0]-x[:,None];dy=points[None,:,1]-y[:,None]
         c=np.cos(t)[:,None];sn=np.sin(t)[:,None]
         u=c*dx+sn*dy;z=-sn*dx+c*dy
-        hit=((u>=-REAR_EXTENT-PAD)&(u<=FRONT_EXTENT+PAD)&(np.abs(z)<=CAR_WIDTH/2+PAD)).any(axis=1)
+        hit=((u>=-REAR_EXTENT-PAD)&(u<=FRONT_EXTENT+PAD)&(np.abs(z)<=CAR_WIDTH/2+lateral_pad)).any(axis=1)
         return float(s[np.flatnonzero(hit)[0]]) if hit.any() else None
     # Constant current steering is only a short-horizon hypothesis; do not
     # project a full circle beyond a tight bend.
@@ -45,7 +45,7 @@ def swept_gap(points,k,horizon,follow=None):
     best=first(x[keep],y[keep],t[keep],s[keep])
     if follow is not None:
         a=np.asarray(follow,dtype=float)
-        if a.ndim==2 and a.shape[1]==2 and len(a)>=2 and np.isfinite(a).all() and .15<=a[0,0]<=.65 and abs(a[0,1])<=.2:
+        if a.ndim==2 and a.shape[1]==2 and len(a)>=2 and np.isfinite(a).all() and .05<=a[0,0]<=.65 and abs(a[0,1])<=.25:
             a=np.vstack(([0.,0.],a))
             ds=np.linalg.norm(np.diff(a,axis=0),axis=1);dist=np.r_[0.,np.cumsum(ds)]
             idx=np.r_[True,ds>1e-6];a=a[idx];dist=dist[idx]
@@ -116,7 +116,10 @@ class C1FollowGuard:
         speed=max(v,previous_speed)
         reaction=REACTION+max(age_s,stamp_delta_s,0.)
         horizon=min(6.0,max(.5,speed*reaction+speed*speed/(2*BRAKE)+SAFETY_GAP+STOP_MARGIN+PAD+STEP))
-        self.gap=swept_gap(self.points,k,horizon,follow)
+        # A 10 cm gap must also be protected laterally over the predicted
+        # braking path, not merely at the current footprint. Keep the
+        # longitudinal braking margin separate; unknown rear stays unknown.
+        self.gap=swept_gap(self.points,k,horizon,follow,lateral_pad=SAFETY_GAP+STEP)
         if self.gap is None:
             self.reason='NO_OBSERVED_CONFLICT_UNKNOWN';self.unknown+=1
             return v,w,state
@@ -142,7 +145,7 @@ class C1FollowGuard:
                     observed_points_m=self.points.tolist(),gap_m=self.gap,cap_mps=self.cap,near_clearance_m=self.near_clearance)
     def evidence(self):
         return dict(lidar_control_enabled=True,lidar_control_mode='OBSERVED_SURFACE_FOLLOW_BRAKE_EXPERIMENTAL',
-                    lidar_algorithm_sha='c91f5a8242afaa946e840f20e9a65cb188dd1100',lidar_scan_updates=self.scan_updates,
+                    lidar_algorithm_sha='c91f5a8242afaa946e840f20e9a65cb188dd1100',lidar_predicted_lateral_margin_m=SAFETY_GAP+STEP,lidar_scan_updates=self.scan_updates,
                     lidar_slowed_frames=self.slowed,lidar_stopped_frames=self.stopped,
                     lidar_stale_frames=self.stale,lidar_unknown_frames=self.unknown,lidar_near_clearance_stops=self.near_stops,
                     lidar_lane_change_allowed=False,lidar_visibility_verified=False)
