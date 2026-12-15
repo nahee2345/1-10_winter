@@ -56,22 +56,29 @@ function lidarPanel(l){
  if(!l.objects?.length)text($("debug_obstacles"),"관측 장애물 없음 (미관측 영역 안전 보장 아님)");
  if(l.path_gap_m!=null){let row=document.createElement("div");row.textContent="주행 경로 충돌 예상 거리: "+l.path_gap_m.toFixed(2)+" m";$("debug_obstacles").append(row)}
 }
+let lastFullAt=-Infinity;
 async function originalLoop(){
  try{
+  if(document.hidden||performance.now()-lastFullAt<250)return;
   let r=await fetch("/original",{cache:"no-store"}),m=await r.json();
-  if(m.wall!=null&&m.wall!==originalLast&&m.images?.original){
+  if(m.wall!=null&&(originalLast===null||m.wall>originalLast)&&m.images?.original){
    let im=new Image();im.src="data:image/jpeg;base64,"+m.images.original;await im.decode();
-   $("original").src=im.src;$("lidar_original").src=im.src;originalLast=m.wall;
+   if(originalLast===null||m.wall>originalLast){$("original").src=im.src;$("lidar_original").src=im.src;originalLast=m.wall;}
   }
- }catch(e){}
- setTimeout(originalLoop,50);
+ }catch(e){}finally{setTimeout(originalLoop,100);}
 }
 originalLoop();
 async function loop(){
  try{
+  if(document.hidden)return;
   let r=await fetch("/frame",{cache:"no-store"}),m=await r.json();
   if(m.sequence==null){text($("state"),"데이터 대기 / STALE");for(const [,id] of stats)text($("s_"+id),"—");for(const [label,id] of details)text($("d_"+id),label+": —");for(const id of ["near","wide","near_paths","wide_paths"])$(id).removeAttribute("src");lidarPanel(null);last=null;times=[]}
   else if(m.wall!==last){
+   lastFullAt=performance.now();
+   if(m.images?.original&&(originalLast===null||m.wall>originalLast)){
+    const im=new Image();im.src="data:image/jpeg;base64,"+m.images.original;
+    try{await im.decode();if(originalLast===null||m.wall>originalLast){$("original").src=im.src;$("lidar_original").src=im.src;originalLast=m.wall;}}catch(e){}
+   }
    // Decode every panel before presenting this camera sequence.
    const ims=Object.entries(m.images||{}).filter(([id])=>["near","wide","near_paths","wide_paths"].includes(id)).map(([id,b64])=>{let im=new Image();im.src="data:image/jpeg;base64,"+b64;return [id,im]});
    await Promise.allSettled(ims.map(async ([id,im])=>{await im.decode();if($(id))$(id).src=im.src}));
@@ -81,7 +88,6 @@ async function loop(){
    for(const [label,id,unit,prec] of stats)text($("s_"+id),m[id]==null?"—":Number(m[id]).toFixed(prec)+unit);
    for(const [label,id,mul] of details)text($("d_"+id),label+": "+val(m[id],mul));
   }
- }catch(e){text($("state"),"모니터 연결 오류")}
- requestAnimationFrame(loop)
+ }catch(e){text($("state"),"모니터 연결 끊김 · 마지막 영상");for(const [,id] of stats)text($("s_"+id),"—");lidarPanel(null)}finally{setTimeout(loop,67);}
 }loop();
 </script></html>
