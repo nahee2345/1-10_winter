@@ -63,6 +63,30 @@ def safe_base_recovery(v,w,state,follow,yellow,guard,previous_speed):
     if path_clearance(guard.points,arc)<.13 or swept_gap(guard.points,k,horizon,a) is not None:return None
     return speed,speed*k,state
 
+def aligned_base_handoff(v,w,state,follow,fit,yellow,guard,previous_speed):
+    """Release artificial maneuver crawl only on a currently aligned base guide.
+    This is not a rear clearance certificate. Never force acceleration above
+    the base camera command; retain the final C1 and yellow gates.
+    """
+    if state!='TRACKING' or v<=0 or abs(fit[0])>.035 or abs(fit[1])>.075:return None
+    if not base_matches(follow,fit) or abs(w/v-tracking_curvature(fit))>.25:return None
+    a=np.asarray(follow,float)
+    if len(a)<8 or a[0,0]>.50 or a[-1,0]<.90:return None
+    if boundary_support(yellow,fit) is None:return None
+    # Support the stopping distance with observed camera geometry. Use the
+    # prior command as a provisional proxy; no credit for unseen continuation.
+    support=min(float(a[-1,0]),1.35)
+    cap=max(0.,math.sqrt((1.5*.35)**2+3.*max(0.,support-.15))-1.5*.35)
+    speed=min(v,cap)
+    s=max(previous_speed,speed)
+    horizon=max(.40,s*.35+s*s/3.+.15)
+    if speed<=0 or horizon>support:return None
+    k=w/v
+    boundary=boundary_support(yellow,fit)
+    if yellow_arc_clearance(boundary,k,horizon,cap=.15,step=.025)<.055:return None
+    if swept_gap(guard.points,k,horizon,a,lateral_pad=.125) is not None:return None
+    return speed,speed*k,state
+
 def recover_local_guide(near,wide,last_fit):
     """Reacquire a unique fresh local stripe; reject competing prefixes."""
     if last_fit is None:return None
@@ -523,6 +547,15 @@ class SingleTargetOvertakeTrial:
             aligned=abs(self.last_fit[0])<=.035 and abs(self.last_fit[1])<=.075
             agreement=state=='TRACKING' and v>0 and base_matches(follow,self.last_fit) and abs(w/v-tracking_curvature(self.last_fit))<=.25
             self.completion_pending=bool(aligned and distinct and agreement)
+            # The multi-target experiment must not crawl at a fixed .60 m/s
+            # once the target and the base guide already agree. Confirmation
+            # is still accumulated only after accepted final guarded commands.
+            if self.target_count>1 and self.phase=='CHANGING' and aligned and agreement:
+                handoff=aligned_base_handoff(v,w,state,follow,self.last_fit,yellow,guard,previous_speed)
+                if handoff is not None:
+                    self.path=None;self.early_base_frames+=1
+                    self.reason='ALIGNED_BASE_SPEED_HANDOFF'
+                    return handoff
             # Transfer steering before the strict completion gate, once the
             # ordinary selected path and the target are physically close.
             # Continue checking completion separately on accepted commands.
