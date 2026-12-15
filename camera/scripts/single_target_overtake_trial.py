@@ -213,12 +213,59 @@ class SingleTargetOvertakeTrial:
         self.target_signature=None;self.pending_signature=None;self.recovery_deadline=None
         self.recovered_changes=0;self.recovery_identity_frames=0;self.recovery_identity_expired=0
         self.front_trigger_frames=0;self.candidate_generated=0;self.no_front_frames=0;self.no_adjacent_frames=0
+        self.blocked_since=None;self.retry_after=0;self.blocked_aborts=0
+        self.candidate_rejection=None;self.candidate_yellow_clearance=None;self.candidate_obstacle_clearance=None
     def wait(self,reason):
         self.centered_time=0.;self.waited+=1;self.reason=reason
         return 0.,0.,'OVERTAKE_WAIT'
     def safe(self,path,yellow,guard,required=2):
-        return (boundaries_visible(yellow,path,required) and
-                path_clearance(yellow,path,(X_MIN,X_MAX,HALF_WIDTH))>=.035 and path_clearance(guard.points,path)>=.13)
+        self.candidate_rejection=None
+        self.candidate_yellow_clearance=None;self.candidate_obstacle_clearance=None
+        if not boundaries_visible(yellow,path,required):
+            self.candidate_rejection='BOUNDARY_SUPPORT';return False
+        self.candidate_yellow_clearance=path_clearance(yellow,path,(X_MIN,X_MAX,HALF_WIDTH))
+        if self.candidate_yellow_clearance<.035:
+            self.candidate_rejection='YELLOW_CLEARANCE';return False
+        self.candidate_obstacle_clearance=path_clearance(guard.points,path)
+        if self.candidate_obstacle_clearance<.13:
+            self.candidate_rejection='OBSTACLE_CLEARANCE';return False
+        return True
+    def abort_or_wait(self,v,w,state,follow,yellow,guard,previous_speed,near,dt,reason):
+        """Recover safely or release a persistently blocked override at rest.
+        All subsequent base commands still pass the external yellow/C1 gates.
+        """
+        self.path=None;self.completion_pending=False
+        if self.blocked_since is None:self.blocked_since=self.last_stamp
+        recovery=safe_base_recovery(v,w,state,follow,yellow,guard,previous_speed)
+        if recovery is not None:
+            self.handoff_aborts+=1;self.blocked_aborts+=int(reason!='TARGET_GUIDE_LOST')
+            self.retry_after=self.last_stamp+1_000_000_000
+            self.blocked_since=None
+            return self.merge_follow(*recovery,follow,yellow,guard,'MANEUVER_ABORT_BASE_TRACKING')
+        pool=[]
+        for p in near:
+            try:
+                a=np.asarray(p['points_xy_m'],float)+[CAMERA_X,0.]
+                if a.ndim==2 and a.shape[1]==2 and len(a)>=6 and np.isfinite(a).all() and abs(a[0,1])<=.16 and float(p.get('length_m',0.))>=.30:
+                    pool.append((p,a))
+            except (KeyError,ValueError,TypeError):continue
+        if len(pool)==1:
+            p,a=pool[0]
+            nv,nw,ns=camera_command([p],min(.40,max(.05,previous_speed+.8*dt)))
+            recovery=safe_base_recovery(nv,nw,ns,a,yellow,guard,previous_speed)
+            if recovery is not None:
+                self.handoff_aborts+=1;self.near_abort_frames+=1;self.blocked_aborts+=int(reason!='TARGET_GUIDE_LOST')
+                self.retry_after=self.last_stamp+1_000_000_000;self.blocked_since=None
+                self.recovery_follow=a
+                return self.merge_follow(*recovery,a,yellow,guard,'MANEUVER_ABORT_NEAR_TRACKING')
+        if previous_speed<=.05 and self.last_stamp-self.blocked_since>=350_000_000:
+            # Release the stale maneuver at zero command. Never drive on the
+            # rejected candidate. A fresh base path and final guards are needed.
+            self.handoff_aborts+=1;self.blocked_aborts+=int(reason!='TARGET_GUIDE_LOST')
+            self.retry_after=self.last_stamp+1_000_000_000;self.blocked_since=None
+            self.merge_follow(0.,0.,'OVERTAKE_WAIT',follow,yellow,guard,'MANEUVER_ABORT_BLOCKED_STOP')
+            return 0.,0.,'OVERTAKE_WAIT'
+        return self.wait(reason)
     def merge_follow(self,v,w,state,follow,yellow,guard,reason):
         # Only a completed lateral change can hand over to the ordinary
         # branch controller; no blind lateral jump during CHANGING/RETURNING.
@@ -283,6 +330,8 @@ class SingleTargetOvertakeTrial:
         # Ordinary driving does not fit adjacent stripes or generate an
         # overtaking path until the current forward corridor is obstructed.
         if self.phase in ('FOLLOW','PREPARE'):
+            if stamp<self.retry_after:
+                self.phase='FOLLOW';self.reason='FOLLOW_ABORT_COOLDOWN';return v,w,state
             current=straight_fit(follow) if follow is not None else None
             eligible=state=='TRACKING' and v>0 and current is not None and abs(current[0])<=.10 and abs(current[1])<=.15 and abs(w/v)<=.35
             gap=observed_front_conflict(guard,follow,w/v) if eligible else None
@@ -341,7 +390,7 @@ class SingleTargetOvertakeTrial:
                         self.recovery_time=0.
                         return self.merge_follow(v,w,state,follow,yellow,guard,'RECOVERY_BASE_TRACKING')
             self.merge_clear_time=self.merge_clear_time+dt if ready else 0.
-            if self.merge_clear_time<.50:
+            if self.merge_clear_time<.50 or stamp<self.retry_after:
                 return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_REARM_WAIT')
             self.phase='FOLLOW';self.merge_released+=1;self.prepared=0.;self.last_fit=None
         if self.phase in ('FOLLOW','PREPARE'):
@@ -384,7 +433,7 @@ class SingleTargetOvertakeTrial:
             self.last_fit=fit;self.path=plan
             self.target_signature=lane_signature(yellow,fit);self.pending_signature=None
             self.side=1 if d>0 else -1;self.spacing=abs(d)
-            self.phase='CHANGING';self.started+=1;self.centered=0;self.centered_time=0.
+            self.phase='CHANGING';self.started+=1;self.centered=0;self.centered_time=0.;self.blocked_since=None
             self.front_proxy=None;self.side_scans=0;self.last_scan=None
         elif self.path is None:
             # Prefer the same wide stripe; if the long fit disappears, use
@@ -401,37 +450,14 @@ class SingleTargetOvertakeTrial:
                 if local is not None:
                     options=[local[0]];short=True;self.local_recovered+=1
             if not options:
-                # If normal tracking is currently valid and centered on a fresh
-                # guide, release the failed maneuver without counting completion.
-                recovery=safe_base_recovery(v,w,state,follow,yellow,guard,previous_speed)
-                if recovery is not None:
-                    self.handoff_aborts+=1
-                    return self.merge_follow(*recovery,follow,yellow,guard,'MANEUVER_ABORT_BASE_TRACKING')
-                # If the main controller lost its wide fit, try a uniquely
-                # observed central near stripe using the original camera
-                # command, not the previous maneuver's extrapolated line.
-                pool=[]
-                for p in near:
-                    try:
-                        a=np.asarray(p['points_xy_m'],float)+[CAMERA_X,0.]
-                        if a.ndim==2 and a.shape[1]==2 and len(a)>=6 and np.isfinite(a).all() and abs(a[0,1])<=.16 and float(p.get('length_m',0.))>=.30:
-                            pool.append((p,a))
-                    except (KeyError,ValueError,TypeError):continue
-                if len(pool)==1:
-                    p,a=pool[0]
-                    nv,nw,ns=camera_command([p],min(.40,max(.05,previous_speed+.8*dt)))
-                    recovery=safe_base_recovery(nv,nw,ns,a,yellow,guard,previous_speed)
-                    if recovery is not None:
-                        self.handoff_aborts+=1;self.near_abort_frames+=1
-                        self.recovery_follow=a
-                        return self.merge_follow(*recovery,a,yellow,guard,'MANEUVER_ABORT_NEAR_TRACKING')
-                return self.wait('TARGET_GUIDE_LOST')
+                return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'TARGET_GUIDE_LOST')
             fit=options[0]
             path=transition(*fit,horizon=local[1] if local is not None else .90 if short else 1.65)
             if not self.safe(path,yellow,guard,required=1):
                 if self.phase=='PASSING':
                     return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_CURVED_OR_BLOCKED')
-                return self.wait('CANDIDATE_CLEARANCE_UNKNOWN_OR_BLOCKED')
+                reason='CANDIDATE_'+str(self.candidate_rejection or 'CLEARANCE_UNKNOWN_OR_BLOCKED')
+                return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,reason)
             self.last_fit=fit;self.path=path
             if self.phase=='PASSING':
                 distinct=any(.32<=-self.side*(q[0]-fit[0])<=.58 and abs(q[1]-fit[1])<.12 for q in fits)
@@ -494,7 +520,8 @@ class SingleTargetOvertakeTrial:
         if boundary is None:
             boundary=yellow
             speed=min(speed,.45)
-        if boundary is None or len(boundary)<8:return self.wait('YELLOW_SUPPORT_LOST')
+        if boundary is None or len(boundary)<8:
+            return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'YELLOW_SUPPORT_LOST')
         self.guard_clearance=yellow_arc_clearance(boundary,k,horizon,cap=.15,step=.025)
         if self.guard_clearance<.055:
             # Only accept alternatives with independently checked obstacle clearance.
@@ -506,9 +533,9 @@ class SingleTargetOvertakeTrial:
             if not alternatives:
                 if self.phase=='PASSING':
                     return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_BOUNDARY_RISK')
-                return self.wait('PREDICTED_YELLOW_UNSAFE')
+                return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'PREDICTED_YELLOW_UNSAFE')
             _,k,self.guard_clearance=min(alternatives);speed=min(speed,.45)
-        self.commanded_frames+=1
+        self.blocked_since=None;self.commanded_frames+=1
         return speed,speed*k,'TRACKING'
     def confirm_command(self,accepted,speed,state,dt):
         # Count only successfully issued moving commands, after both guards.
@@ -541,7 +568,7 @@ class SingleTargetOvertakeTrial:
             experimental_no_front_frames=self.no_front_frames,experimental_no_adjacent_frames=self.no_adjacent_frames,
             experimental_recovered_lane_changes=self.recovered_changes,experimental_recovery_identity_frames=self.recovery_identity_frames,
             experimental_recovery_identity_expired=self.recovery_identity_expired,experimental_base_handoff_frames=self.base_handoff_frames,experimental_early_base_frames=self.early_base_frames,experimental_near_abort_frames=self.near_abort_frames,experimental_local_guide_recovered=self.local_recovered,
-            experimental_maneuver_aborts=self.handoff_aborts,experimental_merge_entries=self.merge_entries,experimental_merge_follow_frames=self.merge_follow_frames,
+            experimental_blocked_aborts=self.blocked_aborts,experimental_maneuver_aborts=self.handoff_aborts,experimental_merge_entries=self.merge_entries,experimental_merge_follow_frames=self.merge_follow_frames,
             experimental_merge_wait_frames=self.merge_wait_frames,experimental_merge_rearmed=self.merge_released,
             return_progress_source='SIDE_SCAN_AND_UNVERIFIED_COMMAND_PROXY',
             return_allowed=False)
