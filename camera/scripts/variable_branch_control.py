@@ -69,19 +69,68 @@ def strong_branch_prefix(a,wide,anchor,k,preview,boundary_visible):
     d=overlap(a,wide)
     return d is not None and float(d.max())<=.025
 
+def trace_near_prefix(observation,anchor):
+    """Re-extract a connected white prefix from fresh near BEV rows.
+    Never interpolate across missing rows, use old geometry, or select a
+    competing stripe at an ambiguous junction.
+    """
+    if observation is None or anchor is None or not math.isfinite(anchor) or abs(anchor)>.20:return None
+    mask,valid,res=observation
+    if mask.ndim!=2 or mask.shape!=valid.shape or not math.isfinite(res) or res<=0:return None
+    h,w=mask.shape;step=max(1,round(.015/res));points=[];last=float(anchor)
+    for row in range(h-1-round(.285/res),-1,-step):
+        x=(h-row-.5)*res
+        if x>.95:break
+        center=w/2-last/res-.5
+        left=max(0,int(math.floor(center-.12/res)));right=min(w,int(math.ceil(center+.12/res))+1)
+        if right<=left:break
+        cols=np.flatnonzero((mask[row,left:right]>0)&(valid[row,left:right]==255))+left
+        runs=np.split(cols,np.flatnonzero(np.diff(cols)>1)+1)
+        pool=[]
+        for run in runs:
+            if not len(run) or run[0]<=left or run[-1]>=right-1:continue
+            y=(w/2-float(np.mean(run))-.5)*res
+            if .010<=len(run)*res<=.085 and abs(y-last)<=(.065 if not points else .032):
+                pool.append((abs(y-last),y))
+        pool.sort()
+        if len(pool)!=1:
+            if points or len(pool)>1 or x>.38:break
+            continue
+        last=pool[0][1];points.append((x,last))
+    if len(points)<18:return None
+    a=np.asarray(points,float);length=float(np.linalg.norm(np.diff(a,axis=0),axis=1).sum())
+    if a[-1,0]-a[0,0]<.30 or np.linalg.norm(a[-1]+[.1285,0.])<.65:return None
+    p=dict(points_xy_m=a.tolist(),length_m=length)
+    return (p,a) if command([p],BASE_SPEED)[2]=='TRACKING' else None
+
+def unique_reseed(observation,anchor,wide,previous_k):
+    seed=trace_near_prefix(observation,anchor)
+    if seed is None:return None,'NO_NEAR_PREFIX'
+    p,a=seed;pool=[]
+    for q,b in arrays(wide):
+        d=overlap(a,b)
+        if d is not None and d.max()<=.035:pool.append((q,b))
+    if len(pool)!=1:return None,'WIDE_AMBIGUOUS_OR_MISSING'
+    q,b=pool[0]
+    v,w,state=command([p],BASE_SPEED)
+    if state!='TRACKING' or abs(w/v-previous_k)>.65:return None,'CURVATURE_DISAGREEMENT'
+    if matched_wide(a,[q]) is None:return None,'WIDE_PREFIX_MISMATCH'
+    return (p,a,q),'RESEEDED'
+
 class BranchControl:
-    def __init__(self,base,enhanced=False,merge_fast=False):
+    def __init__(self,base,enhanced=False,merge_fast=False,reseed=False):
         self.base=base;self.enhanced=enhanced;self.anchor=None;self.previous_k=0.;self.v=0.;self.stamp=None
         self.selected=0;self.recovered=0;self.guarded=0
         self.reason='BASE'
         self.merge_fast=bool(merge_fast);self.last_tracking=None
         self.raster_streak=0;self.raster_confirmed_frames=0;self.fast_branch_frames=0
+        self.reseed=bool(reseed);self.reseed_attempts=0;self.reseed_frames=0;self.reseed_reason='NOT_NEEDED'
     def update(self,paths,speed,wide,stamp,boundary_visible=False,near_observation=None):
         dt=.03 if self.stamp is None else max(0.,min(.15,(stamp-self.stamp)/1e9))
         fresh=self.stamp is not None and 0<stamp-self.stamp<=150_000_000
         self.stamp=stamp;self.reason='BASE'
         previous_anchor=self.anchor;previous_streak=self.raster_streak if fresh else 0
-        self.raster_streak=0
+        self.raster_streak=0;self.reseed_reason='NOT_NEEDED'
         near=[(p,a) for p,a in arrays(paths) if abs(a[0,1])<=.20]
         chosen=None;matched=None
         if len(near)==1:chosen=near[0]
@@ -109,16 +158,37 @@ class BranchControl:
             if matched is None and matched_wide(a,wide) is None:matched=wide_match(a,wide)
             if matched is not None:
                 wide_in=[matched];self.reason='BRANCH_CONTINUITY'
+        reseeded=False
+        if self.reseed and fresh and boundary_visible and self.last_tracking is not None and 0<stamp-self.last_tracking<=500_000_000 and command(near_in,BASE_SPEED)[2] in ('CENTRAL_PATH_UNCERTAIN','LOOKAHEAD_NOT_OBSERVED'):
+            self.reseed_attempts+=1
+            result,self.reseed_reason=unique_reseed(near_observation,previous_anchor,wide,self.previous_k)
+            if result is not None:
+                p,a,matched=result
+                # Reject contradicting central candidates unless their observed
+                # shared prefix agrees with the new seed.
+                if near and not any((d:=overlap(a,n)) is not None and d.max()<=.035 for _,n in near):
+                    self.reseed_reason='CONTRADICTORY_NEAR'
+                else:
+                    near_in=[p];wide_in=[matched];chosen=(p,a);reseeded=True
         v,w,state=self.base.update(near_in,speed,wide_in,stamp)
         if state=='TRACKING' and v>0:
-            self.anchor=self.base.anchor;self.last_tracking=stamp
+            self.anchor=self.base.anchor
+            if not reseeded:self.last_tracking=stamp
+            if reseeded:
+                # A reconstructed path is not normal tracking: retain modest
+                # speed, original acceleration and the independent yellow guard.
+                cap=min(v,1.10);w=w*cap/v;v=cap
+                self.reseed_frames+=1;self.reason='MERGE_RESEEDED'
             # Preserve normal Stage71 unless a branch was disambiguated.
             if self.reason=='BRANCH_CONTINUITY':
                 # No increase if the current yellow observation is absent.
                 limit=1.67 if self.enhanced and boundary_visible else 1.25
-                if self.merge_fast and fresh and chosen is not None and len(near)==1 and matched is not None:
+                if self.merge_fast and fresh and chosen is not None and matched is not None:
                     aa=chosen[1];bb=arrays([matched])
-                    if bb and strong_branch_prefix(aa,bb[0][1],previous_anchor,w/v,self.base.preview_m,boundary_visible):
+                    # R5 also permits a genuinely common prefix of multiple
+                    # branches; divergent alternatives keep the old cap.
+                    common=len(near)==1 or (self.reseed and all(n is aa or ((d:=overlap(aa,n)) is not None and d.max()<=.020) for _,n in near))
+                    if common and bb and strong_branch_prefix(aa,bb[0][1],previous_anchor,w/v,self.base.preview_m,boundary_visible):
                         limit=1.95
                         if v>1.67:self.fast_branch_frames+=1
                 cap=min(v,limit);w=w*cap/v;v=cap

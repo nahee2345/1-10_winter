@@ -6,7 +6,7 @@ from yellow_envelope_control import clearance,YellowGuard
 from stage71_camera_control import straight_curvature,straight_error_cap,straight_predictive_cap,MAX_SPEED
 from stage60_camera_control import MAX_K
 from direct_receiver_fps import input_metrics
-from variable_branch_control import BranchControl,raster_corroborates,strong_branch_prefix
+from variable_branch_control import BranchControl,raster_corroborates,strong_branch_prefix,trace_near_prefix,unique_reseed
 from stage71_camera_control import Stage71Controller
 
 def line(y,x0=.2,x1=1.2):
@@ -126,6 +126,33 @@ class RefineTests(unittest.TestCase):
         self.assertFalse(strong_branch_prefix(a,a+[0.,.04],0.,.2,1.5,True))
         self.assertFalse(strong_branch_prefix(a,a,0.,.2,.8,True))
         self.assertEqual(straight_curvature(.03,.05,1.2,4),straight_curvature(.03,.05,1.2,3))
+    def test_r5_reseed_current_pixels(self):
+        res=.0025;h,w=400,640;mask=np.zeros((h,w),np.uint8);valid=np.full_like(mask,255)
+        mask[:,w//2-6:w//2+7]=255
+        obs=(mask,valid,res);x=np.linspace(.29,2.,80)
+        q=dict(points_xy_m=np.column_stack((x,np.zeros_like(x))).tolist(),length_m=1.71)
+        self.assertIsNotNone(trace_near_prefix(obs,0.))
+        self.assertIsNotNone(unique_reseed(obs,0.,[q],0.)[0])
+        self.assertIsNone(unique_reseed(obs,0.,[q,q],0.)[0])
+        self.assertIsNone(unique_reseed(obs,0.,[q],1.5)[0])
+        self.assertIsNone(trace_near_prefix((np.zeros_like(mask),valid,res),0.))
+        self.assertIsNone(trace_near_prefix((mask,np.zeros_like(valid),res),0.))
+        ambiguous=mask.copy();ambiguous[:,w//2+15:w//2+28]=255
+        self.assertIsNone(trace_near_prefix((ambiguous,valid,res),0.))
+        gap=mask.copy();gap[215:260]=0
+        self.assertIsNone(trace_near_prefix((gap,valid,res),0.))
+        c=BranchControl(Stage71Controller(refine=5),enhanced=True,merge_fast=True,reseed=True)
+        n=trace_near_prefix(obs,0.)[0]
+        c.update([n],3.,[q],30_000_000,boundary_visible=True)
+        c.v=c.base.speed=1.1
+        v,w,state=c.update([],3.,[q],46_000_000,boundary_visible=True,near_observation=obs)
+        self.assertEqual(state,'TRACKING')
+        self.assertEqual(c.reseed_frames,1)
+        self.assertEqual(c.reason,'MERGE_RESEEDED')
+        self.assertGreater(v,0.);self.assertLessEqual(v,1.10)
+        c.update([],3.,[q],62_000_000,boundary_visible=False,near_observation=obs)
+        self.assertEqual(c.reseed_frames,1)
+        self.assertEqual(straight_curvature(.03,.05,1.2,5),straight_curvature(.03,.05,1.2,3))
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')
