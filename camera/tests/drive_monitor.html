@@ -1,0 +1,46 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TT-02 Direct Drive Monitor</title>
+<style>
+*{box-sizing:border-box}body{background:#12171e;color:#e5edf7;font:15px system-ui,sans-serif;margin:22px}h1{font-size:23px;margin:0 0 7px}small{color:#a4b5c9}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}section{background:#1d2632;border:1px solid #34455a;border-radius:9px;padding:14px}h2{font-size:16px;margin:0 0 10px}canvas{width:100%;height:auto;background:#10161d;border-radius:4px}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0}.stats div{background:#1d2632;padding:12px;border-radius:6px}.stats b{display:block;font-size:22px;margin-top:5px}.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:13px;margin:10px 0}.white{color:#f6f7fa}.cyan{color:#6bd7ff}.green{color:#63e6a8}.yellow{color:#f2cd52}.blue{color:#8aa7ff}.orange{color:#f59e62}.notice{margin:14px 0;padding:12px;border:1px solid #45566b;color:#bfcfe0}footer{font-size:12px;color:#91a5bc}
+</style>
+<h1>TT-02 Direct Drive Monitor</h1><small>로컬 전용 · 읽기 전용 · ROS 2 미사용</small>
+<div class="stats"><div>목표 속도<b id="speed">—</b></div><div>조향각<b id="steer">—</b></div><div>표시 수신 FPS<b id="fps">—</b></div><div>연산 시간<b id="ms">—</b></div><div>카메라 상태<b id="cam">대기</b></div><div>LiDAR 상태<b id="lidar">대기</b></div></div>
+<div class="grid"><section><h2>카메라 BEV · 차선 및 조향 궤적</h2><canvas id="bev" width="520" height="570"></canvas><div class="legend"><span class="white">━ 원거리 흰선</span><span class="cyan">━ 근거리 흰선</span><span class="yellow">• 노란 경계</span><span class="green">━ 최종 명령 원호</span><span class="blue">┄ 인접 차선 연결 후보</span><span class="orange">• LiDAR 반사점</span></div></section>
+<section><h2>C1 LiDAR · 차량 기준 360°</h2><canvas id="scan" width="520" height="570"></canvas><div class="legend"><span class="orange">• 실제 센서 반환점</span><span class="white">격자 2m</span></div><div id="details"></div></section></div>
+<div class="notice"><b>추월 제어: 미연결</b> · 파란 점선은 인식된 인접 흰선에 연결하는 시각화 전용 후보입니다. 충돌·조향 한계·경계 검증을 통과한 실제 추월 경로가 아닙니다. 차량에는 전달되지 않습니다. 센서 시각 차이가 있는 경우 겹쳐 표시하지 않습니다.</div>
+<footer>녹색 원호는 최종 명령의 순간 일정 곡률 예측이며 실제 주행 궤적과 다를 수 있습니다. 속도는 목표 명령값입니다.</footer>
+<script>
+const $=id=>document.getElementById(id);
+let lastSeq=-1,times=[];
+function graph(canvas,scale,origin,step){
+ const c=canvas.getContext("2d"),w=canvas.width,h=canvas.height;
+ c.clearRect(0,0,w,h);let [cx,cy]=origin;
+ c.strokeStyle="#263342";c.lineWidth=1;c.font="12px sans-serif";c.fillStyle="#718297";
+ for(let d=0;d<h/scale;d+=step){let y=cy-d*scale;if(y>=0){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();c.fillText(d.toFixed(1)+"m",6,y-3)}}
+ for(let d=step;d<w/scale;d+=step){for(const sign of [-1,1]){let x=cx+sign*d*scale,y=cy+sign*d*scale;c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke();if(y>=0&&y<h){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke()}}}
+ const xy=p=>[cx-p[1]*scale,cy-p[0]*scale];
+ function line(p,color,dash=[]){if(!p||p.length<2)return;c.strokeStyle=color;c.lineWidth=2;c.setLineDash(dash);c.beginPath();p.forEach((a,i)=>{const [x,y]=xy(a);i?c.lineTo(x,y):c.moveTo(x,y)});c.stroke();c.setLineDash([])}
+ function dots(p,color,r=2){c.fillStyle=color;for(const a of p||[]){const [x,y]=xy(a);c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.fill()}}
+ const [x,y]=xy([0,0]);c.fillStyle="#458ac7";c.fillRect(x-.095*scale,y-.377*scale,.19*scale,.497*scale);dots([[.225,0]],"#ffffff",3);
+ return {line,dots};
+}
+function preview(p){
+ if(!p||p.length<5||Math.abs(p[0][1])<.24||Math.abs(p[0][1])>.75||p[0][0]>.65||p.at(-1)[0]<1.2)return [];
+ const q=[[0,0]];for(const a of p){if(a[0]<0||a[0]>2.5)continue;let t=Math.max(0,Math.min(1,a[0]/1.2));q.push([a[0],a[1]*t*t*(3-2*t)])}return q;
+}
+function render(s){
+ const a=s.camera,l=s.lidar,valid=a&&a.age_s<.5,lv=l&&l.age_s<.6;
+ const b=graph($("bev"),133,[260,510],.5),r=graph($("scan"),20,[260,285],2);
+ if(valid){
+  if(a.sequence!==lastSeq){times.push(performance.now());lastSeq=a.sequence}
+  times=times.filter(t=>performance.now()-t<1000);
+  $("fps").textContent=times.length.toFixed(0);$("speed").textContent=a.speed_kmh.toFixed(2)+" km/h";$("steer").textContent=a.steering_deg.toFixed(1)+"°";$("ms").textContent=a.processing_ms.toFixed(1)+" ms";$("cam").textContent=a.state;
+  a.wide.forEach(p=>b.line(p,"#f6f7fa"));a.near.forEach(p=>b.line(p,"#6bd7ff"));a.wide.forEach(p=>b.line(preview(p),"#8aa7ff",[5,5]));b.dots(a.yellow,"#f2cd52",1.6);
+  if(a.command_accepted&&a.speed_kmh>0){let k=a.yaw_rate/(a.speed_kmh/3.6),p=[];for(let d=0;d<=.81;d+=.025)p.push(Math.abs(k)<1e-6?[d,0]:[Math.sin(k*d)/k,(1-Math.cos(k*d))/k]);b.line(p,"#63e6a8")}
+ }else{["speed","steer","ms","fps"].forEach(id=>$(id).textContent="—");$("cam").textContent=a?"STALE":"대기"}
+ if(lv){r.dots(l.points,"#f59e62");$("lidar").textContent="RECEIVING";$("details").textContent=l.points.length+" / "+l.samples+" 유효 반환점";}
+ else{$("lidar").textContent=l?"STALE":"대기";$("details").textContent="센서 데이터 없음";}
+ if(valid&&lv&&Math.abs(a.stamp_s-l.stamp_s)<=.12)b.dots(l.points,"#f59e62",2.6);
+}
+async function loop(){try{let r=await fetch("/state",{cache:"no-store"});if(r.ok)render(await r.json())}catch(e){$("cam").textContent="연결 끊김";$("lidar").textContent="연결 끊김"}requestAnimationFrame(loop)}loop();
+</script></html>

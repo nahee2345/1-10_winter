@@ -50,6 +50,16 @@ if [[ "${TT02_LIDAR_TRAFFIC:-0}" == 1 ]]; then
 fi
 gz sdf -k "$out/moving_oval.sdf"
 bash camera/tests/build_direct_bridge.sh "$out" "${TT02_TEST_SPEED_KMH:-3}"
+if [[ "${TT02_MONITOR:-0}" == 1 && -n "${TT02_MONITOR_READY:-}" ]]; then
+    python - "$TT02_MONITOR_READY" "$out" "$GZ_PARTITION" <<'PYMON'
+import sys,json,os
+from pathlib import Path
+p=Path(sys.argv[1]);out=Path(sys.argv[2])
+tmp=p.with_suffix(".tmp")
+tmp.write_text(json.dumps(dict(receiver=str(out/"direct_bridge_build/lidar_monitor_rx"),partition=sys.argv[3],out=str(out))))
+os.replace(tmp,p)
+PYMON
+fi
 if [[ "${TT02_GUI:-1}" == 0 ]]; then
     exec gz sim -s -r "$out/moving_oval.sdf"
 fi

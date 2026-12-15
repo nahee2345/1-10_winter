@@ -21,7 +21,7 @@ jobs:
           source /opt/ros/jazzy/setup.bash
           bash -n camera/tests/run_lidar_traffic.sh camera/tests/run_moving_oval.sh
           python3 camera/tests/test_lidar_traffic.py
-          git show 987e6d248183a027b4b1267a65dcabbfa9ce3a00:gazebo_track_3lane/generate_variable_meshes.py > /tmp/traffic_geometry.py
+          git -c safe.directory="$PWD" show 987e6d248183a027b4b1267a65dcabbfa9ce3a00:gazebo_track_3lane/generate_variable_meshes.py > /tmp/traffic_geometry.py
           python3 camera/scripts/test_traffic_scheduler.py /tmp/traffic_geometry.py
           cmake -S camera/tests/traffic_build -B /tmp/traffic-build
           cmake --build /tmp/traffic-build --parallel 2

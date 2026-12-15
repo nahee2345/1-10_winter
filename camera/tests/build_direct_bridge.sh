@@ -7,7 +7,7 @@ case "$speed" in 3|6|8|10|11) ;; *) exit 2;; esac
 mkdir -p "$out"
 out="$(realpath "$out")"
 rm -f "$out/live_bridge.so"
-cmake -S camera/tests/direct_bridge_build -B "$out/direct_bridge_build" -DCMAKE_BUILD_TYPE=Release -DTT02_TEST_MAX_SPEED_KMH="$speed"
+cmake -S camera/tests/direct_bridge_build -B "$out/direct_bridge_build" -DCMAKE_BUILD_TYPE=Release -DTT02_TEST_MAX_SPEED_KMH="$speed" -DTT02_MONITOR="${TT02_MONITOR:-OFF}"
 cmake --build "$out/direct_bridge_build" --parallel 2
 python3 - "$out/direct_bridge_build/live_bridge.so" <<'PY'
 import ctypes,sys
