@@ -10,30 +10,33 @@ ACCEL=1.5
 MARGIN=.25
 TIGHT_SPEED=3.6/3.6
 
-def curve_speed(k):
+def curve_speed(k,*,speed6=False):
     r=1./max(abs(k),1e-9)
     # Preserve Stage66 tight-curve envelope; gradually raise wider-curve limits.
     ay=float(np.interp(r,[.55,.95,1.40],[2.,2.5,2.7]))
+    # Opt-in simulation pace trial: modest lateral-acceleration increase.
+    # Never exceed the existing 7 km/h curve ceiling.
+    if speed6:ay*=1.15
     return min(CORNER_MAX,math.sqrt(ay*r))
 
-def plan(a,wide_paths,k,max_speed=MAX_SPEED):
+def plan(a,wide_paths,k,max_speed=MAX_SPEED,*,speed6=False):
     near=curve_limits(a)
     wide=matched_wide(a,wide_paths)
     if wide is None:
-        cap=min(BASE_SPEED,curve_speed(k))
+        cap=min(BASE_SPEED,curve_speed(k,speed6=speed6))
         for d,c in near:
-            cap=min(cap,math.sqrt(curve_speed(c)**2+2*BRAKE*max(0.,d-MARGIN)))
-            if d<=.35:cap=min(cap,curve_speed(c))
+            cap=min(cap,math.sqrt(curve_speed(c,speed6=speed6)**2+2*BRAKE*max(0.,d-MARGIN)))
+            if d<=.35:cap=min(cap,curve_speed(c,speed6=speed6))
         return cap,False,'LIMITED_VIEW',0.
     support=float(np.linalg.norm(wide[0]+[CAMERA_X,0.])+np.linalg.norm(np.diff(wide,axis=0),axis=1).sum())
     # At the end of observed road, assume a possible 50cm bend.
     cap=min(max_speed,math.sqrt(TIGHT_SPEED**2+2*BRAKE*max(0.,support-MARGIN)))
     far=curve_limits(wide)
     for d,c in near+far:
-        cap=min(cap,math.sqrt(curve_speed(c)**2+2*BRAKE*max(0.,d-MARGIN)))
-    if abs(k)>=.35:cap=min(cap,curve_speed(k))
+        cap=min(cap,math.sqrt(curve_speed(c,speed6=speed6)**2+2*BRAKE*max(0.,d-MARGIN)))
+    if abs(k)>=.35:cap=min(cap,curve_speed(k,speed6=speed6))
     for d,c in near+far:
-        if d<=.35:cap=min(cap,curve_speed(c))
+        if d<=.35:cap=min(cap,curve_speed(c,speed6=speed6))
     clear=abs(k)<.20 and not near and not far
     return cap,True,'STRAIGHT' if clear else 'CURVE_OR_PREVIEW',support
 
