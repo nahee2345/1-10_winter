@@ -257,6 +257,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                   processed_fps_sim=(count-1)/sim if sim and sim>0 else None,
                   fps_target=50.,fps_status='PASS' if fps is not None and fps>=50. else 'FAIL')
     result['perception_backend']='cpu_ci' if cpu_ci else 'cuda'
+    from fps_policy import fps_policy
+    policy=fps_policy(result['perception_backend'],moving_outputs,wall,sim)
+    result.update(policy)
     if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True)
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded)
     if yellow_guard is not None:result.update(yellow_guard.evidence())

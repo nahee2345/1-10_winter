@@ -15,10 +15,12 @@ criteria={
     'positive_boundary_margin':(r.get('min_yellow_clearance_m') or 0)>0,
     'moving_command_delivery':(r.get('ros_guard_acceptance_ratio') or 0)>=.99,
     'actual_moving_commands':(r.get('ros_guard_accepted_moving') or 0)>0,
+    'cpu_sim_fps':r.get('fps_basis')=='simulation_seconds' and r.get('fps_target')==40. and r.get('fps_status')=='PASS',
 }
 result=dict(lighting=lighting,criteria=criteria,pass_cpu_integration=all(criteria.values()),
             cuda_fps_status='NOT_TESTED',mean_speed_goal_status=r.get('mean_speed_status'),
-            actual_cpu_moving_fps=r.get('ros_guard_output_fps_wall'))
+            actual_cpu_moving_fps_wall=r.get('ros_guard_output_fps_wall'),
+            actual_cpu_moving_fps_sim=r.get('ros_guard_output_fps_sim'),cpu_sim_fps_target=40.)
 (root/f'ci_gate_{lighting}.json').write_text(json.dumps(result,indent=2))
 print(json.dumps(result,indent=2))
 if not result['pass_cpu_integration']:sys.exit(1)
