@@ -8,6 +8,7 @@
 #include <chrono>
 #include <thread>
 #include <mutex>
+#include <shared_mutex>
 #include <atomic>
 #include <fstream>
 #include <iomanip>
@@ -20,7 +21,7 @@
 using Clock=std::chrono::steady_clock;
 static int64_t now_ns(){return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();}
 struct Bridge;
-struct CallbackGate{std::mutex lock;Bridge* owner=nullptr;};
+struct CallbackGate{std::shared_mutex lock;Bridge* owner=nullptr;};
 struct Bridge{
     std::shared_ptr<CallbackGate> gate=std::make_shared<CallbackGate>();
     std::mutex lock,commands,loglock;
@@ -47,26 +48,29 @@ struct Bridge{
         pub=node.Advertise<gz::msgs::Twist>("/hardware/cmd_vel");if(!pub)return false;
         gate->owner=this;
         std::function<void(const gz::msgs::Image&)> image=[gate=gate](const gz::msgs::Image& im){
-            std::lock_guard<std::mutex> life(gate->lock);auto b=gate->owner;if(!b)return;
+            const auto receipt=now_ns();
+            std::shared_lock<std::shared_mutex> life(gate->lock);auto b=gate->owner;if(!b)return;
             std::lock_guard<std::mutex> g(b->lock);
             if(!im.has_header()||!im.header().has_stamp()||im.width()!=1920||im.height()!=1200||
                im.step()!=5760||im.data().size()!=b->frame.size()||im.pixel_format_type()!=gz::msgs::PixelFormatType::RGB_INT8){++b->bad;return;}
             int64_t ts=int64_t(im.header().stamp().sec())*1000000000LL+im.header().stamp().nsec();
             if(ts<=b->stamp){++b->bad;return;}
             std::memcpy(b->frame.data(),im.data().data(),b->frame.size());
-            b->stamp=ts;b->arrival=now_ns();++b->sequence;
+            b->stamp=ts;b->arrival=receipt;++b->sequence;
         };
         if(!node.Subscribe("/camera/sim_ideal",image))return false;
         pose_topic=std::string("/world/")+world+"/pose/info";
         std::function<void(const gz::msgs::Pose_V&)> pose=[gate=gate](const gz::msgs::Pose_V& msg){
-            std::lock_guard<std::mutex> life(gate->lock);auto b=gate->owner;if(!b)return;
+            const auto receipt=now_ns();
+            std::shared_lock<std::shared_mutex> life(gate->lock);auto b=gate->owner;if(!b)return;
             // Evaluation only. No pose data is returned to Python controller.
             int64_t ts=msg.has_header()&&msg.header().has_stamp()?int64_t(msg.header().stamp().sec())*1000000000LL+msg.header().stamp().nsec():0;
             for(const auto& p:msg.pose())if(p.name()=="tt02_bumperless"){
                 std::lock_guard<std::mutex> g(b->loglock);
+                if(ts<=b->pose_stamp)return;
                 auto a=p.position();auto q=p.orientation();
-                b->px=a.x();b->py=a.y();b->yaw=std::atan2(2*(q.w()*q.z()+q.x()*q.y()),1-2*(q.y()*q.y()+q.z()*q.z()));b->pose_stamp=ts;b->pose_arrival=now_ns();
-                b->poses<<now_ns()<<','<<ts<<','<<a.x()<<','<<a.y()<<','<<a.z()<<','<<q.x()<<','<<q.y()<<','<<q.z()<<','<<q.w()<<'\n';
+                b->px=a.x();b->py=a.y();b->yaw=std::atan2(2*(q.w()*q.z()+q.x()*q.y()),1-2*(q.y()*q.y()+q.z()*q.z()));b->pose_stamp=ts;b->pose_arrival=receipt;
+                b->poses<<receipt<<','<<ts<<','<<a.x()<<','<<a.y()<<','<<a.z()<<','<<q.x()<<','<<q.y()<<','<<q.z()<<','<<q.w()<<'\n';
             }
         };
         if(!node.Subscribe(pose_topic,pose))return false;
@@ -84,7 +88,7 @@ struct Bridge{
         lidar_topic="/lidar/c1/scan";
         std::function<void(const gz::msgs::LaserScan&)> scan=[gate=gate](const gz::msgs::LaserScan& msg){
             const auto receipt=now_ns();
-            std::lock_guard<std::mutex> life(gate->lock);auto b=gate->owner;if(!b)return;
+            std::shared_lock<std::shared_mutex> life(gate->lock);auto b=gate->owner;if(!b)return;
             std::lock_guard<std::mutex> g(b->lidar_lock);
             if(!msg.has_header()||!msg.header().has_stamp()||msg.count()!=500||
                msg.vertical_count()!=1||msg.ranges_size()!=500||
@@ -107,7 +111,7 @@ struct Bridge{
     ~Bridge(){
         running=false;if(watchdog.joinable())watchdog.join();
         if(pub)send(0,0);
-        {std::lock_guard<std::mutex> life(gate->lock);gate->owner=nullptr;}
+        {std::unique_lock<std::shared_mutex> life(gate->lock);gate->owner=nullptr;}
         node.Unsubscribe("/camera/sim_ideal");if(!pose_topic.empty())node.Unsubscribe(pose_topic);if(!lidar_topic.empty())node.Unsubscribe(lidar_topic);
     }
 };
