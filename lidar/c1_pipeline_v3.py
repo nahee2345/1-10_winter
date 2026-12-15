@@ -2,10 +2,11 @@
 All world coordinates are in a common sensor-estimated odometry frame.
 Rear lidar deferred. Never authorize a maneuver from front-only visibility.
 """
-from math import hypot,isfinite
+from math import hypot,isfinite,pi,inf
 from c1_pipeline_v2 import FrontC1
 from c1_tracking import decode,finite_pose,DEFAULT_MASK,MAX_SCAN_AGE
 from c1_perception import valid_geometry
+from c1_core import MIN_RANGE,MAX_RANGE
 from c1_multi_tracker import MultiTracker
 from c1_curve_risk import curve_conflict,path_visibility,merge_windows
 from c1_maneuver import ManeuverAdvisor
@@ -15,13 +16,19 @@ class FrontC1V3(FrontC1):
     def __init__(self,mask=DEFAULT_MASK):
         super().__init__(mask)
         self.tracker=MultiTracker()
-        self.scan=None
+        self.scan=None;self.scan_health='STALE';self.scan_period=None
         self.advisor=ManeuverAdvisor()
     def ingest(self,scan,start,end,acquisition_s):
         if not valid_geometry(scan):raise ValueError('invalid scan geometry')
         if not finite_pose(start) or not finite_pose(end):raise ValueError('invalid odometry')
         if self.last is not None and scan.stamp<=self.last:raise ValueError('non-monotonic scan')
+        period=None if self.last is None else scan.stamp-self.last
         f=decode(scan,start,end,acquisition_s=acquisition_s,mask=self.mask)
+        bad=sum(1 for x in scan.ranges if x!=inf and (not isfinite(x) or not MIN_RANGE<=x<=MAX_RANGE))
+        coverage=(len(scan.ranges)-1)*abs(scan.angle_increment)
+        self.scan_period=period
+        self.scan_health=('DEGRADED' if bad/len(scan.ranges)>.10 or coverage<2*pi-.10
+                          or (period is not None and period>.15) or not f.clusters else 'RECEIVING')
         self.tracks=self.tracker.update(f)
         self.frame=f;self.last=scan.stamp;self.pose=end;self.scan=scan
         return f
@@ -56,6 +63,9 @@ class FrontC1V3(FrontC1):
             r['possible_hazard']=bool(follow.get('possible_ttc_s') is not None or
                                       follow.get('curve_ttc_s') is not None or
                                       follow.get('merge_conflict',False))
+        r['scan_stamp']=self.last
+        r['scan_period_s']=self.scan_period
+        if r['health']=='RECEIVING' and self.scan_health!='RECEIVING':r['health']=self.scan_health
         if advise:
             r['maneuver']=self.advisor.update(now,r,speed=hypot(*ego_velocity),
                       phase=phase,original_lane_reached=original_lane_reached,
