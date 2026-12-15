@@ -189,6 +189,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                 traffic_scan_log.write(json.dumps(dict(stamp_ns=int(scan_info[1]),valid=lidar_guard.valid,points_m=lidar_guard.points.tolist()),allow_nan=False)+'\n')
                         age_s=scan_info[2]/1e9;delta_s=(stamp-scan_info[1])/1e9
                         lidar_age_ms=age_s*1000
+                    if state=='RECOVERING_WIDE' and v>0 and controller.follow_points is None and getattr(controller,'monitor_wide',None) is not None:
+                        # Current camera recovery path, in rear-axle coordinates.
+                        controller.follow_points=np.asarray(controller.monitor_wide,float)+[.1285,0.]
                     if overtake_trial is not None:
                         v,w,state=overtake_trial.update(v,w,state,stamp=stamp,wide=wp,
                             follow=controller.follow_points,yellow=yellow,guard=lidar_guard,
@@ -207,7 +210,11 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                     controller.trial_overtake_reason=overtake_trial.reason
                     v,w,state=lidar_guard.apply(v,w,state,age_s,delta_s,controller.follow_points,previous_speed)
                     controller.speed=v
-                    if branch_control is not None:branch_control.v=v
+                    if branch_control is not None:
+                        branch_control.v=v
+                        if v>0:
+                            # Preserve actual final steering for branch continuity on handoff.
+                            branch_control.previous_k=w/v;controller.delta=float(np.arctan(.257*w/v))
                     diagnostic_key=(lidar_guard.reason,lidar_guard.scan_reason)
                     if diagnostic_key!=lidar_last_diagnostic and lidar_guard.reason in ('LIDAR_STALE_OR_INVALID','LIDAR_OBSERVED_STOP','LIDAR_OBSERVED_SLOW'):
                         record=lidar_guard.diagnostic()
