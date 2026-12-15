@@ -103,7 +103,7 @@ class C1FollowGuard:
         # speed. Age adds to reaction budget; braking remains provisional.
         speed=max(v,previous_speed)
         reaction=REACTION+max(age_s,stamp_delta_s,0.)
-        horizon=min(4.0,max(.5,speed*reaction+speed*speed/(2*BRAKE)+.20))
+        horizon=min(6.0,max(.5,speed*reaction+speed*speed/(2*BRAKE)+SAFETY_GAP+STOP_MARGIN+PAD+STEP))
         self.gap=swept_gap(self.points,k,horizon,follow)
         if self.gap is None:
             self.reason='NO_OBSERVED_CONFLICT_UNKNOWN';self.unknown+=1
