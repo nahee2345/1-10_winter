@@ -530,6 +530,35 @@ class RefineTests(unittest.TestCase):
         g.points=np.array([[.48,0.]])
         t=trial();self.assertEqual(call(t,[guide])[0],0.)
         self.assertEqual(t.near_abort_frames,0)
+    def test_blocked_candidate_releases_override_without_bypassing_brake(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        x=np.linspace(.30,2.3,100);follow=np.column_stack((x,np.zeros_like(x)))
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist(),length_m=2.)
+        yx=np.linspace(.20,1.55,90)
+        yellow=np.vstack([np.column_stack((yx,np.full_like(yx,y))) for y in (-.225,.675)])
+        g=C1FollowGuard();g.valid=True
+        def trial():
+            t=SingleTargetOvertakeTrial();t.phase='CHANGING';t.side=1;t.last_fit=(.45,0.)
+            return t
+        def call(t,i,v=.4,state='TRACKING',prev=0.):
+            return t.update(v,0.,state,stamp=1000000000+i*100000000,wide=[guide(0.),guide(.45)],
+                near=[],follow=follow,yellow=yellow,guard=g,age=.05,delta=.05,previous_speed=prev)
+        # Candidate collides with an adjacent object, but base lane is clear.
+        g.points=np.array([[1.5,.45]])
+        t=trial();v,w,state=call(t,0)
+        self.assertGreater(v,0.);self.assertEqual(t.phase,'MERGE_FOLLOW')
+        self.assertEqual(t.blocked_aborts,1);self.assertEqual(t.changed,0);self.assertIsNone(t.path)
+        # Neither path is safe: cancel the latched maneuver at rest only.
+        g.points=np.array([[1.5,.45],[.48,0.]])
+        t=trial()
+        for i in range(5):
+            self.assertEqual(call(t,i)[0],0.)
+        self.assertEqual(t.phase,'MERGE_FOLLOW');self.assertEqual(t.changed,0)
+        v,w,state=call(t,5)
+        self.assertEqual(g.apply(v,w,state,.05,.05,follow,0.)[0],0.)
+        g.points=np.empty((0,2))
+        self.assertGreater(call(t,6)[0],0.)
     def test_recovery_confirms_target_identity_not_abort_or_original_lane(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import SingleTargetOvertakeTrial,lane_signature
