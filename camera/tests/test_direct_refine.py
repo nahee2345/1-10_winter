@@ -6,7 +6,7 @@ from yellow_envelope_control import clearance,YellowGuard
 from stage71_camera_control import straight_curvature,straight_error_cap,straight_predictive_cap,MAX_SPEED
 from stage60_camera_control import MAX_K
 from direct_receiver_fps import input_metrics
-from variable_branch_control import BranchControl,raster_corroborates,strong_branch_prefix,trace_near_prefix,unique_reseed
+from variable_branch_control import BranchControl,raster_corroborates,strong_branch_prefix,trace_near_prefix,unique_reseed,common_observed_prefix,reseed_with_common
 from stage71_camera_control import Stage71Controller
 
 def line(y,x0=.2,x1=1.2):
@@ -153,6 +153,49 @@ class RefineTests(unittest.TestCase):
         c.update([],3.,[q],62_000_000,boundary_visible=False,near_observation=obs)
         self.assertEqual(c.reseed_frames,1)
         self.assertEqual(straight_curvature(.03,.05,1.2,5),straight_curvature(.03,.05,1.2,3))
+    def test_r6_common_prefix_and_divergent_tail(self):
+        x=np.linspace(.29,.92,64);a=np.column_stack((x,np.zeros_like(x)))
+        t=np.linspace(.29,2.,172)
+        def p(y):
+            return dict(points_xy_m=np.column_stack((t,y)).tolist(),length_m=1.71)
+        w1=p(np.zeros_like(t))
+        w2=p(np.maximum(t-.77,0.)*.5)
+        result,reason=common_observed_prefix(a,[w1,w2])
+        self.assertEqual(reason,'COMMON_PREFIX')
+        self.assertGreaterEqual(result[1][-1,0]-result[1][0,0],.30)
+        self.assertLess(result[1][-1,0],.84)
+        self.assertIsNone(common_observed_prefix(a,[])[0])
+        self.assertIsNone(common_observed_prefix(a,[w1])[0])
+        early=p(np.maximum(t-.48,0.)*1.0)
+        self.assertIsNone(common_observed_prefix(a,[w1,early])[0])
+        self.assertIsNone(common_observed_prefix(a,[w1,p(np.ones_like(t)*.20)])[0])
+    def test_r6_common_recovery_requires_current_pixels_and_fresh_anchor(self):
+        res=.0025;h,w=400,640;mask=np.zeros((h,w),np.uint8);valid=np.full_like(mask,255)
+        mask[:,w//2-6:w//2+7]=255
+        obs=(mask,valid,res);t=np.linspace(.29,2.,172)
+        def p(y):
+            return dict(points_xy_m=np.column_stack((t,y)).tolist(),length_m=1.71)
+        q=p(np.zeros_like(t));q2=p(np.maximum(t-.77,0.)*.5)
+        # Duplicate paths are ambiguous globally, yet identical over all
+        # observed steering support. R5 rejects them, R6 truncates the tail.
+        self.assertIsNone(unique_reseed(obs,0.,[q,q],0.)[0])
+        result,reason=reseed_with_common(obs,0.,[q,q],0.)
+        self.assertEqual(reason,'COMMON_PREFIX');self.assertIsNotNone(result)
+        self.assertIsNone(reseed_with_common((np.zeros_like(mask),valid,res),0.,[q,q],0.)[0])
+        self.assertIsNone(reseed_with_common(obs,0.,[q,q],1.5)[0])
+        def run(boundary=True,stamp=46_000_000):
+            c=BranchControl(Stage71Controller(refine=6),enhanced=True,merge_fast=True,reseed=True,common_prefix=True)
+            n=trace_near_prefix(obs,0.)[0]
+            c.update([n],3.,[q],30_000_000,boundary_visible=True)
+            c.v=c.base.speed=1.
+            v,w,state=c.update([],3.,[q,q],stamp,boundary_visible=boundary,near_observation=obs)
+            return c,v,state
+        c,v,state=run()
+        self.assertEqual(state,'TRACKING');self.assertEqual(c.common_frames,1)
+        self.assertGreater(v,.30);self.assertLessEqual(v,1.10)
+        self.assertEqual(run(False)[0].common_frames,0)
+        self.assertEqual(run(True,600_000_000)[0].common_frames,0)
+        self.assertEqual(straight_curvature(.03,.05,1.2,6),straight_curvature(.03,.05,1.2,3))
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')

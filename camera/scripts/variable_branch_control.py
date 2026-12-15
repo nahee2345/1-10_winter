@@ -2,7 +2,7 @@
 import math
 import numpy as np
 from stage60_camera_control import command,MAX_SPEED as BASE_SPEED
-from moving_camera_control import candidates,matched_wide
+from moving_camera_control import candidates,matched_wide,CAMERA_X
 from stage67_camera_control import plan,ACCEL
 
 def arrays(paths):
@@ -117,14 +117,63 @@ def unique_reseed(observation,anchor,wide,previous_k):
     if matched_wide(a,[q]) is None:return None,'WIDE_PREFIX_MISMATCH'
     return (p,a,q),'RESEEDED'
 
+def common_observed_prefix(seed,wide):
+    """Conservative common prefix of current, near-corroborated wide paths.
+    Reject missing or conflicting steering support. Do not use a branch tail
+    that has not been disambiguated. Keep all plausible alternatives in the
+    comparison rather than selecting the highest score.
+    """
+    if len(seed)<4 or np.any(np.diff(seed[:,0])<=0):return None,'INVALID_SEED'
+    pool=[]
+    for p,b in arrays(wide):
+        if np.any(np.diff(b[:,0])<=0):continue
+        lo=max(float(seed[0,0]),float(b[0,0]))
+        hi=min(float(seed[-1,0]),float(b[-1,0]))
+        if hi-lo<.18 or lo>seed[0,0]+.075:continue
+        t=np.linspace(lo,lo+.18,9)
+        d=np.abs(np.interp(t,seed[:,0],seed[:,1])-np.interp(t,b[:,0],b[:,1]))
+        if d.max()<=.035:pool.append(b)
+    if not pool:return None,'WIDE_MISSING'
+    if len(pool)==1:return None,'WIDE_SINGLE_NOT_FULL_MATCH'
+    lo=max(float(seed[0,0]),max(float(b[0,0]) for b in pool))
+    hi=min(float(seed[-1,0]),min(float(b[-1,0]) for b in pool))
+    if lo>seed[0,0]+.075 or hi-lo<.30:return None,'COMMON_TOO_SHORT'
+    # Sample the near trace itself; retain only the consecutive observed
+    # prefix that agrees with every plausible wide alternative.
+    a=seed[(seed[:,0]>=lo)&(seed[:,0]<=hi)]
+    if len(a)<4:return None,'COMMON_TOO_SHORT'
+    ys=np.stack([np.interp(a[:,0],b[:,0],b[:,1]) for b in pool])
+    bad=np.flatnonzero((np.max(np.abs(ys-a[:,1]),axis=0)>.035)|
+                       (np.ptp(ys,axis=0)>.025))
+    if len(bad):a=a[:int(bad[0])]
+    if len(a)<4 or a[-1,0]-a[0,0]<.30 or np.linalg.norm(a[-1]+[CAMERA_X,0.])<.65:
+        return None,'COMMON_DIVERGES_BEFORE_LOOKAHEAD'
+    p=dict(points_xy_m=a.tolist(),length_m=float(np.linalg.norm(np.diff(a,axis=0),axis=1).sum()))
+    if command([p],BASE_SPEED)[2]!='TRACKING':return None,'COMMON_TARGET_UNSAFE'
+    return (p,a),'COMMON_PREFIX'
+
+def reseed_with_common(observation,anchor,wide,previous_k):
+    result,reason=unique_reseed(observation,anchor,wide,previous_k)
+    if result is not None or reason!='WIDE_AMBIGUOUS_OR_MISSING':return result,reason
+    seed=trace_near_prefix(observation,anchor)
+    if seed is None:return None,'NO_NEAR_PREFIX'
+    common,reason=common_observed_prefix(seed[1],wide)
+    if common is None:return None,reason
+    p,a=common;v,w,state=command([p],BASE_SPEED)
+    if state!='TRACKING' or abs(w/v-previous_k)>.65:return None,'CURVATURE_DISAGREEMENT'
+    # Use only the corroborated prefix for both planner inputs. Never expose
+    # arbitrary distant branch tails to the velocity planner.
+    return (p,a,p),'COMMON_PREFIX'
+
 class BranchControl:
-    def __init__(self,base,enhanced=False,merge_fast=False,reseed=False):
+    def __init__(self,base,enhanced=False,merge_fast=False,reseed=False,common_prefix=False):
         self.base=base;self.enhanced=enhanced;self.anchor=None;self.previous_k=0.;self.v=0.;self.stamp=None
         self.selected=0;self.recovered=0;self.guarded=0
         self.reason='BASE'
         self.merge_fast=bool(merge_fast);self.last_tracking=None
         self.raster_streak=0;self.raster_confirmed_frames=0;self.fast_branch_frames=0
         self.reseed=bool(reseed);self.reseed_attempts=0;self.reseed_frames=0;self.reseed_reason='NOT_NEEDED'
+        self.common_prefix=bool(common_prefix);self.common_frames=0
     def update(self,paths,speed,wide,stamp,boundary_visible=False,near_observation=None):
         dt=.03 if self.stamp is None else max(0.,min(.15,(stamp-self.stamp)/1e9))
         fresh=self.stamp is not None and 0<stamp-self.stamp<=150_000_000
@@ -161,7 +210,8 @@ class BranchControl:
         reseeded=False
         if self.reseed and fresh and boundary_visible and self.last_tracking is not None and 0<stamp-self.last_tracking<=500_000_000 and command(near_in,BASE_SPEED)[2] in ('CENTRAL_PATH_UNCERTAIN','LOOKAHEAD_NOT_OBSERVED'):
             self.reseed_attempts+=1
-            result,self.reseed_reason=unique_reseed(near_observation,previous_anchor,wide,self.previous_k)
+            recover=reseed_with_common if self.common_prefix else unique_reseed
+            result,self.reseed_reason=recover(near_observation,previous_anchor,wide,self.previous_k)
             if result is not None:
                 p,a,matched=result
                 # Reject contradicting central candidates unless their observed
@@ -169,7 +219,18 @@ class BranchControl:
                 if near and not any((d:=overlap(a,n)) is not None and d.max()<=.035 for _,n in near):
                     self.reseed_reason='CONTRADICTORY_NEAR'
                 else:
-                    near_in=[p];wide_in=[matched];chosen=(p,a);reseeded=True
+                    if self.reseed_reason=='COMMON_PREFIX':
+                        # A central candidate compatible with the previous
+                        # anchor must agree through the steering region.
+                        conflicts=False
+                        for _,n in near:
+                            if abs(n[0,1]-previous_anchor)>.09:continue
+                            d=overlap(a,n)
+                            if d is None or d.max()>.035:conflicts=True;break
+                        if conflicts:
+                            self.reseed_reason='CONTRADICTORY_NEAR'
+                        else:near_in=[p];wide_in=[matched];chosen=(p,a);reseeded=True
+                    else:near_in=[p];wide_in=[matched];chosen=(p,a);reseeded=True
         v,w,state=self.base.update(near_in,speed,wide_in,stamp)
         if state=='TRACKING' and v>0:
             self.anchor=self.base.anchor
@@ -177,8 +238,10 @@ class BranchControl:
             if reseeded:
                 # A reconstructed path is not normal tracking: retain modest
                 # speed, original acceleration and the independent yellow guard.
+                common=self.reseed_reason=='COMMON_PREFIX'
                 cap=min(v,1.10);w=w*cap/v;v=cap
-                self.reseed_frames+=1;self.reason='MERGE_RESEEDED'
+                self.reseed_frames+=1;self.reason='MERGE_COMMON_PREFIX' if common else 'MERGE_RESEEDED'
+                if common:self.common_frames+=1
             # Preserve normal Stage71 unless a branch was disambiguated.
             if self.reason=='BRANCH_CONTINUITY':
                 # No increase if the current yellow observation is absent.
