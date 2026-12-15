@@ -124,7 +124,7 @@ class RelativeC1:
           health='DEGRADED' if self.tracker.overloaded or not f.clusters or (dt is not None and dt>.15) else 'RECEIVING',
           ego_pose=None,ego_motion_observable=False,velocity_frame='apparent_moving_ego',
           deskew_applied=False,absolute_velocity_available=False,visibility_verified=False,
-          overtake_allowed=False,risk='OBSERVED_OR_RELATIVE_CONFLICT' if nominal else 'UNKNOWN_REVIEW')
+          overtake_allowed=False,lane_change_allowed=False,risk='OBSERVED_OR_RELATIVE_CONFLICT' if nominal else 'UNKNOWN_REVIEW')
 
 def self_test():
     def scan(t,r,y=0.):
@@ -143,6 +143,6 @@ def self_test():
     for i in range(5):r=q.ingest(scan(i*.1,1.-.1*i,.45))
     assert r['nominal_ttc_s'] is None
     assert shadow(pi) and not shadow(0.)
-    assert point_ttc((1.,0.),(-1.,0.),NOMINAL,.035)==.665
+    assert abs(point_ttc((1.,0.),(-1.,0.),NOMINAL,.035)-.665)<1e-9
     print('C1-only closing, adjacent, shadow and unknown-pose checks PASS')
 if __name__=='__main__':self_test()
