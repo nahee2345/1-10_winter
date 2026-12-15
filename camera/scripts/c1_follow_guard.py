@@ -34,7 +34,13 @@ def swept_gap(points,k,horizon,follow=None,*,lateral_pad=PAD):
     x=s if abs(k)<1e-8 else np.sin(t)/k
     y=np.zeros_like(s) if abs(k)<1e-8 else (1-np.cos(t))/k
     def first(x,y,t,s):
-        dx=points[None,:,0]-x[:,None];dy=points[None,:,1]-y[:,None]
+        # Exact broad-phase rejection: every padded footprint lies inside
+        # this expanded AABB, independent of yaw. No removal of possible hits.
+        radius=math.hypot(max(REAR_EXTENT,FRONT_EXTENT)+PAD,CAR_WIDTH/2+lateral_pad)
+        keep=(points[:,0]>=x.min()-radius)&(points[:,0]<=x.max()+radius)&(points[:,1]>=y.min()-radius)&(points[:,1]<=y.max()+radius)
+        nearby=points[keep]
+        if not len(nearby):return None
+        dx=nearby[None,:,0]-x[:,None];dy=nearby[None,:,1]-y[:,None]
         c=np.cos(t)[:,None];sn=np.sin(t)[:,None]
         u=c*dx+sn*dy;z=-sn*dx+c*dy
         hit=((u>=-REAR_EXTENT-PAD)&(u<=FRONT_EXTENT+PAD)&(np.abs(z)<=CAR_WIDTH/2+lateral_pad)).any(axis=1)
@@ -57,6 +63,32 @@ def swept_gap(points,k,horizon,follow=None,*,lateral_pad=PAD):
                 other=first(xx,yy,theta,q)
                 if other is not None:best=other if best is None else min(best,other)
     return best
+
+class PaceEligibility:
+    """Opt-in speed increment gate; absence of returns never certifies rear safety.
+    Keep the proven baseline near observed traffic, during maneuvers and
+    across sensor discontinuities. Only relax pace on stable observed scans.
+    """
+    def __init__(self):
+        self.quiet_since=None;self.last_stamp=None;self.last_seq=None;self.scans=0
+        self.reason='WAIT';self.enabled_frames=0;self.blocked_frames=0
+    def update(self,stamp,guard,age,delta,phase):
+        fresh=guard.valid and 0<=age<=.15 and -.10<=delta<=.15
+        continuous=self.last_stamp is None or 0<stamp-self.last_stamp<=150_000_000
+        self.last_stamp=stamp
+        points=guard.points
+        close=bool(len(points) and np.any(np.linalg.norm(points,axis=1)<=4.0))
+        if not fresh or not continuous or phase!='FOLLOW' or close:
+            self.quiet_since=None;self.last_seq=None;self.scans=0
+            self.reason='SENSOR' if not fresh or not continuous else 'MANEUVER' if phase!='FOLLOW' else 'OBSERVED_TRAFFIC'
+            self.blocked_frames+=1;return False
+        if self.quiet_since is None:self.quiet_since=stamp
+        if self.last_seq!=guard.seq:
+            self.last_seq=guard.seq;self.scans+=1
+        allowed=self.scans>=3 and stamp-self.quiet_since>=800_000_000
+        self.reason='ELIGIBLE_OBSERVED_ONLY' if allowed else 'STABILIZING'
+        self.enabled_frames+=int(allowed);self.blocked_frames+=int(not allowed)
+        return allowed
 
 class C1FollowGuard:
     def __init__(self):
