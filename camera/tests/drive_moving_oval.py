@@ -115,6 +115,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     safety_limited=0;safety_stops=0;previous_frame_ns=None;previous_sim_ns=None;period=.02
     from ros76_safety import limit_command,update_period
     safety_reasons={};last_snapshot=0.;first_seq=None
+    rx_first=rx_last=None
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
@@ -146,6 +147,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                         if count and time.monotonic()-last_frame>2:end='IMAGE_TIMEOUT';break
                     time.sleep(.002);continue
                 received=time.monotonic_ns();seq,stamp,age,bad=info;last=seq;last_frame=time.monotonic()
+                rx_last=(int(seq),int(received-age),int(stamp))
+                if rx_first is None:rx_first=rx_last
                 if previous_frame_ns is not None:
                     gap=max((received-previous_frame_ns)/1e9,(stamp-previous_sim_ns)/1e9)
                     period=update_period(period,gap)
@@ -191,7 +194,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
                 why='NOT_APPLIED'
-                if (ros_io is not None or (cpu_ci and os.environ.get('TT02_DIRECT_DIAGNOSTIC')=='1')) and yellow_guard is not None and v>0:
+                if (ros_io is not None or os.environ.get('TT02_COMMON_TIMING_GUARD')=='1' or (cpu_ci and os.environ.get('TT02_DIRECT_DIAGNOSTIC')=='1')) and yellow_guard is not None and v>0:
                     v,w,why=limit_command(v,w,period,age/1e9,yellow_guard.clearance)
                     if why=='LIMITED':safety_limited+=1;controller.mode_reason='ROS_TIMING_BOUNDARY_LIMIT'
                     if v==0:
@@ -268,6 +271,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if corridor is not None:result.update(corridor.evidence(),mean_speed_goal_kmh=10.)
     if stage75:result.update(controller_revision='stage77' if stage77 else 'stage75',wide_range_m=wide_range,wide_resolution_m=wide.resolution)
     if ros_io is not None:result.update(transport='ros2',command_count_basis='publisher only; guard audited separately',ros_debug_errors=ros_io.debug_errors,ros_image_backend=ros_io.image_backend,ros_local_source_frames=ros_io.source_frames,ros_safety_limited_frames=safety_limited,ros_safety_stop_frames=safety_stops,ros_safety_stop_reasons=safety_reasons,ros_rx_sequence_span=(last-first_seq+1) if first_seq is not None else 0,ros_rx_sequence_fps_wall=(last-first_seq+1)/wall if first_seq is not None and wall else None)
+    from transport_fps import input_metrics
+    result.update(input_metrics(rx_first,rx_last))
+    result['transport']='ros2' if ros_io is not None else 'direct'
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
 if __name__=='__main__':

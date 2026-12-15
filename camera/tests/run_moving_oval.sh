@@ -23,9 +23,14 @@ else
     python camera/scripts/build_moving_oval.py "$hw" "$out" --lane "$lane" --straight-m "${TT02_TEST_STRAIGHT_M:-4}" --inner-radius-m "${TT02_TEST_INNER_RADIUS_M:-.55}"
 fi
 # ROS vendor CMake discovery is for original hardware drive plugin only.
-set +u
-source /opt/ros/jazzy/setup.bash
-set -u
+if [[ "${TT02_NATIVE_ONLY:-0}" != 1 ]]; then
+    set +u
+    source /opt/ros/jazzy/setup.bash
+    set -u
+elif [[ "${TT02_ROS2:-0}" == 1 || "${TT02_TEST_SPEED_KMH:-3}" == 3 ]]; then
+    echo 'Native-only package requires direct experimental drive (6-15 km/h)' >&2
+    exit 2
+fi
 case "${TT02_TEST_SPEED_KMH:-3}" in
   3)
     cmake -S "$hw/scripts/drive_build" -B "$hw/build/tt02_drive"

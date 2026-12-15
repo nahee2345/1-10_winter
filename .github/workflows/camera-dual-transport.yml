@@ -1,0 +1,16 @@
+name: Camera dual transport static and FPS tests
+on:
+  push:
+    branches: [production/camera-dual-transport]
+  workflow_dispatch:
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax and unit tests (CPU only)
+        run: |
+          bash -n camera/packages/direct/run.sh camera/packages/ros2/run.sh
+          for f in camera/packages/{direct/run,ros2/run,run_gpu}.sh camera/tests/{run_moving_oval,build_live_bridge}.sh; do bash -n "$f"; done
+          python3 -m py_compile camera/tests/drive_moving_oval.py camera/scripts/prepare_fast_drive.py camera/scripts/transport_fps.py camera/packages/audit.py
+          python3 camera/packages/test_transport.py

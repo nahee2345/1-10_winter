@@ -11,7 +11,7 @@ rm -f "$out/live_bridge.so" "$out/ros76_image_rx.so"
 native=OFF
 if [[ "${TT02_ROS2:-0}" == 1 && "${TT02_ROS_IMAGE_BACKEND:-intra}" != python ]]; then native=ON;fi
 cmake -S camera/tests/live_bridge_build -B "$out/live_bridge_build" \
-    -DCMAKE_BUILD_TYPE=Release -DTT02_TEST_MAX_SPEED_KMH="$speed" -DTT02_ROS2_IMAGE="$native"
+    -DCMAKE_BUILD_TYPE=Release -DTT02_TEST_MAX_SPEED_KMH="$speed" -DTT02_ROS2_IMAGE="$native" -DTT02_NATIVE_ONLY="${TT02_NATIVE_ONLY:-0}"
 cmake --build "$out/live_bridge_build" --parallel 2
 test -s "$out/live_bridge_build/live_bridge.so"
 # Check dynamic dependencies and every required exported entry point before launch.

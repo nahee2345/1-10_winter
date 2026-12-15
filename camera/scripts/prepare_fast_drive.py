@@ -1,5 +1,5 @@
 """Generate a separate experimental simulator drive build, never edit hardware."""
-import argparse,hashlib,json,subprocess
+import argparse,hashlib,json,subprocess,os
 from pathlib import Path
 import xml.etree.ElementTree as E
 
@@ -22,6 +22,10 @@ def prepare(hw,out,speed=6):
     src=original('scripts/tt02_drive_system.cc')
     cmake=original('scripts/drive_build/CMakeLists.txt')
     if cmake.count('../tt02_drive_system.cc')!=1:raise ValueError('unexpected drive build')
+    if os.environ.get('TT02_NATIVE_ONLY')=='1':
+        # Standalone Harmonic provides these Gazebo targets without ROS vendor packages.
+        cmake='\n'.join(line for line in cmake.split('\n')
+                        if not (line.strip().startswith('find_package(gz_') and '_vendor REQUIRED)' in line))
     folder=out/'experimental_drive';folder.mkdir(exist_ok=True)
     updated=modify(src,speed)
     (folder/'tt02_drive_system.cc').write_text(updated)

@@ -3,8 +3,11 @@ project(tt02_live_bridge LANGUAGES CXX)
 
 # Jazzy vendor packages expose imported Gazebo targets, even when pkg-config
 # cannot discover the vendor installation. Native Harmonic is also supported.
-find_package(gz_transport_vendor QUIET)
-find_package(gz_msgs_vendor QUIET)
+option(TT02_NATIVE_ONLY "Use standalone Harmonic without ROS vendor discovery" OFF)
+if(NOT TT02_NATIVE_ONLY)
+    find_package(gz_transport_vendor QUIET)
+    find_package(gz_msgs_vendor QUIET)
+endif()
 find_package(gz-transport13 REQUIRED)
 find_package(gz-msgs10 REQUIRED)
 find_package(Threads REQUIRED)
