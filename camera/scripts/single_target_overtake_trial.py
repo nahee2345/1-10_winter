@@ -4,7 +4,7 @@ No rear visibility certification. Never enable on hardware or multi-traffic.
 """
 import math
 import numpy as np
-from stage60_camera_control import CAMERA_X,MAX_K
+from stage60_camera_control import CAMERA_X,MAX_K,command as camera_command
 from c1_follow_guard import swept_gap,MAX_AGE
 from c1_core import FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
 from yellow_envelope_control import clearance as yellow_arc_clearance, X_MIN, X_MAX, HALF_WIDTH
@@ -167,7 +167,7 @@ class SingleTargetOvertakeTrial:
         self.merge_clear_time=0.;self.merge_released=0
         self.local_recovered=0;self.base_handoff_frames=0;self.handoff_aborts=0;self.recovery_pending=False;self.recovery_time=0.
         self.recovery_phase=None
-        self.early_base_frames=0;self.last_base_recovery=None
+        self.early_base_frames=0;self.recovery_follow=None;self.near_abort_frames=0
     def wait(self,reason):
         self.centered_time=0.;self.waited+=1;self.reason=reason
         return 0.,0.,'OVERTAKE_WAIT'
@@ -214,7 +214,7 @@ class SingleTargetOvertakeTrial:
     def update(self,v,w,state,*,stamp,wide,follow,yellow,guard,age,delta,previous_speed,near=()):
         raw_dt=.03 if self.last_stamp is None else (stamp-self.last_stamp)/1e9
         dt=max(0.,min(.10,raw_dt))
-        self.last_stamp=stamp;self.path=None;self.completion_pending=False;self.recovery_pending=False
+        self.last_stamp=stamp;self.path=None;self.completion_pending=False;self.recovery_pending=False;self.recovery_follow=None
         healthy=guard.valid and 0<=age<=MAX_AGE and -.10<=delta<=MAX_AGE
         if not healthy:
             if self.phase!='FOLLOW':
@@ -321,6 +321,24 @@ class SingleTargetOvertakeTrial:
                 if recovery is not None:
                     self.handoff_aborts+=1
                     return self.merge_follow(*recovery,follow,yellow,guard,'MANEUVER_ABORT_BASE_TRACKING')
+                # If the main controller lost its wide fit, try a uniquely
+                # observed central near stripe using the original camera
+                # command, not the previous maneuver's extrapolated line.
+                pool=[]
+                for p in near:
+                    try:
+                        a=np.asarray(p['points_xy_m'],float)+[CAMERA_X,0.]
+                        if a.ndim==2 and a.shape[1]==2 and len(a)>=6 and np.isfinite(a).all() and abs(a[0,1])<=.16 and float(p.get('length_m',0.))>=.30:
+                            pool.append((p,a))
+                    except (KeyError,ValueError,TypeError):continue
+                if len(pool)==1:
+                    p,a=pool[0]
+                    nv,nw,ns=camera_command([p],min(.40,max(.05,previous_speed+.8*dt)))
+                    recovery=safe_base_recovery(nv,nw,ns,a,yellow,guard,previous_speed)
+                    if recovery is not None:
+                        self.handoff_aborts+=1;self.near_abort_frames+=1
+                        self.recovery_follow=a
+                        return self.merge_follow(*recovery,a,yellow,guard,'MANEUVER_ABORT_NEAR_TRACKING')
                 return self.wait('TARGET_GUIDE_LOST')
             fit=options[0]
             path=transition(*fit,horizon=local[1] if local is not None else .90 if short else 1.65)
@@ -424,7 +442,7 @@ class SingleTargetOvertakeTrial:
             experimental_overtake_wait_frames=self.waited,experimental_overtake_phase=self.phase,
             experimental_overtake_reason=self.reason,experimental_slow_entry_frames=self.slow_entry_frames,experimental_completion_checks=self.completion_checks,experimental_return_started=self.return_started,
             experimental_return_completed=self.return_completed,
-            experimental_base_handoff_frames=self.base_handoff_frames,experimental_early_base_frames=self.early_base_frames,experimental_local_guide_recovered=self.local_recovered,
+            experimental_base_handoff_frames=self.base_handoff_frames,experimental_early_base_frames=self.early_base_frames,experimental_near_abort_frames=self.near_abort_frames,experimental_local_guide_recovered=self.local_recovered,
             experimental_maneuver_aborts=self.handoff_aborts,experimental_merge_entries=self.merge_entries,experimental_merge_follow_frames=self.merge_follow_frames,
             experimental_merge_wait_frames=self.merge_wait_frames,experimental_merge_rearmed=self.merge_released,
             return_progress_source='SIDE_SCAN_AND_UNVERIFIED_COMMAND_PROXY',
