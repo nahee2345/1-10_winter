@@ -106,6 +106,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     rgb=np.empty((1200,1920,3),np.uint8);info=(C.c_int64*4)()
     last=0;start_stamp=None;started=time.monotonic();last_frame=started;count=0;good=0;loss=0
     end='WALL_TIMEOUT';last_wide=None;log=root/'perception.csv';error=None
+    pose_wait_since=None;pose_wait_events=0;pose_recovered=0;pose_wait_max_s=0.
+    last_loss_snapshot={};last_pose_watchdog=None
     output_start=None;output_end=None;accepted=0;moving_outputs=0;first_output_stamp=None;last_output_stamp=None
     rx_first=rx_last=None
     traffic_scan_log=(root/'traffic_scan_points.jsonl').open('w') if (root/'traffic_fixture.json').is_file() else None
@@ -116,7 +118,12 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
             while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
                 if monitor is not None:
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
-                    if ready and 0<=pose_times[1]<=150_000_000:
+                    if ready and 0<=pose_times[1]<=150_000_000 and (pose_wait_since is None or monitor.last_stamp is None or pose_times[0]>monitor.last_stamp):
+                        if pose_wait_since is not None:
+                            waited=time.monotonic()-pose_wait_since
+                            pose_wait_max_s=max(pose_wait_max_s,waited);pose_recovered+=1
+                            print('SUPERVISOR_POSE_RECOVERED',round(waited,3),flush=True)
+                            pose_wait_since=None;last_frame=time.monotonic()
                         stop=monitor.update(*pose,pose_times[0])
                         if stop:
                             end=stop;lib.bridge_command(handle,0.,0.,0,0)
@@ -130,8 +137,24 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                             break
                     else:
                         lib.bridge_command(handle,0.,0.,0,0)
-                        if count:end='SUPERVISOR_POSE_TIMEOUT';break
-                        time.sleep(.002);continue
+                        # A stale supervisor sample never authorizes motion.
+                        # A bounded stopped recovery is allowed; a persistent
+                        # outage still terminates as a failed trial.
+                        if count:
+                            now=time.monotonic()
+                            if pose_wait_since is None:
+                                pose_wait_since=now;pose_wait_events+=1
+                                controller.speed=0.
+                                if branch_control is not None:branch_control.v=0.;branch_control.stamp=None
+                                if overtake_trial is not None:
+                                    overtake_trial.pause_for_sensor_loss()
+                                last_pose_watchdog=dict(frame=count,ready=bool(ready),pose_age_ms=float(pose_times[1])/1e6,last_stamp_ns=monitor.last_stamp)
+                                (root/'supervisor_watchdog.json').write_text(json.dumps(last_pose_watchdog,indent=2))
+                                print('SUPERVISOR_POSE_WAIT',last_pose_watchdog,flush=True)
+                            waited=now-pose_wait_since
+                            pose_wait_max_s=max(pose_wait_max_s,waited)
+                            if waited>=2.:end='SUPERVISOR_POSE_TIMEOUT';break
+                        time.sleep(.005);continue
                 if not lib.bridge_read(handle,rgb.ctypes.data,info,last):
                     if time.monotonic()-last_frame>.25:
                         lib.bridge_command(handle,0.,0.,0,0)
@@ -268,7 +291,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                     'maneuver',getattr(overtake_trial,'phase','-'),
                                     'reason',getattr(overtake_trial,'reason','-'),
                                     'return_proxy',getattr(overtake_trial,'front_proxy',None),flush=True)
-                if loss in (1,15):
+                if loss in (1,15) and time.monotonic()-last_loss_snapshot.get(loss,-1e9)>=2.:
+                    last_loss_snapshot[loss]=time.monotonic()
                     cv2.imwrite(str(root/f'loss_{loss}_camera.jpg'),im)
                     cv2.imwrite(str(root/f'loss_{loss}_near.png'),overlay(scales[0]['im'],paths,near.resolution))
                     if direct_refine in (8,9,10,11,12):
@@ -313,7 +337,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                   command_fps_wall=accepted/wall if wall and wall>0 else None,
                   processed_fps_sim=(count-1)/sim if sim and sim>0 else None,
                   fps_target=50.,fps_status='PASS' if fps is not None and fps>=50. else 'FAIL')
-    if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True)
+    if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True,supervisor_pose_wait_events=pose_wait_events,supervisor_pose_recoveries=pose_recovered,supervisor_pose_max_wait_s=pose_wait_max_s)
     if os.environ.get('TT02_TRAFFIC_MOVING')=='1':
         result.update(required_laps=2 if seconds>=150 else 0,trial_timeout_s=seconds,monitor_publish_fps=publish_hz)
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded,merge_raster_confirmed_frames=branch_control.raster_confirmed_frames,merge_fast_branch_frames=branch_control.fast_branch_frames,merge_reseed_attempts=branch_control.reseed_attempts,merge_reseed_frames=branch_control.reseed_frames,merge_common_prefix_frames=branch_control.common_frames,merge_near_only_attempts=branch_control.near_only_attempts,merge_near_only_frames=branch_control.near_only_frames,merge_raw_attempts=branch_control.raw_attempts,merge_raw_frames=branch_control.raw_frames)
