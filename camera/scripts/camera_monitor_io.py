@@ -83,6 +83,8 @@ class CameraPublisher:
             n=path_xy(getattr(c,"monitor_near",None)) if selected else []
             f=path_xy(getattr(c,"monitor_wide",None)) if selected else []
             span=now-self.history[0][0]
+            try:lidar=lidar_snapshot(lidar_guard,lidar_age_ms)
+            except (ValueError,TypeError,AttributeError,OverflowError):lidar=dict(status='TELEMETRY_ERROR',objects=[],points=[])
             meta=dict(sequence=int(seq),stamp_ns=int(stamp),wall=now,active=active,
                 near=classify(views.get("near",[]),n or f),wide=classify(views.get("wide",[]),f or n),
                 selected_near=n,selected_wide=f,command_k=float(w/v) if active else None,
@@ -96,7 +98,7 @@ class CameraPublisher:
                 processing_ms=float(elapsed),frame_age_ms=float(age)/1e6,accepted=bool(ok),invalid_received=int(bad),
                 input_fps=(int(seq)-self.history[0][1])/span if span>.2 else None,
                 control_fps=sum(x[2] for x in list(self.history)[1:])/span if span>.2 else None,
-                monitor_skipped=self.skipped, lidar=lidar_snapshot(lidar_guard,lidar_age_ms),
+                monitor_skipped=self.skipped, lidar=lidar,
                 overtake_path=getattr(c,'trial_overtake_path',None).tolist() if getattr(c,'trial_overtake_path',None) is not None else None,
                 overtake_reason=getattr(c,'trial_overtake_reason',None))
             packed=[];offset=0
