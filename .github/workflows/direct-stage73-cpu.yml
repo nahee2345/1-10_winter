@@ -1,0 +1,48 @@
+name: Direct Stage73 CPU one-lap milestone
+on:
+  push:
+    branches: [production/camera-dual-transport]
+    paths: ['camera/packages/direct/**', '.github/workflows/direct-stage73-cpu.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: direct-stage73-cpu-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  one-lap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      LP_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Standalone Harmonic dependencies (no ROS2)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl lsb-release gnupg
+          sudo curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] https://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/gazebo-stable.list
+          sudo apt-get update
+          sudo apt-get install -y gz-harmonic libgz-sim8-dev libgz-plugin2-dev libgz-transport13-dev libgz-msgs10-dev python-is-python3 python3-opencv python3-numpy python3-scipy python3-shapely xvfb xauth libgl1-mesa-dri cmake g++ pkg-config procps
+      - name: Actual Gazebo one-lap CPU trial
+        run: |
+          export PATH="/usr/bin:/bin:$PATH"
+          bash camera/packages/direct/run_cpu_ci.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-stage73-cpu-evidence
+          path: |
+            gpu_results/direct_cpu_one_lap/**/*.json
+            gpu_results/direct_cpu_one_lap/**/*.csv
+            gpu_results/direct_cpu_one_lap/**/*.log
+            gpu_results/direct_cpu_one_lap/**/*.png
+            gpu_results/direct_cpu_one_lap/**/*.jpg
+            gpu_results/direct_cpu_one_lap/**/controller_exit.txt

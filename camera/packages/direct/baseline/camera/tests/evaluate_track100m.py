@@ -98,6 +98,8 @@ def evaluate(root):
     # Supervisor terminates between camera frames; use its recorded progress for
     # the 2-lap crossing, while retaining aligned pose evidence and precision.
     complete=(run.get('end')=='TWO_LAPS' and run.get('supervisor_progress_m',0)>=2*ref.lap-1e-6 and progress[-1]>=2*ref.lap-.20 and run.get('min_yellow_clearance_m',0)>0) if two else (progress[-1]>=ref.lap and run['end']=='TIME_LIMIT')
+    if run.get('cpu_one_lap_trial'):
+        complete=(run.get('perception_backend')=='cpu_ci' and run.get('end')=='ONE_LAP_CPU' and run.get('supervisor_progress_m',0)>=ref.lap-1e-6 and progress[-1]>=ref.lap-.20 and run.get('min_yellow_clearance_m',0)>0)
     geometry_ok=bool(complete and e.max()<=.08 and steps.max()<=.20 and dt.max()<=.25 and np.linalg.norm(xy[0]-np.asarray(meta['spawn_pose'][:2]))<=.225 )
     straight_speed=stats(speed[mask]);corner_speed=stats(speed[~mask])
     transitions={}
@@ -112,7 +114,7 @@ def evaluate(root):
     age=np.array([float(f['age_ms']) for f in frames]);processing=np.array([float(f['processing_ms']) for f in frames])
     return dict(status='PASS' if geometry_ok and precision_ok else 'FAIL',geometry_status='PASS' if geometry_ok else 'FAIL',precision_status='PASS' if precision_ok else 'FAIL',
         track='track_3lane_100m',lighting=lighting,lane=1,profile=run['profile'],required_laps=required_laps,
-        lap_target_m=ref.lap,completed_laps=2 if two and complete else max(0,int(progress[-1]/ref.lap)),progress_m=float(progress[-1]),
+        lap_target_m=ref.lap,completed_laps=required_laps if complete else max(0,int(progress[-1]/ref.lap)),progress_m=float(progress[-1]),
         first_lap_seconds=first_lap_seconds,path_distance_m=float(steps.sum()),max_center_error_m=float(e.max()),
         map_sha=meta.get('map_sha'),track_model=meta['track'].get('model','track_3lane_100m'),
         error_basis='nearest white guide; branch choice not constrained' if variable else 'fixed lane1 guide',

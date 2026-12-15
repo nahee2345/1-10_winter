@@ -20,7 +20,7 @@ class TrialMonitor:
         if self.variable:
             self.bounds=np.loadtxt(root/'variable_reference.csv',delimiter=',',skiprows=1)[:,2:4]
             if len(self.bounds)!=len(self.center.p):raise ValueError('boundary length mismatch')
-        self.last=None;self.progress=0.;self.min_clearance=math.inf
+        self.last=None;self.progress=0.;self.min_clearance=math.inf;self.required_laps=2
         self.pose_count=0;self.last_stamp=None
         xs=np.linspace(self.X_MIN,self.X_MAX,51);ys=np.linspace(-self.HALF_WIDTH,self.HALF_WIDTH,25)
         self.points=np.vstack((np.column_stack((xs,np.full_like(xs,-self.HALF_WIDTH))),
@@ -45,7 +45,7 @@ class TrialMonitor:
         else:clearance=.675-float(e.max())-.005
         self.min_clearance=min(self.min_clearance,clearance)
         if clearance<=0:return 'YELLOW_BOUNDARY_ENVELOPE'
-        if self.progress>=2*self.ref.lap:return 'TWO_LAPS'
+        if self.progress>=self.required_laps*self.ref.lap:return 'ONE_LAP_CPU' if self.required_laps==1 else 'TWO_LAPS'
         return None
     def evidence(self):
         return dict(supervisor_pose_samples=self.pose_count,supervisor_progress_m=self.progress,
