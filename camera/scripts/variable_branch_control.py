@@ -354,6 +354,7 @@ class BranchControl:
                     v=min(cap,speed,self.v+ACCEL*dt);w=ww/vv*v
                     if v>0:
                         state='RECOVERING_WIDE';self.recovered+=1
+                        self.base.monitor_near=None;self.base.monitor_wide=a
                         self.reason='BRANCH_WIDE_CONFIRMED' if confirmed else ('WIDE_RASTER_CONFIRMED' if qualified else 'WIDE_CRAWL')
                         if qualified:self.raster_confirmed_frames+=1
         self.v=v;self.base.speed=v
