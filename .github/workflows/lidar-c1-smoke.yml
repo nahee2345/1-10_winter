@@ -1,0 +1,14 @@
+name: C1 synthetic smoke
+on:
+  push:
+    branches: [production/lidar-c1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile lidar/c1_core.py
+      - run: python3 lidar/c1_core.py
