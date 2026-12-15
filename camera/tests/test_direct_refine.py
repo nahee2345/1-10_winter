@@ -477,7 +477,7 @@ class RefineTests(unittest.TestCase):
         g.points=np.array([[.48,0.]])
         v,w,state=call(2,[guide(0.)])
         self.assertEqual(g.apply(v,w,state,.05,.05,follow,1.2),(0.,0.,'LIDAR_OBSTACLE_STOP'))
-        self.assertEqual(call(3,[],False),(0.,0.,'OVERTAKE_WAIT'))
+        self.assertEqual(call(3,[],False),(0.,0.,'CENTRAL_PATH_UNCERTAIN'))
         g.points=np.empty((0,2))
         self.assertEqual(call(4,[guide(0.)]),(1.2,0.,'TRACKING'))
         # Only stable parallel lanes allow a new overtaking decision.
@@ -486,6 +486,24 @@ class RefineTests(unittest.TestCase):
             self.assertEqual(t.phase,'MERGE_FOLLOW')
         for i in range(9,12):call(i,[guide(0.),guide(-.45)])
         self.assertEqual(t.phase,'FOLLOW');self.assertEqual(t.merge_released,1)
+    def test_merge_does_not_reject_ordinary_curved_path(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        t=SingleTargetOvertakeTrial();t.phase='MERGE_FOLLOW'
+        g=C1FollowGuard();g.valid=True
+        # Current base controller has accepted a curved, short near recovery
+        # path; old maneuver-specific start/monotonicity restrictions rejected it.
+        a=np.array([[.14,.03],[.22,.04],[.30,.06],[.34,.10],[.33,.15]])
+        x=np.linspace(.20,1.4,60)
+        yellow=np.vstack([np.column_stack((x,np.full_like(x,y))) for y in (-.225,.225)])
+        def call(i,v=.4,state='TRACKING',follow=a):
+            return t.update(v,.12 if v else 0.,state,stamp=1000000000+i*100000000,
+                wide=[],follow=follow,yellow=yellow,guard=g,age=.05,delta=.05,previous_speed=.4)
+        self.assertEqual(call(1),(.4,.12,'TRACKING'))
+        self.assertEqual(call(2,0.,'CENTRAL_PATH_UNCERTAIN',None),(0.,0.,'CENTRAL_PATH_UNCERTAIN'))
+        self.assertEqual(call(3,follow=None),(0.,0.,'OVERTAKE_WAIT'))
+        self.assertEqual(call(4),(.4,.12,'TRACKING'))
+        self.assertIsNone(t.path);self.assertEqual(t.started,0)
     def test_passing_hands_steering_to_base_and_requires_matching_path(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import SingleTargetOvertakeTrial,base_matches,recover_local_guide
