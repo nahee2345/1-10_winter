@@ -8,6 +8,7 @@ from stage60_camera_control import CAMERA_X,MAX_K,command as camera_command
 from c1_follow_guard import swept_gap,MAX_AGE
 from c1_core import FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
 from yellow_envelope_control import clearance as yellow_arc_clearance, X_MIN, X_MAX, HALF_WIDTH
+from lane_change_speed import fast_geometry,fast_request
 
 def straight_fit(a,min_end=1.70):
     a=np.asarray(a,dtype=float)
@@ -220,9 +221,12 @@ class SingleTargetOvertakeTrial:
     TARGET_MAX=1.0
     EGO_FACTOR=.80
     RETURN_FRONT_LIMIT=-REAR_EXTENT-.10-.15
-    def __init__(self,target_count=1):
+    def __init__(self,target_count=1,*,fast_lane_change=False):
         if target_count not in (1,2,3):raise ValueError('invalid scripted target count')
         self.target_count=target_count
+        self.fast_lane_change=bool(fast_lane_change)
+        if self.fast_lane_change and target_count==1:raise ValueError('fast lane change is multi-target Gazebo only')
+        self.fast_change_boost_frames=0;self.fast_change_denied_frames=0;self.fast_change_max_command_mps=0.
         self.phase='FOLLOW';self.last_fit=None;self.path=None;self.last_stamp=None
         self.centered=0;self.started=0;self.changed=0;self.waited=0
         self.reason='FOLLOW';self.commanded_frames=0
@@ -350,7 +354,7 @@ class SingleTargetOvertakeTrial:
             self.front_proxy=float(p[:,0].max())+.55
         elif len(p)>=3 and self.front_proxy is not None:
             self.front_proxy=max(self.front_proxy,float(p[:,0].max())+.55)
-    def update(self,v,w,state,*,stamp,wide,follow,yellow,guard,age,delta,previous_speed,near=()):
+    def update(self,v,w,state,*,stamp,wide,follow,yellow,guard,age,delta,previous_speed,near=(),long_yellow=None):
         raw_dt=.03 if self.last_stamp is None else (stamp-self.last_stamp)/1e9
         dt=max(0.,min(.10,raw_dt))
         self.last_stamp=stamp;self.path=None;self.completion_pending=False;self.recovery_pending=False;self.recovery_follow=None
@@ -576,12 +580,14 @@ class SingleTargetOvertakeTrial:
         # including estimated braking distance. Do not blindly trust the display path.
         horizon=min(1.35,max(.35,previous_speed*.35+previous_speed**2/3.+.15))
         boundary=boundary_support(yellow,self.last_fit)
+        baseline_boundary_supported=boundary is not None
         if boundary is None:
             boundary=yellow
             speed=min(speed,.45)
         if boundary is None or len(boundary)<8:
             return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'YELLOW_SUPPORT_LOST')
         self.guard_clearance=yellow_arc_clearance(boundary,k,horizon,cap=.15,step=.025)
+        baseline_arc_clear=self.guard_clearance>=.055
         if self.guard_clearance<.055:
             # Only accept alternatives with independently checked obstacle clearance.
             alternatives=[]
@@ -594,6 +600,30 @@ class SingleTargetOvertakeTrial:
                     return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_BOUNDARY_RISK')
                 return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'PREDICTED_YELLOW_UNSAFE')
             _,k,self.guard_clearance=min(alternatives);speed=min(speed,.45)
+        # Opt-in: retain all baseline candidate, fallback and final C1/yellow gates.
+        # Never increase a fallback/short-path command or use stale geometry.
+        if self.fast_lane_change and self.phase=='CHANGING':
+            candidate=fast_request(speed,previous_speed,raw_dt,v)
+            supported=False
+            if (baseline_boundary_supported and baseline_arc_clear and self.path[-1,0]>=1.60
+                    and state=='TRACKING' and v>0 and long_yellow is not None and 0<raw_dt<=.10
+                    and (candidate>speed or previous_speed>self.CHANGE_SPEED)):
+                horizon_fast=fast_geometry(wide,self.last_fit,long_yellow,k,max(candidate,previous_speed),age,delta,CAMERA_X,FRONT_EXTENT)
+                if horizon_fast is not None:
+                    # Current long stripe supplies the extended path; the raw
+                    # yellow and observed returns check both path and actual arc.
+                    extended=transition(*self.last_fit,horizon=horizon_fast)
+                    supported=(path_clearance(long_yellow,extended,(X_MIN,X_MAX,HALF_WIDTH))>=.035
+                               and path_clearance(guard.points,extended)>=.13
+                               and yellow_arc_clearance(long_yellow,k,horizon_fast,cap=.15,step=.025)>=.055
+                               and swept_gap(guard.points,k,horizon_fast,lateral_pad=.125) is None)
+            if supported and candidate>speed:
+                speed=candidate;self.fast_change_boost_frames+=1
+                self.fast_change_max_command_mps=max(self.fast_change_max_command_mps,speed)
+            elif candidate>speed:
+                self.fast_change_denied_frames+=1
+            if previous_speed>self.CHANGE_SPEED and not supported:
+                return self.wait('FAST_CHANGE_SUPPORT_LOST')
         self.blocked_since=None;self.commanded_frames+=1
         return speed,speed*k,'TRACKING'
     def confirm_command(self,accepted,speed,state,dt):
@@ -619,6 +649,8 @@ class SingleTargetOvertakeTrial:
         return dict(lidar_lane_change_allowed=bool(self.started),
             lidar_lane_change_scope='SINGLE_TARGET_GAZEBO_ONLY_NO_REAR_CERTIFICATION' if self.target_count==1 else 'MULTI_TARGET_GAZEBO_FORWARD_ONLY_NO_REAR_CERTIFICATION',
             scripted_target_count=self.target_count,
+            fast_lane_change_profile=self.fast_lane_change,fast_change_boost_frames=self.fast_change_boost_frames,
+            fast_change_denied_frames=self.fast_change_denied_frames,fast_change_max_command_mps=self.fast_change_max_command_mps,
             experimental_overtake_started=self.started,experimental_lane_change_completed=self.changed,
             experimental_overtake_commanded_frames=self.commanded_frames,
             experimental_overtake_wait_frames=self.waited,experimental_overtake_phase=self.phase,
