@@ -7,7 +7,18 @@ export TT02_VARIABLE_BRANCH=1 TT02_BOUNDARY_CONTROL=1
 export TT02_DIRECT_REFINE="${TT02_DIRECT_REFINE:-12}"
 case "$TT02_DIRECT_REFINE" in 0|1|2|3|4|5|6|7|8|9|10|11|12) ;; *) echo 'TT02_DIRECT_REFINE must be 0 through 12' >&2;exit 2;; esac
 python camera/tests/test_direct_refine.py
-export TT02_GUI="${TT02_GUI:-1}"
+# Headless by default, even if an older terminal exported TT02_GUI=1.
+export TT02_GUI="${TT02_GAZEBO_GUI:-0}"
+case "$TT02_GUI" in 0|1) ;; *) echo 'TT02_GAZEBO_GUI must be 0 or 1' >&2;exit 2;; esac
+if [[ "${TT02_MONITOR:-1}" == 1 ]]; then
+    monitor_file="$(bash camera/tests/run_camera_monitor.sh ensure)"
+    export TT02_CAMERA_MONITOR_FILE="$monitor_file"
+    export TT02_MONITOR_ACTIVE_FILE="$(dirname "$TT02_CAMERA_MONITOR_FILE")/active"
+    exec 9>"$(dirname "$TT02_CAMERA_MONITOR_FILE")/run.lock"
+    flock -n 9 || { echo 'A monitored test is already running' >&2;exit 1; }
+else
+    unset TT02_CAMERA_MONITOR_FILE TT02_MONITOR_ACTIVE_FILE
+fi
 export TT02_VEHICLE_PROFILE="${TT02_VEHICLE_PROFILE:-c1}"
 case "$TT02_VEHICLE_PROFILE" in legacy|c1) ;; *) echo 'vehicle profile must be legacy or c1' >&2;exit 2;; esac
 if [[ ( "$TT02_DIRECT_REFINE" == 11 || "$TT02_DIRECT_REFINE" == 12 ) && "$TT02_VEHICLE_PROFILE" == c1 ]]; then
@@ -39,3 +50,4 @@ case "${1:-normal}" in
     exec bash camera/tests/run_track100m.sh "${1:-normal}" two-laps fast ;;
   *) echo 'Use normal|bright|dark|mixed|all|traffic-same|traffic-adjacent|traffic-moving|traffic-moving-2|traffic-moving-3|traffic-moving-10' >&2;exit 2 ;;
 esac
+
