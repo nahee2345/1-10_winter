@@ -81,6 +81,18 @@ def target(world,name,pose,color):
             c=add(add(v,"geometry"),"cylinder");add(c,"radius",".0335");add(c,"length",".027")
             m=add(v,"material");add(m,"ambient",".08 .08 .08 1");add(m,"diffuse",".08 .08 .08 1")
 
+def add_traffic_lidar(model,name):
+    # Place C1-like scanner just ahead of the simplified body to avoid self occlusion.
+    link=model.find("link[@name='body']")
+    sensor=add(link,"sensor",name="traffic_lidar",type="gpu_lidar")
+    add(sensor,"pose",".390 0 .150 0 0 0")
+    add(sensor,"always_on","true");add(sensor,"update_rate","10")
+    add(sensor,"topic",f"/traffic/{name}/scan");add(sensor,"visualize","false")
+    ray=add(sensor,"lidar");h=add(add(ray,"scan"),"horizontal")
+    add(h,"samples","500");add(h,"resolution","1")
+    add(h,"min_angle",str(-math.pi/2));add(h,"max_angle",str(math.pi/2))
+    r=add(ray,"range");add(r,"min",".05");add(r,"max","12");add(r,"resolution",".001")
+
 def configure(out,plugin):
     paths=routes(out)
     worldfile=out/"moving_oval.sdf";tree=E.parse(worldfile);w=tree.find("world")
@@ -106,7 +118,9 @@ def configure(out,plugin):
     ray=add(sensor,"lidar");h=add(add(ray,"scan"),"horizontal")
     add(h,"samples","500");add(h,"resolution","1");add(h,"min_angle",str(-math.pi));add(h,"max_angle",str(math.pi-2*math.pi/500))
     r=add(ray,"range");add(r,"min",".05");add(r,"max","12");add(r,"resolution",".001")
-    for (name,d,kmh,color),(_,_,s,p) in zip(TARGETS,paths):target(w,name,sample(s,p,d),color)
+    for (name,d,kmh,color),(_,_,s,p) in zip(TARGETS,paths):
+        target(w,name,sample(s,p,d),color)
+        add_traffic_lidar(w.find(f"model[@name='{name}']"),name)
     system=add(w,"plugin",filename=str(plugin.resolve()),name="tt02::ScriptedTraffic")
     add(system,"truth",str((out/"traffic_truth.csv").resolve()))
     for (name,d,kmh,_),(guide,file,s,p) in zip(TARGETS,paths):
