@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import cv2,numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 from camera_monitor_io import CameraReader
-lock=threading.Lock();stop=threading.Event();latest=None;latest_original=None;worker_error=None
+lock=threading.Lock();stop=threading.Event();worker_ready=threading.Event();latest=None;latest_original=None;worker_error=None;instance_id=''
 COLORS={"current_match":(120,230,100),"left":(240,170,70),"right":(200,110,240),"unknown":(220,220,220)}
 def overlay(img,white,yellow,paths,selected,res,k):
     a=img.copy()
@@ -29,8 +29,9 @@ def jpeg(img,width,quality=78):
     if not ok:raise ValueError("JPEG encoding failed")
     return base64.b64encode(buf).decode("ascii")
 def worker(path,max_fps):
-    global latest,latest_original
+    global latest,latest_original,worker_error
     reader=CameraReader(path);cv2.setNumThreads(1)
+    with lock:worker_error=None;worker_ready.set()
     try:
         while not stop.is_set():
             started=time.monotonic();item=reader.read()
@@ -49,7 +50,8 @@ def worker(path,max_fps):
             payload=json.dumps(m,separators=(",",":"),allow_nan=False).encode()
             with lock:latest=(payload,m["wall"])
             stop.wait(max(0.,1/max_fps-(time.monotonic()-started)))
-    finally:reader.close()
+    finally:
+        worker_ready.clear();reader.close()
 def supervise(path,fps):
     global worker_error
     while not stop.is_set():
@@ -64,8 +66,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=="/":
             data=Path(__file__).with_name("camera_monitor.html").read_bytes();typ="text/html; charset=utf-8"
         elif self.path=="/health":
-            with lock:err=worker_error
-            data=json.dumps(dict(server="ok",worker_error=err)).encode();typ="application/json"
+            with lock:
+                err=worker_error;ready=worker_ready.is_set()
+                has_frame=latest is not None and time.monotonic()-latest[1]<.75
+            data=json.dumps(dict(server="ok",worker_ready=ready,worker_error=err,frame_ready=has_frame,instance=instance_id)).encode();typ="application/json"
+            status=200 if ready and err is None else 503
         elif self.path=="/original":
             with lock:value=latest_original
             data=value[0] if value and time.monotonic()-value[1]<.75 else b"{}";typ="application/json"
@@ -73,18 +78,21 @@ class Handler(BaseHTTPRequestHandler):
             with lock:value=latest
             data=value[0] if value and time.monotonic()-value[1]<.75 else b"{}";typ="application/json"
         else:self.send_error(404);return
-        self.send_response(200);self.send_header("Content-Type",typ);self.send_header("Cache-Control","no-store")
+        self.send_response(status if self.path=="/health" else 200);self.send_header("Content-Type",typ);self.send_header("Cache-Control","no-store")
         self.send_header("Content-Length",str(len(data)));self.end_headers()
         try:self.wfile.write(data)
         except OSError:pass
     def log_message(self,*args):pass
 def main():
-    p=argparse.ArgumentParser();p.add_argument("file");p.add_argument("--fps",type=int,default=60);a=p.parse_args()
+    global instance_id
+    p=argparse.ArgumentParser();p.add_argument("file");p.add_argument("--fps",type=int,default=60);p.add_argument("--port",type=int,default=8765);p.add_argument("--instance",default='');a=p.parse_args()
+    if not 0<=a.port<=65535:p.error("port must be 0..65535")
+    instance_id=a.instance
     if not 1<=a.fps<=60:p.error("fps must be 1..60")
-    server=ThreadingHTTPServer(("127.0.0.1",8765),Handler);server.timeout=.2
+    server=ThreadingHTTPServer(("127.0.0.1",a.port),Handler);server.timeout=.2
     signal.signal(signal.SIGTERM,lambda *_:stop.set());signal.signal(signal.SIGINT,lambda *_:stop.set())
     t=threading.Thread(target=supervise,args=(a.file,a.fps),daemon=True);t.start()
-    print("Camera monitor: http://127.0.0.1:8765",flush=True)
+    print(f"Camera monitor: http://127.0.0.1:{server.server_port}",flush=True)
     try:
         while not stop.is_set():server.handle_request()
     finally:stop.set();server.server_close();t.join(timeout=2)

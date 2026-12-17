@@ -1,0 +1,46 @@
+name: R12 native Gazebo and web startup smoke
+on:
+  push:
+    branches: [validation/r12-front-side-guard]
+    paths: ['camera/**', '.github/workflows/r12-native-startup-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  startup:
+    runs-on: ubuntu-24.04
+    container:
+      image: ros:jazzy-ros-base
+      options: --shm-size=512m
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install native Gazebo, build and monitor dependencies
+        run: |
+          apt-get update
+          apt-get install -y ros-jazzy-ros-gz ros-jazzy-gz-sim-vendor ros-jazzy-gz-transport-vendor ros-jazzy-gz-msgs-vendor ros-jazzy-gz-plugin-vendor python3-opencv python3-numpy python3-scipy python3-shapely python-is-python3 cmake g++ pkg-config xvfb xauth libgl1-mesa-dri procps
+      - name: Web HTTP startup and recovery
+        run: python camera/tests/test_camera_monitor.py
+      - name: Isolated actual Gazebo camera, C1, HTTP and drive startup
+        shell: bash
+        run: |
+          set -eo pipefail
+          source /opt/ros/jazzy/setup.bash
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          command -v gz
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/sha.txt
+          bash camera/tests/run_native_startup_probe.sh evidence/native-startup
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r12-native-startup-evidence
+          path: |
+            evidence/sha.txt
+            evidence/native-startup/native_startup_result.json
+            evidence/native-startup/startup_poses.csv
+            evidence/native-startup/gazebo.log
+            evidence/native-startup/mount.json

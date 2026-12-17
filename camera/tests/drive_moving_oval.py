@@ -36,6 +36,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     extent=tuple(meta['self_exclusion_m'])
     near=GroundBEV(lens.K,lens.size,.30,39.,1.,.8,.0025,self_exclusion=extent)
     wide=GroundBEV(lens.K,lens.size,.30,39.,3.5 if stage69 or stage70 or stage71 else 3.,1.5,.005,self_exclusion=extent)
+    print('STARTUP_CUDA_INITIALIZING',flush=True)
     proj=CudaProjection();det=CudaDetector(proj.cp,rolling=True)
     comp=CudaComponents(proj.cp,batched=True,paired=True,joint=True,rank_only=True)
     fast_path=os.environ.get('TT02_CONTROL_ONLY')=='1'
@@ -60,6 +61,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         raise ValueError('front side guard requires Stage71 R12 C1 multi-target Gazebo trial')
     if speed6 and not (stage71 and direct_refine==12 and os.environ.get('TT02_TRACK100M')=='1' and os.environ.get('TT02_LIDAR_CONTROL')=='1' and os.environ.get('TT02_BOUNDARY_CONTROL')=='1'):
         raise ValueError('speed6 requires Stage71 R12 100m with active C1 and yellow guard')
+    print('STARTUP_CUDA_READY',flush=True)
     proc=ScaleProcessor(True);controller=Stage71Controller(refine=direct_refine,speed6=speed6) if stage71 else Stage70Controller() if stage70 else Stage68Controller(fast=stage69) if stage68 or stage69 else (Stage67Controller() if stage67 else (Stage66Controller(baseline=baseline) if stage66 or baseline else (AccuracyController() if accuracy else CameraController())))
     lib=C.CDLL(str(root/'live_bridge.so'))
     lib.bridge_open.argtypes=[C.c_char_p,C.c_char_p];lib.bridge_open.restype=C.c_void_p
@@ -92,7 +94,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         lib.bridge_read_lidar.restype=C.c_int
         scan_ranges=(C.c_double*500)();scan_angles=(C.c_double*2)();scan_info=(C.c_int64*3)()
     from camera_monitor_io import CameraPublisher
-    observer=CameraPublisher()
+    observer=CameraPublisher();observer_opened=observer.enabled
+    print('STARTUP_WEB_PUBLISHER', 'READY' if observer_opened else 'NOT_CONNECTED',flush=True)
     # Web rendering is independent from the camera/actuator cadence.
     publish_hz=float(os.environ.get('TT02_MONITOR_PUBLISH_FPS','30'))
     if not 1<=publish_hz<=60:raise ValueError('monitor publish FPS must be 1 through 60')
@@ -121,12 +124,15 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     output_start=None;output_end=None;accepted=0;moving_outputs=0;first_output_stamp=None;last_output_stamp=None
     rx_first=rx_last=None
     last_lidar_age_ms=None
+    first_camera=None;first_command=None;first_motion=None;motion_warned=False
     traffic_scan_log=(root/'traffic_scan_points.jsonl').open('w') if (root/'traffic_fixture.json').is_file() else None
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
             writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason','yellow_guard_ms','receiver_arrival_estimate_ns','straight_error_cap_mps','straight_predicted_offset_m','branch_reason','merge_reseed_reason','pre_yellow_speed_mps','pre_lidar_speed_mps','lidar_reason','lidar_gap_m','lidar_cap_mps','lidar_age_ms','overtake_phase','overtake_reason','return_front_proxy_m','pace_gate_reason','pace_eligible'])
             while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
+                if count==0 and time.monotonic()-started>=15.:
+                    end='STARTUP_CAMERA_OR_POSE_TIMEOUT';print(end,'first_camera',first_camera,flush=True);break
                 if monitor is not None:
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
                     gate_status=pose_gate.update(time.monotonic(),bool(ready),pose_times[1],pose_times[0]) if count else ('READY' if ready and 0<=pose_times[1]<=150_000_000 else 'WAIT')
@@ -137,6 +143,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                             print('SUPERVISOR_POSE_RECOVERED',round(waited,3),flush=True)
                             pose_wait_since=None;last_frame=time.monotonic()
                         stop=monitor.update(*pose,pose_times[0])
+                        if first_command is not None and first_motion is None and monitor.progress-first_command['progress_m']>=.10:
+                            first_motion=dict(stamp_ns=int(pose_times[0]),forward_progress_m=monitor.progress-first_command['progress_m'])
+                            print('STARTUP_MOTION_VERIFIED',first_motion,flush=True)
                         if stop:
                             end=stop;lib.bridge_command(handle,0.,0.,0,0)
                             if count and stop=='YELLOW_BOUNDARY_ENVELOPE':
@@ -177,6 +186,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 prior_rx=rx_last
                 rx_last=(int(seq),int(received-age),int(stamp))
                 initial_camera_age_ms=float(age)/1e6
+                if first_camera is None:
+                    first_camera=dict(sequence=int(seq),stamp_ns=int(stamp),age_ms=initial_camera_age_ms)
+                    print('STARTUP_FIRST_CAMERA',first_camera,flush=True)
                 if rx_first is None:rx_first=rx_last
                 if start_stamp is None:start_stamp=stamp
                 if (stamp-start_stamp)/1e9>=seconds:end='TIME_LIMIT';break
@@ -334,7 +346,14 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     controller.trial_overtake_reason=overtake_trial.reason
                 if command_ok:
                     accepted+=1
-                    if v>0 and state in ('TRACKING','RECOVERING_WIDE'):moving_outputs+=1
+                    if v>0 and state in ('TRACKING','RECOVERING_WIDE'):
+                        moving_outputs+=1
+                        if first_command is None:
+                            first_command=dict(sequence=int(seq),stamp_ns=int(stamp),speed_mps=float(v),state=state,progress_m=monitor.progress if monitor is not None else None)
+                            print('STARTUP_FIRST_MOVING_COMMAND',first_command,flush=True)
+                if not motion_warned and time.monotonic()-started>=15. and (first_command is None or (monitor is not None and first_motion is None)):
+                    motion_warned=True
+                    print('STARTUP_NO_MOTION_YET',dict(state=state,camera_state=camera_state,lidar_reason=getattr(lidar_guard,'reason',None),yellow_reason=getattr(yellow_guard,'reason',None),command_accepted=bool(command_ok),speed_mps=float(v),frame_age_ms=float(age)/1e6),flush=True)
                 if observer.enabled:
                     observer.publish(seq,stamp,im,scales,controller,v,w,state,elapsed,age,command_ok,yellow_guard,branch_control,bad,camera_state=camera_state,camera_speed=pre_lidar_speed,lidar_reason=getattr(lidar_guard,'reason',None),lidar_guard=lidar_guard,lidar_age_ms=lidar_age_ms)
                 last_output_stamp=stamp
@@ -421,6 +440,12 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                   straight_error_limited_frames=getattr(controller,'error_limited_frames',0),
                   straight_predictive_limited_frames=getattr(controller,'predictive_limited_frames',0),straight_r9_limited_frames=getattr(controller,'r9_limited_frames',0),straight_boost_planned_frames=getattr(controller,'straight_boost_planned_frames',0),early_normal_entries=getattr(controller,'early_normal_entries',0),early_fast_entries=getattr(controller,'early_fast_entries',0),
                   receiver_rate_basis='valid native receiver sequence span / estimated monotonic arrival span')
+    startup=dict(first_camera=first_camera,first_moving_command=first_command,first_verified_motion=first_motion,
+                 motion_status='PASS' if first_motion is not None else 'UNVERIFIED' if monitor is None else 'FAIL',
+                 motion_required_progress_m=.10,termination=end,monitor_requested=bool(os.environ.get('TT02_CAMERA_MONITOR_FILE')),monitor_publisher_opened=observer_opened,
+                 monitor_frames_published=observer.sent,monitor_frames_skipped=observer.skipped)
+    (root/'startup_evidence.json').write_text(json.dumps(startup,indent=2))
+    result.update(startup_motion_status=startup['motion_status'])
     (root/'run_summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
     if error:raise SystemExit(1)
 if __name__=='__main__':
