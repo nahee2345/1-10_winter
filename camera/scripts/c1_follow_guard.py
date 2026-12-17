@@ -110,9 +110,13 @@ class PaceEligibility:
     across sensor discontinuities. Only relax pace on stable observed scans.
     """
     def __init__(self):
-        self.quiet_since=None;self.last_stamp=None;self.last_seq=None;self.scans=0
-        self.reason='WAIT';self.enabled_frames=0;self.blocked_frames=0
+        self.enabled_frames=0;self.blocked_frames=0
         self.reason_counts={};self.lateral_ignored_frames=0
+        self.reset_observation()
+    def reset_observation(self):
+        # Drop eligibility after a fault, but retain whole-run evidence.
+        self.quiet_since=None;self.last_stamp=None;self.last_seq=None;self.scans=0
+        self.reason='WAIT'
     def update(self,stamp,guard,age,delta,phase,paths=(),wide_paths=()):
         fresh=guard.valid and 0<=age<=.15 and -.10<=delta<=.15
         continuous=self.last_stamp is None or 0<stamp-self.last_stamp<=150_000_000
