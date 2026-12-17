@@ -2,6 +2,8 @@
 import csv,json,math,sys
 from pathlib import Path
 import numpy as np
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+from direct_receiver_fps import minimum_status,pace_minimum,rounded_measurement
 
 def separation(x,y,h,tx,ty,th,front,rear,half):
     u=np.array([math.cos(h),math.sin(h)]);v=np.array([-u[1],u[0]])
@@ -189,18 +191,25 @@ def evaluate(root):
             and not run.get('error') and run.get('min_yellow_clearance_m',0)>0)
     pace={k:v for k,v in results[0].items() if k.startswith('measured_') or k=='speed_window_s'}
     target=run.get('pace_target_kmh')
-    pace_ok=bool(completed and all(r.get('aligned_pose_coverage') for r in results) and pace.get('measured_average_kmh',0.)>=target) if target is not None else None
+    minimum=pace_minimum(target)
+    rounded_pace=rounded_measurement(pace.get('measured_average_kmh'),1)
+    pace_ok=bool(completed and all(r.get('aligned_pose_coverage') for r in results) and minimum_status(pace.get('measured_average_kmh'),minimum,1)=='PASS') if target is not None else None
     if target is not None:ok=ok and pace_ok
+    # Direct trials require BOTH measured input and moving-output wall-clock FPS.
+    if run.get('transport')=='direct':
+        ok=ok and run.get('input_fps_status')=='PASS' and run.get('fps_status')=='PASS'
     gaps=[r['minimum_sampled_clearance_lower_bound_m'] for r in results if 'minimum_sampled_clearance_lower_bound_m' in r]
     return dict(status='PASS' if ok else 'FAIL',scope='multi-target two-lap endurance and all-target passing; sampled ego-to-target clearance; intentional return not required',
         target_count=count,all_targets_overtaken=all_passed,required_laps=2,completed_laps=min(r.get('completed_laps',0) for r in results),
         two_lap_status='PASS' if completed else 'FAIL',clearance_status='PASS' if safe else 'FAIL',
         minimum_sampled_clearance_lower_bound_m=min(gaps) if gaps else None,required_safety_gap_m=.10,
         lidar_scan_status=run.get('lidar_scan_status'),fps_status=run.get('fps_status'),
+        output_fps_wall=run.get('output_fps_wall'),output_fps_rounded=run.get('output_fps_rounded'),
+        input_fps_status=run.get('input_fps_status'),input_fps_wall=run.get('input_fps_wall'),input_fps_rounded=run.get('input_fps_rounded'),
         passed_targets=[r.get('target_name') for r in results if r.get('passed_target')],
         actual_overtake_targets=[r.get('target_name') for r in results if r.get('actual_overtake_status')=='PASS'],
         return_status='NOT_REQUIRED_MULTI_TARGET',termination=run.get('end'),target_results=results,
-        pace_target_kmh=target,pace_status='PASS' if pace_ok else 'FAIL' if target is not None else 'NOT_REQUIRED',**pace)
+        pace_target_kmh=target,pace_minimum_kmh=minimum,measured_average_rounded_kmh=rounded_pace,pace_status='PASS' if pace_ok else 'FAIL' if target is not None else 'NOT_REQUIRED',**pace)
 
 if __name__=='__main__':
     root=Path(sys.argv[1]);r=evaluate(root)

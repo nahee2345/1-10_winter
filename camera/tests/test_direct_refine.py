@@ -7,7 +7,7 @@ import numpy as np
 from yellow_envelope_control import clearance,YellowGuard
 from stage71_camera_control import straight_curvature,straight_error_cap,straight_predictive_cap,straight_r9_cap,straight_r10_accel,MAX_SPEED
 from stage60_camera_control import MAX_K
-from direct_receiver_fps import input_metrics
+from direct_receiver_fps import input_metrics,minimum_status,pace_minimum,rounded_measurement
 from merge_raw_recovery import trace_raw,raw_merge_candidate
 from variable_branch_control import BranchControl,raster_corroborates,strong_branch_prefix,trace_near_prefix,unique_reseed,common_observed_prefix,reseed_with_common,near_only_reseed
 from stage71_camera_control import Stage71Controller
@@ -893,6 +893,27 @@ class RefineTests(unittest.TestCase):
         g.points=np.array([[.2,1.2]])
         self.assertFalse(gate.update(860_000_000,g,.04,.04,'FOLLOW',paths,wide))
         self.assertEqual(gate.reason,'OBSERVED_TRAFFIC')
+    def test_speed6_noninterfering_side_or_rear_returns(self):
+        from c1_follow_guard import C1FollowGuard,PaceEligibility
+        def guide(end):
+            x=np.linspace(.18,end,100)
+            return dict(points_xy_m=np.column_stack((x,np.zeros_like(x))).tolist(),length_m=float(end-.18))
+        paths=[guide(.95)];wide=[guide(3.2)]
+        for point in ((2.5,.7),(-2.,0.)):
+            g=C1FollowGuard();g.valid=True;g.points=np.array([point]);gate=PaceEligibility()
+            for i in range(41):
+                g.seq=i//5+1
+                result=gate.update(i*20_000_000,g,.04,.04,'FOLLOW',paths,wide)
+            self.assertTrue(result)
+            # Actual forward traffic, nearby traffic, unsupported corridor,
+            # active maneuver and stale data still veto the pace increment.
+            for j,p in enumerate(((2.5,.2),(.5,.7),(3.,.7),(-.3,.0)),41):
+                g.points=np.array([p]);self.assertFalse(gate.update(j*20_000_000,g,.04,.04,'FOLLOW',paths,wide))
+                self.assertEqual(gate.reason,'OBSERVED_TRAFFIC')
+            g.points=np.array([point]);self.assertFalse(gate.update(900_000_000,g,.04,.04,'CHANGING',paths,wide))
+            self.assertEqual(gate.reason,'MANEUVER')
+            self.assertFalse(gate.update(920_000_000,g,.18,.04,'FOLLOW',paths,wide))
+            self.assertEqual(gate.reason,'SENSOR')
     def test_speed6_requires_fresh_quiet_observation(self):
         from c1_follow_guard import C1FollowGuard,PaceEligibility
         g=C1FollowGuard();g.valid=True
@@ -984,6 +1005,32 @@ class RefineTests(unittest.TestCase):
             proc=subprocess.run(['bash',str(testdir/'run_camera_direct.sh'),'traffic-moving-3','invalid'],
                 env=env,text=True,capture_output=True)
             self.assertEqual(proc.returncode,2)
+    def test_user_rounded_performance_thresholds(self):
+        for measured,target,places,expected in ((59.49,60,0,'FAIL'),(59.50,60,0,'PASS'),(59.9885,60,0,'PASS'),(49.49,50,0,'FAIL'),(49.50,50,0,'PASS'),(5.749,5.8,1,'FAIL'),(5.75,5.8,1,'PASS'),(5.5187,5.8,1,'FAIL')):
+            self.assertEqual(minimum_status(measured,target,places),expected)
+        for invalid in (None,float('nan'),float('inf'),-1):
+            self.assertEqual(minimum_status(invalid,50),'FAIL')
+        self.assertEqual(rounded_measurement(5.75,1),5.8)
+        self.assertEqual(pace_minimum(6.),5.8)
+    def test_multi_target_requires_rounded_pace_and_both_direct_fps(self):
+        import json,tempfile
+        from evaluate_moving_traffic import evaluate
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'traffic_fixture.json').write_text(json.dumps(dict(target_count=2,targets=[dict(name='traffic_1'),dict(name='traffic_2')])))
+            run=dict(transport='direct',lidar_scan_status='PASS',min_yellow_clearance_m=.1,pace_target_kmh=6.,input_fps_status='PASS',fps_status='PASS')
+            result=dict(two_lap_status='PASS',clearance_status='PASS',actual_overtake_status='PASS',target_distance_m=20.,completed_laps=2,aligned_pose_coverage=True,minimum_sampled_clearance_lower_bound_m=.2,measured_average_kmh=5.75)
+            def check(expected):
+                (root/'run_summary.json').write_text(json.dumps(run))
+                with patch('evaluate_moving_traffic.evaluate_target',return_value=result):
+                    out=evaluate(root)
+                self.assertEqual(out['status'],expected)
+                return out
+            self.assertEqual(check('PASS')['measured_average_rounded_kmh'],5.8)
+            run['input_fps_status']='FAIL';check('FAIL')
+            run['input_fps_status']='PASS';run['fps_status']='FAIL';check('FAIL')
+            run['fps_status']='PASS';result['measured_average_kmh']=5.749
+            self.assertEqual(check('FAIL')['pace_status'],'FAIL')
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')

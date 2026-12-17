@@ -400,12 +400,13 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     wall=(output_end-output_start)/1e9 if output_start is not None else None
     sim=(last_output_stamp-first_output_stamp)/1e9 if first_output_stamp is not None and last_output_stamp is not None else None
     fps=moving_outputs/wall if wall and wall>0 else None
+    from direct_receiver_fps import minimum_status,rounded_measurement
     result.update(control_only=fast_path,output_wall_seconds=wall,accepted_frame_commands=accepted,
                   moving_tracking_outputs=moving_outputs,output_fps_wall=fps,
                   processed_fps_wall=count/wall if wall and wall>0 else None,
                   command_fps_wall=accepted/wall if wall and wall>0 else None,
                   processed_fps_sim=(count-1)/sim if sim and sim>0 else None,
-                  fps_target=50.,fps_status='PASS' if fps is not None and fps>=50. else 'FAIL')
+                  fps_target=50.,output_fps_rounded=rounded_measurement(fps),fps_status=minimum_status(fps,50.))
     if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True,supervisor_pose_wait_events=pose_wait_events,supervisor_pose_recoveries=pose_recovered,supervisor_pose_max_wait_s=pose_wait_max_s)
     if os.environ.get('TT02_TRAFFIC_MOVING')=='1':
         result.update(required_laps=2 if seconds>=150 else 0,trial_timeout_s=seconds,monitor_publish_fps=publish_hz)

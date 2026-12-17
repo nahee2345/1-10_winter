@@ -127,11 +127,17 @@ class PaceEligibility:
             local=points[np.linalg.norm(points,axis=1)<=4.0]
             close=bool(len(local))
             if close and fresh and continuous and phase=='FOLLOW':
-                # Keep every nearby object and a broad forward/side corridor.
-                # Only distant lateral returns on a confirmed straight may
-                # cease blocking the optional pace increment.
-                hazard=(np.linalg.norm(local,axis=1)<=1.5)|(np.abs(local[:,1])<=1.1)|(local[:,0]<=0.)
-                if not hazard.any() and straight_pace_support(paths,wide_paths):
+                # On a corroborated long straight only: distant returns behind
+                # the footprint or clearly lateral to its supported forward
+                # corridor need not suppress the optional pace increment.
+                # Keep nearby points and the broad corridor beyond support.
+                # This never removes points from C1 braking or SideRiskMemory.
+                distance=np.linalg.norm(local,axis=1)
+                rear=(local[:,0]<=-REAR_EXTENT-SAFETY_GAP-.30)
+                supported_lateral=(local[:,0]>0.)&(local[:,0]<=2.80)&(np.abs(local[:,1])>.55)
+                distant_lateral=(local[:,0]>0.)&(np.abs(local[:,1])>1.1)
+                nonconflicting=(distance>1.5)&(rear|supported_lateral|distant_lateral)
+                if nonconflicting.all() and straight_pace_support(paths,wide_paths):
                     close=False;self.lateral_ignored_frames+=1
         if not fresh or not continuous or phase!='FOLLOW' or close:
             self.quiet_since=None;self.last_seq=None;self.scans=0
