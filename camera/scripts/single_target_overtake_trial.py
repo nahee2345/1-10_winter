@@ -5,7 +5,7 @@ No rear visibility certification. Never enable on hardware or multi-traffic.
 import math
 import numpy as np
 from stage60_camera_control import CAMERA_X,MAX_K,command as camera_command
-from c1_follow_guard import swept_gap,MAX_AGE
+from c1_follow_guard import swept_gap,MAX_AGE,REACTION,BRAKE,SAFETY_GAP,STOP_MARGIN,PAD,STEP
 from c1_core import FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
 from yellow_envelope_control import clearance as yellow_arc_clearance, X_MIN, X_MAX, HALF_WIDTH
 from road_side_risk import SideRiskMemory
@@ -196,6 +196,57 @@ def boundary_support(yellow,fit):
         models.append(np.column_stack((q,z+k*q)))
     return np.vstack(models)
 
+def supported_maneuver_speed(yellow,guard,path,k,previous_speed,requested_speed):
+    """Optional multi-target crawl relief, on current raw two-sided support only.
+
+    The lower speed limit remains when an observed stripe or either boundary
+    is missing. A fitted boundary is not required for a curved road, but
+    both raw boundaries must support the entire candidate braking arc.
+    Never treat an unobserved area as clear; final yellow/C1 guards still run.
+    """
+    crawl=min(requested_speed,.45)
+    limit=min(requested_speed,.90)
+    if limit<=crawl+1e-9:return crawl,'RAMP'
+    if not guard.valid or not math.isfinite(previous_speed) or previous_speed<0 or not math.isfinite(k) or abs(k)>MAX_K:
+        return crawl,'INVALID'
+    a=np.asarray(yellow,float) if yellow is not None else np.empty((0,2))
+    b=np.asarray(path,float) if path is not None else np.empty((0,2))
+    if a.ndim!=2 or a.shape[1]!=2 or len(a)<16 or not np.isfinite(a).all() or b.ndim!=2 or b.shape[1]!=2 or len(b)<8 or not np.isfinite(b).all():
+        return crawl,'SUPPORT_UNKNOWN'
+    support=min(1.10,float(np.linalg.norm(np.diff(b,axis=0),axis=1).sum())-.05)
+    # Keep the C1 worst allowed observation age and the same stop allowance.
+    # Solve the support-limited cap before ramping, rather than bouncing
+    # between .45 and .90 whenever a near-only guide becomes shorter.
+    reaction=REACTION+MAX_AGE
+    margin=SAFETY_GAP+STOP_MARGIN+PAD+STEP
+    if support<.40:return crawl,'HORIZON_UNSUPPORTED'
+    cap=max(0.,math.sqrt((BRAKE*reaction)**2+2*BRAKE*max(0.,support-margin))-BRAKE*reaction)
+    limit=min(limit,cap)
+    if limit<=crawl+1e-9:return crawl,'HORIZON_UNSUPPORTED'
+    speed=max(previous_speed,limit)
+    horizon=max(.40,speed*reaction+speed*speed/(2*BRAKE)+margin)
+    if horizon>support+1e-9:return crawl,'HORIZON_UNSUPPORTED'
+    # Raw observations must cover successive sections up to the front of
+    # the swept body, not just one or two distant yellow pixels.
+    ss=np.linspace(.35,horizon+FRONT_EXTENT,max(3,int(math.ceil((horizon+FRONT_EXTENT-.35)/.15))+1))
+    t=k*ss
+    x=ss if abs(k)<1e-8 else np.sin(t)/k
+    y=np.zeros_like(ss) if abs(k)<1e-8 else (1-np.cos(t))/k
+    dx=a[None,:,0]-x[:,None];dy=a[None,:,1]-y[:,None]
+    co=np.cos(t)[:,None];sn=np.sin(t)[:,None]
+    u=co*dx+sn*dy;v=-sn*dx+co*dy
+    local=np.abs(u)<=.18
+    for sign in (-1,1):
+        if np.any(np.count_nonzero(local&(sign*v>=.15)&(sign*v<=.85),axis=1)<4):
+            return crawl,'TWO_SIDED_SUPPORT_MISSING'
+    if yellow_arc_clearance(a,k,horizon,cap=.15,step=.025)<.055:
+        return crawl,'YELLOW_CONFLICT'
+    forward=b[b[:,0]>=.05]
+    if len(forward)<2 or forward[0,0]>.50:return crawl,'SUPPORT_UNKNOWN'
+    if swept_gap(guard.points,k,horizon,forward,lateral_pad=SAFETY_GAP+STEP) is not None:
+        return crawl,'OBSTACLE_CONFLICT'
+    return limit,'SUPPORTED_ARC'
+
 def lane_signature(yellow,fit):
     """Observed distances to BOTH outer boundaries, perpendicular to stripe.
     A local identity cue only; it does not certify rear visibility or topology.
@@ -243,6 +294,7 @@ class SingleTargetOvertakeTrial:
         self.front_trigger_frames=0;self.candidate_generated=0;self.no_front_frames=0;self.no_adjacent_frames=0
         self.blocked_since=None;self.retry_after=0;self.blocked_aborts=0
         self.candidate_rejection=None;self.candidate_yellow_clearance=None;self.candidate_obstacle_clearance=None
+        self.boundary_crawl_frames=0;self.arc_crawl_frames=0;self.crawl_relief_frames=0;self.crawl_relief_reasons={}
     def note_side_sensor_loss(self,stamp):
         if self.side_risk is not None:self.side_risk.invalidate(stamp)
     def pause_for_sensor_loss(self):
@@ -589,9 +641,10 @@ class SingleTargetOvertakeTrial:
         # including estimated braking distance. Do not blindly trust the display path.
         horizon=min(1.35,max(.35,previous_speed*.35+previous_speed**2/3.+.15))
         boundary=boundary_support(yellow,self.last_fit)
-        if boundary is None:
+        raw_boundary=boundary is None
+        if raw_boundary:
             boundary=yellow
-            speed=min(speed,.45)
+            self.boundary_crawl_frames+=1
         if boundary is None or len(boundary)<8:
             return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'YELLOW_SUPPORT_LOST')
         self.guard_clearance=yellow_arc_clearance(boundary,k,horizon,cap=.15,step=.025)
@@ -606,7 +659,20 @@ class SingleTargetOvertakeTrial:
                 if self.phase=='PASSING':
                     return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_BOUNDARY_RISK')
                 return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'PREDICTED_YELLOW_UNSAFE')
-            _,k,self.guard_clearance=min(alternatives);speed=min(speed,.45)
+            _,k,self.guard_clearance=min(alternatives)
+            self.arc_crawl_frames+=1
+            raw_boundary=True
+        # A failed straight-boundary fit need not imply that BOTH current
+        # raw boundaries are missing (for example, at a curved merge).
+        # Preserve the old .45 m/s fallback unless the full new arc passes
+        # independent two-sided observation, clearance and braking checks.
+        if raw_boundary:
+            if self.target_count>1 and self.side_risk is not None and self.phase=='CHANGING':
+                speed,reason=supported_maneuver_speed(yellow,guard,self.path,k,previous_speed,speed)
+                self.crawl_relief_reasons[reason]=self.crawl_relief_reasons.get(reason,0)+1
+                self.crawl_relief_frames+=int(speed>.45+1e-9)
+            else:
+                speed=min(speed,.45)
         self.blocked_since=None;self.commanded_frames+=1
         return speed,speed*k,'TRACKING'
     def confirm_command(self,accepted,speed,state,dt):
@@ -643,6 +709,8 @@ class SingleTargetOvertakeTrial:
             experimental_recovery_identity_expired=self.recovery_identity_expired,experimental_base_handoff_frames=self.base_handoff_frames,experimental_early_base_frames=self.early_base_frames,experimental_near_abort_frames=self.near_abort_frames,experimental_local_guide_recovered=self.local_recovered,
             experimental_blocked_aborts=self.blocked_aborts,experimental_maneuver_aborts=self.handoff_aborts,experimental_merge_entries=self.merge_entries,experimental_merge_follow_frames=self.merge_follow_frames,
             experimental_merge_wait_frames=self.merge_wait_frames,experimental_merge_rearmed=self.merge_released,
+            experimental_boundary_crawl_frames=self.boundary_crawl_frames,experimental_arc_crawl_frames=self.arc_crawl_frames,
+            experimental_crawl_relief_frames=self.crawl_relief_frames,experimental_crawl_relief_reasons=self.crawl_relief_reasons,
             return_progress_source='SIDE_SCAN_AND_UNVERIFIED_COMMAND_PROXY' if self.target_count==1 else 'DISABLED_MULTI_TARGET',
             return_allowed=False,front_side_guard_profile=self.side_risk is not None,
             **(self.side_risk.evidence() if self.side_risk is not None else {}))

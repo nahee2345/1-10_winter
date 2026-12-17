@@ -519,6 +519,38 @@ class RefineTests(unittest.TestCase):
             self.assertEqual(t.phase,'MERGE_FOLLOW')
         for i in range(9,12):call(i,[guide(0.),guide(-.45)])
         self.assertEqual(t.phase,'FOLLOW');self.assertEqual(t.merge_released,1)
+    def test_raw_curved_maneuver_crawl_relief_requires_full_two_sided_arc(self):
+        from single_target_overtake_trial import supported_maneuver_speed
+        from c1_follow_guard import C1FollowGuard
+        g=C1FollowGuard();g.valid=True
+        s=np.linspace(0.,1.55,160)
+        for k in (-.50,0.,.50):
+            theta=k*s
+            x=s if not k else np.sin(theta)/k
+            y=np.zeros_like(s) if not k else (1-np.cos(theta))/k
+            path=np.column_stack((x,y))
+            def edge(sign):
+                return np.column_stack((x-sign*.38*np.sin(theta),y+sign*.38*np.cos(theta)))
+            yellow=np.vstack((edge(-1),edge(1)))
+            speed,reason=supported_maneuver_speed(yellow,g,path,k,.46,.90)
+            self.assertAlmostEqual(speed,.90)
+            self.assertEqual(reason,'SUPPORTED_ARC')
+            partial,reason=supported_maneuver_speed(yellow,g,path[:85],k,.46,.90)
+            self.assertGreater(partial,.45);self.assertLess(partial,.90)
+            self.assertEqual(reason,'SUPPORTED_ARC')
+            # Missing boundary, missing forward support and excess prior speed
+            # must preserve the original crawl, not silently assume clear road.
+            for points,guide,previous in ((edge(1),path,.46),(yellow[abs(yellow[:,0])<.70],path,.46),
+                                           (yellow,path[:35],.46),(yellow,path,1.65)):
+                self.assertEqual(supported_maneuver_speed(points,g,guide,k,previous,.90)[0],.45)
+            # An observed obstacle on the candidate arc still blocks relief.
+            g.points=path[[60]]
+            self.assertEqual(supported_maneuver_speed(yellow,g,path,k,.46,.90),(.45,'OBSTACLE_CONFLICT'))
+            g.points=np.empty((0,2))
+            g.valid=False
+            self.assertEqual(supported_maneuver_speed(yellow,g,path,k,.46,.90)[0],.45)
+            g.valid=True
+
     def test_aligned_multi_target_handoff_removes_unnecessary_crawl(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import aligned_base_handoff
