@@ -11,6 +11,7 @@ from direct_receiver_fps import input_metrics
 from merge_raw_recovery import trace_raw,raw_merge_candidate
 from variable_branch_control import BranchControl,raster_corroborates,strong_branch_prefix,trace_near_prefix,unique_reseed,common_observed_prefix,reseed_with_common,near_only_reseed
 from stage71_camera_control import Stage71Controller
+from test_road_side_risk import RoadSideRiskTests
 
 def line(y,x0=.2,x1=1.2):
     x=np.linspace(x0,x1,101)
@@ -370,6 +371,38 @@ class RefineTests(unittest.TestCase):
         g.points=np.array([[1.2,.45]])
         self.assertEqual(g.apply(.8,0.,'TRACKING',.05,.05,previous_speed=1.5),
                          (.8,0.,'TRACKING'))
+    def test_front_side_memory_vetoes_preparation_after_adjacent_return_disappears(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        x=np.linspace(.30,2.4,100);follow=np.column_stack((x,np.zeros_like(x)))
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist())
+        wide=[guide(0.),guide(.45)]
+        yx=np.linspace(.30,1.40,100)
+        yellow=np.vstack([np.column_stack((yx,np.full_like(yx,y))) for y in (-.225,.675)])
+        g=C1FollowGuard();g.valid=True;g.points=np.empty((0,2))
+        t=SingleTargetOvertakeTrial(target_count=3,front_side_guard=True)
+        def call(i,points):
+            g.seq=i;g.points=points
+            return t.update(1.2,0.,'TRACKING',stamp=i*100_000_000,wide=wide,follow=follow,yellow=yellow,
+                guard=g,age=.02,delta=.02,previous_speed=.8)
+        call(1,np.empty((0,2)));call(2,np.array([[.50,.45]]));call(3,np.empty((0,2)))
+        front=np.column_stack((np.full(9,2.3),np.linspace(-.10,.10,9)))
+        call(4,front)
+        self.assertEqual(t.phase,'FOLLOW');self.assertEqual(t.reason,'RECENT_SIDE_OCCUPANCY')
+        self.assertEqual(t.started,0)
+        # With no further observed adjacent risk, the race-only experimental
+        # maneuver can resume; no rear-clearance certification is asserted.
+        for i in range(5,13):call(i,front)
+        self.assertEqual(t.phase,'CHANGING')
+        self.assertEqual(t.evidence()['rear_clearance_status'],'UNKNOWN_FRONT_SENSOR_ONLY')
+    def test_pace_sensor_reset_does_not_erase_evidence(self):
+        from c1_follow_guard import C1FollowGuard,PaceEligibility
+        g=C1FollowGuard();g.valid=True;gate=PaceEligibility()
+        gate.update(0,g,.02,.02,'FOLLOW')
+        before=(gate.enabled_frames,gate.blocked_frames,dict(gate.reason_counts))
+        gate.reset_observation()
+        self.assertEqual((gate.enabled_frames,gate.blocked_frames,gate.reason_counts),before)
+        self.assertEqual(gate.scans,0);self.assertEqual(gate.reason,'WAIT')
     def test_single_target_trial_selects_clear_adjacent_guide(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import SingleTargetOvertakeTrial
