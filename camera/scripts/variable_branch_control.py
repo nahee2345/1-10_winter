@@ -205,7 +205,7 @@ class BranchControl:
         self.reseed=bool(reseed);self.reseed_attempts=0;self.reseed_frames=0;self.reseed_reason='NOT_NEEDED'
         self.common_prefix=bool(common_prefix);self.common_frames=0
         self.near_only=bool(near_only);self.near_only_frames=0;self.near_only_attempts=0
-        self.raw_merge=bool(raw_merge);self.raw_attempts=0;self.raw_frames=0;self.raw_streak=0;self.raw_previous=None;self.raw_last=None
+        self.raw_merge=bool(raw_merge);self.raw_attempts=0;self.raw_frames=0;self.raw_joined_frames=0;self.raw_streak=0;self.raw_previous=None;self.raw_last=None
     def update(self,paths,speed,wide,stamp,boundary_visible=False,near_observation=None,raw_observations=None):
         dt=.03 if self.stamp is None else max(0.,min(.15,(stamp-self.stamp)/1e9))
         fresh=self.stamp is not None and 0<stamp-self.stamp<=150_000_000
@@ -277,7 +277,7 @@ class BranchControl:
         if self.raw_merge and not reseeded and fresh and boundary_visible and raw_observations is not None and previous_anchor is not None and (self.v<=.30 or recent_tracking or recent_raw) and command(near_in,BASE_SPEED)[2] in ('CENTRAL_PATH_UNCERTAIN','LOOKAHEAD_NOT_OBSERVED'):
             from merge_raw_recovery import raw_merge_candidate
             self.raw_attempts+=1
-            result,self.reseed_reason=raw_merge_candidate(*raw_observations,previous_anchor,self.previous_k)
+            result,self.reseed_reason=raw_merge_candidate(*raw_observations,previous_anchor,self.previous_k,allow_joined=self.v<=.30 or (recent_raw and self.v<=.45+1e-9 and self.raw_streak>=3))
             if result is not None:
                 p,a,cap=result
                 conflict=False
@@ -311,7 +311,7 @@ class BranchControl:
                 if common:self.common_frames+=1
                 if near_only_cap is not None:
                     if raw_accepted:
-                        self.reason='MERGE_RAW_Y';self.raw_frames+=1;self.raw_last=stamp
+                        self.reason='MERGE_RAW_JOINED' if self.reseed_reason=='RAW_JOINED_PREFIX_CONFIRMED' else 'MERGE_RAW_Y';self.raw_frames+=1;self.raw_joined_frames+=int(self.reason=='MERGE_RAW_JOINED');self.raw_last=stamp
                     else:self.reason='MERGE_NEAR_ONLY';self.near_only_frames+=1
             # Preserve normal Stage71 unless a branch was disambiguated.
             if self.reason=='BRANCH_CONTINUITY':

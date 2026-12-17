@@ -257,6 +257,57 @@ class RefineTests(unittest.TestCase):
         v,w,state=c.update([],3.,[],1_068_000_000,boundary_visible=False,raw_observations=(n,wide))
         self.assertEqual(v,0.);self.assertEqual(c.raw_streak,0)
         self.assertEqual(straight_curvature(.03,.05,1.2,8),straight_curvature(.03,.05,1.2,7))
+    def test_raw_already_joined_restart_requires_both_current_narrow_stripes(self):
+        def obs(res,forward,lateral,kind='joined'):
+            h=round(forward/res);w=round(2*lateral/res)
+            x=(h-np.arange(h)-.5)*res
+            y=(w/2-np.arange(w)-.5)*res
+            if kind=='joined':
+                m=np.broadcast_to(np.abs(y[None,:])<=.015,(h,w))
+            elif kind=='short_y':
+                # Pair visible for only two near samples before joining.
+                sep=np.maximum(0.,.046-.95*(x-.285))
+                m=(np.abs(y[None,:]-sep[:,None]/2)<=.015)|(np.abs(y[None,:]+sep[:,None]/2)<=.015)
+            elif kind=='parallel':
+                m=np.broadcast_to((np.abs(y[None,:]-.035)<=.015)|(np.abs(y[None,:]+.035)<=.015),(h,w))
+            elif kind=='broad':
+                m=np.broadcast_to(np.abs(y[None,:])<=.045,(h,w))
+            elif kind=='offset':
+                m=np.broadcast_to(np.abs(y[None,:]-.060)<=.015,(h,w))
+            else:raise ValueError(kind)
+            mask=m.astype(np.uint8)*255
+            return mask,np.full_like(mask,255),res
+        near=obs(.0025,1.,.8);wide=obs(.005,3.5,1.5)
+        self.assertIsNone(raw_merge_candidate(near,wide,0.,0.)[0])
+        for n in (near,obs(.0025,1.,.8,'short_y')):
+            result,reason=raw_merge_candidate(n,wide,0.,0.,allow_joined=True)
+            self.assertEqual(reason,'RAW_JOINED_PREFIX_CONFIRMED')
+            self.assertIsNotNone(result);self.assertLessEqual(result[2],.45)
+        for kind in ('parallel','broad','offset'):
+            self.assertIsNone(raw_merge_candidate(obs(.0025,1.,.8,kind),wide,0.,0.,allow_joined=True)[0])
+            self.assertIsNone(raw_merge_candidate(near,obs(.005,3.5,1.5,kind),0.,0.,allow_joined=True)[0])
+        self.assertIsNone(raw_merge_candidate(near,(wide[0],np.zeros_like(wide[1]),wide[2]),0.,0.,allow_joined=True)[0])
+        gap=near[0].copy();gap[190:220]=0
+        self.assertIsNone(raw_merge_candidate((gap,near[1],near[2]),wide,0.,0.,allow_joined=True)[0])
+        self.assertIsNone(raw_merge_candidate(near,wide,0.,1.0,allow_joined=True)[0])
+        c=BranchControl(Stage71Controller(refine=12),enhanced=True,merge_fast=True,reseed=True,common_prefix=True,near_only=True,raw_merge=True)
+        x=np.linspace(.29,.95,40);p=dict(points_xy_m=np.column_stack((x,np.zeros_like(x))).tolist(),length_m=.66)
+        c.update([p],3.,[p],30_000_000,boundary_visible=True)
+        c.v=c.base.speed=0.;c.stamp=1_000_000_000
+        for i in range(1,4):
+            v,w,state=c.update([],3.,[],1_000_000_000+i*17_000_000,boundary_visible=True,raw_observations=(near,wide))
+            if i<3:self.assertEqual(v,0.)
+        self.assertEqual(c.reason,'MERGE_RAW_JOINED');self.assertEqual(c.raw_joined_frames,1)
+        self.assertGreater(v,0.);self.assertLessEqual(v,.45)
+        # Continue past the initial .30m/s gate only with freshly verified
+        # evidence on every frame; do not create a stop/restart oscillator.
+        for i in range(4,30):
+            v,w,state=c.update([],3.,[],1_000_000_000+i*17_000_000,boundary_visible=True,raw_observations=(near,wide))
+            self.assertGreater(v,0.);self.assertLessEqual(v,.45)
+        self.assertGreater(v,.30)
+        v,w,state=c.update([],3.,[],1_510_000_000,boundary_visible=False,raw_observations=(near,wide))
+        self.assertEqual(v,0.);self.assertEqual(c.raw_streak,0)
+
     def test_r9_small_error_and_restoring_gain(self):
         for off in (-.018,-.005,0.,.005,.018):
             for h in (-.05,0.,.05):
