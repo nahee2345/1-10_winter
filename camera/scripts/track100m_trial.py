@@ -1,5 +1,6 @@
 """Simulation-only supervisor; pose is used for termination, never steering."""
 import math
+import os
 import numpy as np
 from scipy.spatial import cKDTree
 from stage60_camera_control import command
@@ -44,6 +45,7 @@ class TrialMonitor:
         if self.variable:
             self.bounds=np.loadtxt(root/'variable_reference.csv',delimiter=',',skiprows=1)[:,2:4]
             if len(self.bounds)!=len(self.center.p):raise ValueError('boundary length mismatch')
+        self.required_laps=int(os.environ.get('TT02_REQUIRED_LAPS','2'))
         self.last=None;self.progress=0.;self.min_clearance=math.inf
         self.pose_count=0;self.last_stamp=None
         xs=np.linspace(self.X_MIN,self.X_MAX,51);ys=np.linspace(-self.HALF_WIDTH,self.HALF_WIDTH,25)
@@ -69,7 +71,7 @@ class TrialMonitor:
         else:clearance=.675-float(e.max())-.005
         self.min_clearance=min(self.min_clearance,clearance)
         if clearance<=0:return 'YELLOW_BOUNDARY_ENVELOPE'
-        if self.progress>=2*self.ref.lap:return 'TWO_LAPS'
+        if self.progress>=self.required_laps*self.ref.lap:return 'TWO_LAPS' if self.required_laps==2 else 'TEN_LAPS'
         return None
     def evidence(self):
         return dict(supervisor_pose_samples=self.pose_count,supervisor_progress_m=self.progress,

@@ -80,6 +80,7 @@ def evaluate_target(root,target_name=None):
             relative.append((s,longitudinal[-1],-(tx-ex)*math.sin(th)+(ty-ey)*math.cos(th),math.atan2(math.sin(eh-th),math.cos(eh-th)),ex,ey))
     if len(gaps)<2 or not np.isfinite(gaps).all():return dict(status='BLOCKED',reason='missing aligned finite ego poses')
     distance=float(np.hypot(np.diff(x),np.diff(y)).sum())
+    required_laps=int(run.get('required_laps',2) or 0)
     lap_verified=False;completed_laps=0;progress_m=None;lap_length=None;pace={}
     track=root/'road_center_reference.csv'
     if track.is_file():
@@ -88,8 +89,8 @@ def evaluate_target(root,target_name=None):
         station=ref.project(ego_xy)[0];progress=lap_progress(station,ref.lap)
         pace=measured_pace(times,progress)
         progress_m=float(progress[-1]);steps=np.linalg.norm(np.diff(ego_xy,axis=0),axis=1)
-        lap_verified=bool(run.get('end')=='TWO_LAPS' and run.get('supervisor_progress_m',0)>=2*ref.lap-1e-6 and progress_m>=2*ref.lap-.20 and steps.max()<=.20)
-        completed_laps=2 if lap_verified else max(0,int(progress_m/ref.lap))
+        lap_verified=bool(run.get('end')==('TEN_LAPS' if required_laps==10 else 'TWO_LAPS') and run.get('supervisor_progress_m',0)>=required_laps*ref.lap-1e-6 and progress_m>=required_laps*ref.lap-.20 and steps.max()<=.20)
+        completed_laps=required_laps if lap_verified else max(0,int(progress_m/ref.lap))
     encounter_profile=fixture.get('encounter_profile')=='close_front_and_fast_rear_v1'
     pass_events=0;ever_ahead=False;encountered=False
     passed=any(z<-.7 for z in longitudinal[1:]) and longitudinal[0]>.7 if longitudinal else False
@@ -152,7 +153,7 @@ def evaluate_target(root,target_name=None):
                 commands=[{k:r.get(k) for k in ('sequence','stamp_ns','state','speed','yaw_rate','branch_reason','merge_reseed_reason','overtake_phase','overtake_reason','lidar_reason','lidar_age_ms','pre_lidar_speed_mps')} for r in cmd if abs(int(r['stamp_ns'])/1e9-t_min)<=.5])
     (root/('minimum_clearance_diagnostic.json' if target_name is None else f'minimum_clearance_{name}.json')).write_text(json.dumps(detail,indent=2))
     # No PASS without actual overtaking and independently confirmed safety.
-    required_two=run.get('required_laps',2)==2
+    required_two=required_laps in (2,10)
     termination_ok=lap_verified if required_two else run.get('end')=='TIME_LIMIT'
     ok=bool(coverage and safe and distance>1 and passed and termination_ok
             and not run.get('error') and run.get('lidar_scan_status')=='PASS'
@@ -162,7 +163,7 @@ def evaluate_target(root,target_name=None):
     return dict(status='PASS' if ok else 'FAIL',target_name=name,target_static=False,target_distance_m=distance,
         minimum_sampled_clearance_lower_bound_m=float(min(gaps)),required_safety_gap_m=.10,
         clearance_status='PASS' if safe and coverage else 'FAIL',aligned_pose_coverage=bool(coverage),
-        required_laps=2 if required_two else None,completed_laps=completed_laps,lap_progress_m=progress_m,lap_length_m=lap_length,
+        required_laps=required_laps if required_two else None,completed_laps=completed_laps,lap_progress_m=progress_m,lap_length_m=lap_length,
         two_lap_status='PASS' if lap_verified else 'FAIL' if required_two else 'NOT_REQUIRED',
         passed_target=bool(passed),pass_events=pass_events,target_ever_ahead=ever_ahead,close_encounter=encountered,actual_lane_change_status='PASS' if changed else 'FAIL',
         lane_change_aligned_duration_s=change_duration,returned_to_original_guide=bool(returned),
@@ -243,7 +244,7 @@ def evaluate(root):
         ok=bool(completed and safe and moving and fleet['status']=='PASS'
                 and run.get('lidar_scan_status')=='PASS' and not run.get('error')
                 and run.get('min_yellow_clearance_m',0)>0)
-        return dict(status='PASS' if ok else 'FAIL',target_count=count,scope='ten-target lidar-follow/overtake endurance; sampled clearance, not continuous certification',
+        return dict(status='PASS' if ok else 'FAIL',target_count=count,required_laps=run.get('required_laps',2),scope='ten-target lidar-follow/overtake endurance; sampled clearance, not continuous certification',
             completed_laps=min(r.get('completed_laps',0) for r in results),clearance_status='PASS' if safe else 'FAIL',
             target_results=results,fleet=fleet,npc_maneuvers=maneuvers,all_targets_overtaken=all_passed,termination=run.get('end'))
     pace={k:v for k,v in results[0].items() if k.startswith('measured_') or k=='speed_window_s'}

@@ -377,7 +377,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                   fps_target=50.,fps_status='PASS' if fps is not None and fps>=50. else 'FAIL')
     if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True,supervisor_pose_wait_events=pose_wait_events,supervisor_pose_recoveries=pose_recovered,supervisor_pose_max_wait_s=pose_wait_max_s)
     if os.environ.get('TT02_TRAFFIC_MOVING')=='1':
-        result.update(required_laps=2 if seconds>=150 else 0,trial_timeout_s=seconds,monitor_publish_fps=publish_hz)
+        result.update(required_laps=int(os.environ.get('TT02_REQUIRED_LAPS','2')) if seconds>=150 else 0,trial_timeout_s=seconds,monitor_publish_fps=publish_hz)
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded,merge_raster_confirmed_frames=branch_control.raster_confirmed_frames,merge_fast_branch_frames=branch_control.fast_branch_frames,merge_reseed_attempts=branch_control.reseed_attempts,merge_reseed_frames=branch_control.reseed_frames,merge_common_prefix_frames=branch_control.common_frames,merge_near_only_attempts=branch_control.near_only_attempts,merge_near_only_frames=branch_control.near_only_frames,merge_raw_attempts=branch_control.raw_attempts,merge_raw_frames=branch_control.raw_frames,merge_raw_joined_frames=branch_control.raw_joined_frames)
     if yellow_guard is not None:result.update(yellow_guard.evidence())
     if speed6:result.update(pace_observed_corner_ceiling_kmh=OBSERVED_PACE_CORNER_MAX*3.6,pace_observed_corner_min_support_m=OBSERVED_PACE_CORNER_SUPPORT,pace_eligible_frames=pace_gate.enabled_frames,pace_blocked_frames=pace_gate.blocked_frames,pace_last_gate_reason=pace_gate.reason,pace_gate_reason_counts=pace_gate.reason_counts,pace_lateral_ignored_frames=pace_gate.lateral_ignored_frames)
@@ -402,5 +402,5 @@ if __name__=='__main__':
     p.add_argument('--stage70',action='store_true')
     p.add_argument('--stage71',action='store_true')
     a=p.parse_args()
-    if not 1<=a.seconds<=(150 if a.accuracy or a.stage66 or a.stage60_baseline or a.stage67 or a.stage68 or a.stage69 or a.stage70 or a.stage71 else 90):raise ValueError('invalid test duration')
+    if not 1<=a.seconds<=(1200 if a.stage71 and os.environ.get('TT02_REQUIRED_LAPS')=='10' else 150 if a.accuracy or a.stage66 or a.stage60_baseline or a.stage67 or a.stage68 or a.stage69 or a.stage70 or a.stage71 else 90):raise ValueError('invalid test duration')
     run(a.root.resolve(),a.seconds,a.speed_kmh/3.6,a.accuracy,a.stage66,a.stage60_baseline,a.stage67,a.stage68,a.stage69,a.stage70,a.stage71)
