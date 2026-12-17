@@ -72,7 +72,12 @@ else
     evaluator=camera/tests/evaluate_moving_oval.py
 fi
 pid=
+out=
+monitor_status(){
+    if [[ -n "${TT02_MONITOR_ACTIVE_FILE:-}" && -n "$out" ]]; then printf '%s\n' "$1" > "$out/monitor_status"; fi
+}
 cleanup(){
+    if [[ -n "$out" && -f "$out/monitor_status" ]] && grep -Eq '^(STARTING|RUNNING)$' "$out/monitor_status"; then monitor_status STOPPED; fi
     if [[ -n "$pid" ]]; then
         kill -TERM -- "-$pid" 2>/dev/null || true
         for _ in {1..20}; do
@@ -91,6 +96,17 @@ lanes="${4:-all}"
 case "$lanes" in all) selected=(1 2 3);; 1|2|3) selected=("$lanes");; *) echo 'lane selection must be all, 1, 2 or 3' >&2;exit 2;; esac
 for lane in "${selected[@]}"; do
     out="$base/lane_$lane";mkdir -p "$out"
+    if [[ -n "${TT02_MONITOR_ACTIVE_FILE:-}" ]]; then
+        monitor_status STARTING
+        # Atomic pointer update; independent viewer follows this run.
+        printf '%s\n' "$out" > "${TT02_MONITOR_ACTIVE_FILE}.tmp"
+        mv -f "${TT02_MONITOR_ACTIVE_FILE}.tmp" "$TT02_MONITOR_ACTIVE_FILE"
+        python - "$TT02_CAMERA_MONITOR_FILE" <<'PYMON'
+import fcntl,sys
+with open(sys.argv[1],'r+b') as f:
+    fcntl.flock(f,fcntl.LOCK_EX);f.write(b'\0'*8);f.flush()
+PYMON
+    fi
     export TT02_PARTITION="tt02-$(basename "$base")-lane-$lane"
     export GZ_PARTITION="$TT02_PARTITION"
     if [[ "${TT02_TRACK100M:-0}" == 1 ]]; then echo "=== $TT02_TRACK_LIGHTING 100m track / Lane 1 / $speed km/h ===";else echo "=== Lane $lane / $speed km/h / $straight m straight ===";fi
@@ -105,16 +121,19 @@ for lane in "${selected[@]}"; do
         sleep 1
     done
     if [[ "$ready" == 1 ]]; then
+        monitor_status RUNNING
         # Record failure without skipping remaining independent lanes.
         set +e
         python camera/tests/drive_moving_oval.py "$out" --speed-kmh "$speed" --seconds "$seconds" "${args[@]}" 2>&1 | tee "$out/controller.log"
         rc=${PIPESTATUS[0]}
         set -e
         printf '%s\n' "$rc" >"$out/controller_exit.txt"
+        if [[ "$rc" == 0 ]]; then monitor_status FINISHED; else monitor_status FAILED; fi
         if [[ -f "$out/run_summary.json" ]]; then
             python "$evaluator" "$out" | tee "$out/evaluation.log" || true
         fi
     else
+        monitor_status BLOCKED
         echo "Lane $lane startup BLOCKED; see $out/gazebo.log"
         tail -n 20 "$out/gazebo.log"
     fi
@@ -137,3 +156,4 @@ if os.environ.get('TT02_TRACK100M')=='1':
 (base/'summary.json').write_text(json.dumps(summary,indent=2))
 print(json.dumps(summary,indent=2));print('Evidence:',base)
 PY
+
