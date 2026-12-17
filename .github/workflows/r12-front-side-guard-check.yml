@@ -1,0 +1,27 @@
+name: R12 front side guard CPU validation
+on:
+  push:
+    branches: [validation/r12-front-side-guard]
+    paths: ['camera/**', '.github/workflows/r12-front-side-guard-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-numpy python3-opencv python3-scipy
+      - name: Static and synthetic tests
+        run: |
+          for f in camera/tests/run_camera_direct.sh camera/tests/run_camera_monitor.sh camera/tests/run_all_lanes.sh camera/tests/run_moving_oval.sh; do bash -n "$f"; done
+          /usr/bin/python3 -m py_compile camera/scripts/c1_follow_guard.py camera/scripts/enable_moving_target.py camera/tests/evaluate_moving_traffic.py camera/tests/evaluate_single_traffic.py camera/tests/camera_monitor.py
+          /usr/bin/python3 camera/tests/test_camera_monitor.py
+          /usr/bin/python3 -m py_compile camera/scripts/yellow_envelope_control.py camera/scripts/stage71_camera_control.py camera/scripts/direct_receiver_fps.py camera/tests/drive_moving_oval.py camera/tests/evaluate_track100m.py
+          /usr/bin/python3 camera/tests/test_road_side_risk.py
+          /usr/bin/python3 camera/tests/test_direct_refine.py
+          /usr/bin/python3 camera/tests/test_yellow_envelope_control.py
+          /usr/bin/python3 camera/tests/test_variable_branch_control.py
