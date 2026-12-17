@@ -890,7 +890,7 @@ class RefineTests(unittest.TestCase):
         self.assertFalse(gate.update(820_000_000,g,.04,.04,'FOLLOW',paths,[guide(1.5)]))
         g.points=np.array([[2.5,.7]])
         self.assertFalse(gate.update(840_000_000,g,.04,.04,'FOLLOW',paths,wide))
-        g.points=np.array([[.2,1.2]])
+        g.points=np.array([[.2,.2]])
         self.assertFalse(gate.update(860_000_000,g,.04,.04,'FOLLOW',paths,wide))
         self.assertEqual(gate.reason,'OBSERVED_TRAFFIC')
     def test_speed6_noninterfering_side_or_rear_returns(self):
@@ -905,15 +905,42 @@ class RefineTests(unittest.TestCase):
                 g.seq=i//5+1
                 result=gate.update(i*20_000_000,g,.04,.04,'FOLLOW',paths,wide)
             self.assertTrue(result)
-            # Actual forward traffic, nearby traffic, unsupported corridor,
+            # Actual forward traffic, unsafe side clearance, unsupported corridor,
             # active maneuver and stale data still veto the pace increment.
-            for j,p in enumerate(((2.5,.2),(.5,.7),(3.,.7),(-.3,.0)),41):
+            for j,p in enumerate(((2.5,.2),(.5,.20),(3.,.7),(-.3,.0)),41):
                 g.points=np.array([p]);self.assertFalse(gate.update(j*20_000_000,g,.04,.04,'FOLLOW',paths,wide))
                 self.assertEqual(gate.reason,'OBSERVED_TRAFFIC')
             g.points=np.array([point]);self.assertFalse(gate.update(900_000_000,g,.04,.04,'CHANGING',paths,wide))
             self.assertEqual(gate.reason,'MANEUVER')
             self.assertFalse(gate.update(920_000_000,g,.18,.04,'FOLLOW',paths,wide))
             self.assertEqual(gate.reason,'SENSOR')
+    def test_parallel_side_pace_keeps_10cm_collision_gate(self):
+        from c1_follow_guard import C1FollowGuard,PaceEligibility,SAFETY_GAP
+        from c1_core import CAR_WIDTH
+        def guide(end,offset=0.):
+            x=np.linspace(.18,end,100)
+            return dict(points_xy_m=np.column_stack((x,np.full_like(x,offset))).tolist(),length_m=float(end-.18))
+        paths=[guide(.95)];wide=[guide(3.2)]
+        for sign in (-1.,1.):
+            g=C1FollowGuard();g.valid=True;gate=PaceEligibility()
+            g.points=np.array([[.20,sign*.35],[.8,sign*.35]])
+            for i in range(41):
+                g.seq=i//5+1
+                allowed=gate.update(i*20_000_000,g,.04,.04,'FOLLOW',paths,wide)
+            self.assertTrue(allowed)
+            self.assertEqual(gate.parallel_side_ignored_frames,41)
+            self.assertEqual(g.apply(1.67,0.,'TRACKING',.04,.04,previous_speed=1.67),(1.67,0.,'TRACKING'))
+            g.points=np.array([[.20,sign*(CAR_WIDTH/2+SAFETY_GAP-.01)]])
+            self.assertFalse(gate.update(820_000_000,g,.04,.04,'FOLLOW',paths,wide))
+            self.assertEqual(g.apply(1.67,0.,'TRACKING',.04,.04,previous_speed=1.67),(0.,0.,'LIDAR_OBSTACLE_STOP'))
+            g.points=np.array([[.60,0.],[.2,sign*.35]])
+            self.assertFalse(gate.update(840_000_000,g,.04,.04,'FOLLOW',paths,wide))
+            self.assertEqual(g.apply(1.67,0.,'TRACKING',.04,.04,previous_speed=1.67),(0.,0.,'LIDAR_OBSTACLE_STOP'))
+            g.points=np.array([[.2,sign*.35]])
+            self.assertFalse(gate.update(860_000_000,g,.04,.04,'CHANGING',paths,wide))
+            self.assertFalse(gate.update(880_000_000,g,.04,.04,'FOLLOW',paths,[guide(1.5)]))
+            gate.reset_observation()
+            self.assertEqual(gate.parallel_side_ignored_frames,41)
     def test_speed6_requires_fresh_quiet_observation(self):
         from c1_follow_guard import C1FollowGuard,PaceEligibility
         g=C1FollowGuard();g.valid=True

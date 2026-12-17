@@ -85,24 +85,28 @@ class ScanRecoveryGate:
             self.paused=False;self.recovered+=1;return 'RECOVERED'
         self.wait_frames+=1;return 'WAIT'
 
-def straight_pace_support(paths,wide_paths):
+def straight_pace_geometry(paths,wide_paths):
     """Current unique near/wide stripe, centered and straight over >=2.8 m.
-    Used only to exclude distant lateral returns from the optional pace gate.
+    Used only to exclude nonconflicting lateral returns from the optional pace gate.
     The final C1 swept-footprint check still receives ALL points.
     """
     from moving_camera_control import candidates,matched_wide,CAMERA_X
     pool=[a for a in candidates(paths) if abs(a[0,1])<=.20]
-    if len(pool)!=1:return False
+    if len(pool)!=1:return None
     a=pool[0];b=matched_wide(a,wide_paths)
-    if b is None:return False
+    if b is None:return None
     b=b.copy();b[:,0]+=CAMERA_X
-    if b[0,0]>.50 or b[-1,0]<2.80 or np.any(np.diff(b[:,0])<-.005):return False
+    if b[0,0]>.50 or b[-1,0]<2.80 or np.any(np.diff(b[:,0])<-.005):return None
     x=b[:,0];y=b[:,1]
-    if np.ptp(x)<2.30:return False
+    if np.ptp(x)<2.30:return None
     slope,offset=np.polyfit(x,y,1)
-    if abs(slope)>.035 or abs(offset)>.025 or np.max(np.abs(y-(offset+slope*x)))>.035:return False
+    if abs(slope)>.035 or abs(offset)>.025 or np.max(np.abs(y-(offset+slope*x)))>.035:return None
     near=a+[CAMERA_X,0.]
-    return bool(np.max(np.abs(near[:,1]-(offset+slope*near[:,0])))<=.035)
+    if np.max(np.abs(near[:,1]-(offset+slope*near[:,0])))>.035:return None
+    return float(offset),float(slope)
+
+def straight_pace_support(paths,wide_paths):
+    return straight_pace_geometry(paths,wide_paths) is not None
 
 class PaceEligibility:
     """Opt-in speed increment gate; absence of returns never certifies rear safety.
@@ -111,7 +115,7 @@ class PaceEligibility:
     """
     def __init__(self):
         self.enabled_frames=0;self.blocked_frames=0
-        self.reason_counts={};self.lateral_ignored_frames=0
+        self.reason_counts={};self.lateral_ignored_frames=0;self.parallel_side_ignored_frames=0
         self.reset_observation()
     def reset_observation(self):
         # Drop eligibility after a fault, but retain whole-run evidence.
@@ -127,18 +131,29 @@ class PaceEligibility:
             local=points[np.linalg.norm(points,axis=1)<=4.0]
             close=bool(len(local))
             if close and fresh and continuous and phase=='FOLLOW':
-                # On a corroborated long straight only: distant returns behind
-                # the footprint or clearly lateral to its supported forward
-                # corridor need not suppress the optional pace increment.
-                # Keep nearby points and the broad corridor beyond support.
-                # This never removes points from C1 braking or SideRiskMemory.
+                # Only the optional pace increment is relaxed. Every point
+                # remains available to the final C1 brake and SideRiskMemory.
+                # Close rear returns and unsupported forward space still veto.
+                x,y=local.T
                 distance=np.linalg.norm(local,axis=1)
-                rear=(local[:,0]<=-REAR_EXTENT-SAFETY_GAP-.30)
-                supported_lateral=(local[:,0]>0.)&(local[:,0]<=2.80)&(np.abs(local[:,1])>.55)
-                distant_lateral=(local[:,0]>0.)&(np.abs(local[:,1])>1.1)
-                nonconflicting=(distance>1.5)&(rear|supported_lateral|distant_lateral)
-                if nonconflicting.all() and straight_pace_support(paths,wide_paths):
-                    close=False;self.lateral_ignored_frames+=1
+                rear=(x<=-REAR_EXTENT-SAFETY_GAP-.30)
+                supported_lateral=(x>0.)&(x<=2.80)&(np.abs(y)>.55)
+                distant_lateral=(x>0.)&(np.abs(y)>1.1)
+                baseline=(distance>1.5)&(rear|supported_lateral|distant_lateral)
+                # Cheap rejection before the near/wide fit. Only parallel,
+                # observed side points alongside a supported straight qualify.
+                supported=(x>=-REAR_EXTENT)&(x<=2.80)&(np.abs(y)>CAR_WIDTH/2+SAFETY_GAP+STEP)
+                if (baseline|supported).all():
+                    fit=straight_pace_geometry(paths,wide_paths)
+                    if fit is not None:
+                        offset,slope=fit
+                        # Include supported fit residual and yaw footprint.
+                        # This is NOT a free-space or lane-change authorization.
+                        half=CAR_WIDTH/2+SAFETY_GAP+STEP+.035+abs(slope)*max(FRONT_EXTENT,REAR_EXTENT)
+                        parallel=supported&(np.abs(y-offset-slope*x)>half)
+                        if (baseline|parallel).all():
+                            close=False;self.lateral_ignored_frames+=1
+                            self.parallel_side_ignored_frames+=int(np.any(parallel&~baseline))
         if not fresh or not continuous or phase!='FOLLOW' or close:
             self.quiet_since=None;self.last_seq=None;self.scans=0
             self.reason='SENSOR' if not fresh or not continuous else 'MANEUVER' if phase!='FOLLOW' else 'OBSERVED_TRAFFIC'
