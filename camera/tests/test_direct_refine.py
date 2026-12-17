@@ -11,6 +11,7 @@ from direct_receiver_fps import input_metrics
 from merge_raw_recovery import trace_raw,raw_merge_candidate
 from variable_branch_control import BranchControl,raster_corroborates,strong_branch_prefix,trace_near_prefix,unique_reseed,common_observed_prefix,reseed_with_common,near_only_reseed
 from stage71_camera_control import Stage71Controller
+from test_lane_change_speed import LaneChangeSpeedTests
 
 def line(y,x0=.2,x1=1.2):
     x=np.linspace(x0,x1,101)
@@ -370,6 +371,37 @@ class RefineTests(unittest.TestCase):
         g.points=np.array([[1.2,.45]])
         self.assertEqual(g.apply(.8,0.,'TRACKING',.05,.05,previous_speed=1.5),
                          (.8,0.,'TRACKING'))
+    def test_opt_in_fast_maneuver_preserves_fallback_and_stops_on_long_support_loss(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        x=np.linspace(.25,2.80,260)
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist())
+        wide=[guide(.08),guide(-.37)]
+        raw=np.vstack([np.column_stack((x,np.full_like(x,y))) for y in (-.55,.75)])
+        yellow=raw[raw[:,0]<=1.55]
+        g=C1FollowGuard();g.valid=True
+        def trial(fast):
+            t=SingleTargetOvertakeTrial(target_count=3,fast_lane_change=fast)
+            t.phase='CHANGING';t.last_fit=(.08,0.);t.side=1
+            return t
+        def call(t,stamp=1000000000,previous=1.65,long=raw):
+            return t.update(2.2,0.,'TRACKING',stamp=stamp,wide=wide,
+                follow=None,yellow=yellow,guard=g,age=.03,delta=.02,
+                previous_speed=previous,long_yellow=long)
+        ordinary=trial(False)
+        self.assertAlmostEqual(call(ordinary)[0],1.65)
+        fast=trial(True);v,w,state=call(fast)
+        self.assertEqual(state,'TRACKING');self.assertGreater(v,1.65)
+        self.assertEqual(fast.fast_change_boost_frames,1)
+        self.assertEqual(call(fast,1030000000,v,yellow),(0.,0.,'OVERTAKE_WAIT'))
+        self.assertEqual(fast.reason,'FAST_CHANGE_SUPPORT_LOST')
+        slow=trial(True);self.assertAlmostEqual(call(slow,long=yellow)[0],1.65)
+        self.assertEqual(slow.fast_change_boost_frames,0)
+        # Current observed obstacle ahead of the ordinary transition but in
+        # the extended braking corridor must not authorize a boost.
+        g.points=np.array([[2.0,.25]])
+        blocked=trial(True);self.assertLessEqual(call(blocked)[0],1.65)
+        self.assertEqual(blocked.fast_change_boost_frames,0)
     def test_single_target_trial_selects_clear_adjacent_guide(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import SingleTargetOvertakeTrial
