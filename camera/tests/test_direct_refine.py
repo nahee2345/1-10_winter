@@ -939,15 +939,17 @@ class RefineTests(unittest.TestCase):
             root=Path(tmp);testdir=root/'camera/tests';testdir.mkdir(parents=True)
             shutil.copy(Path(__file__).with_name('run_camera_direct.sh'),testdir)
             # Exercise the real dispatcher without starting Gazebo or nested tests.
-            (testdir/'run_track100m.sh').write_text('printf "%s|%s|%s|%s\\n" "$TT02_TRAFFIC_COUNT" "$1" "$2" "$3"\n')
+            (testdir/'run_track100m.sh').write_text('printf "%s|%s|%s|%s|%s\\n" "$TT02_TRAFFIC_COUNT" "$1" "$2" "$3" "$TT02_GUI"\n')
             bindir=root/'bin';bindir.mkdir()
             fake=bindir/'python';fake.write_text('#!/bin/sh\nexit 0\n');fake.chmod(0o755)
             env=dict(os.environ,PATH=str(bindir)+os.pathsep+os.environ['PATH'],
-                     TT02_DIRECT_REFINE='12',TT02_VEHICLE_PROFILE='c1',TT02_LIDAR_CONTROL='1')
-            for light in ('normal','bright','dark','mixed'):
-                proc=subprocess.run(['bash',str(testdir/'run_camera_direct.sh'),'traffic-moving-3',light],
-                    env=env,text=True,capture_output=True,check=True)
-                self.assertEqual(proc.stdout.strip(),f'3|{light}|two-laps|fast')
+                     TT02_DIRECT_REFINE='12',TT02_VEHICLE_PROFILE='c1',TT02_LIDAR_CONTROL='1',
+                     TT02_MONITOR='0',TT02_GUI='1',TT02_GAZEBO_GUI='0')
+            for count in (3,10):
+                for light in ('normal','bright','dark','mixed'):
+                    proc=subprocess.run(['bash',str(testdir/'run_camera_direct.sh'),f'traffic-moving-{count}',light],
+                        env=env,text=True,capture_output=True,check=True)
+                    self.assertEqual(proc.stdout.strip(),f'{count}|{light}|two-laps|fast|0')
             proc=subprocess.run(['bash',str(testdir/'run_camera_direct.sh'),'traffic-moving-3','invalid'],
                 env=env,text=True,capture_output=True)
             self.assertEqual(proc.returncode,2)
