@@ -21,10 +21,10 @@ if [[ "$TT02_LIDAR_CONTROL" == 1 && ( ( "$TT02_DIRECT_REFINE" != 11 && "$TT02_DI
 fi
 case "${1:-normal}" in
   all) exec bash camera/tests/run_variable_four_maps.sh ;;
-  traffic-moving|traffic-moving-2|traffic-moving-3)
+  traffic-moving|traffic-moving-2|traffic-moving-3|traffic-moving-10)
     [[ "$TT02_LIDAR_CONTROL" == 1 ]] || { echo 'traffic requires active C1 guard' >&2;exit 2; }
     export TT02_TRAFFIC_CASE=same TT02_TRAFFIC_MOVING=1 TT02_EXPERIMENTAL_OVERTAKE=1
-    case "$1" in traffic-moving-2) export TT02_TRAFFIC_COUNT=2;; traffic-moving-3) export TT02_TRAFFIC_COUNT=3;; *) export TT02_TRAFFIC_COUNT=1;; esac
+    case "$1" in traffic-moving-10) export TT02_TRAFFIC_COUNT=10;; traffic-moving-2) export TT02_TRAFFIC_COUNT=2;; traffic-moving-3) export TT02_TRAFFIC_COUNT=3;; *) export TT02_TRAFFIC_COUNT=1;; esac
     lighting="${2:-normal}"
     case "$lighting" in normal|bright|dark|mixed) ;; *) echo 'Use normal|bright|dark|mixed for traffic lighting' >&2;exit 2;; esac
     exec bash camera/tests/run_track100m.sh "$lighting" two-laps fast ;;
@@ -37,5 +37,5 @@ case "${1:-normal}" in
     python camera/tests/test_variable_branch_control.py
     python camera/tests/test_yellow_envelope_control.py
     exec bash camera/tests/run_track100m.sh "${1:-normal}" two-laps fast ;;
-  *) echo 'Use normal|bright|dark|mixed|all|traffic-same|traffic-adjacent|traffic-moving|traffic-moving-2|traffic-moving-3' >&2;exit 2 ;;
+  *) echo 'Use normal|bright|dark|mixed|all|traffic-same|traffic-adjacent|traffic-moving|traffic-moving-2|traffic-moving-3|traffic-moving-10' >&2;exit 2 ;;
 esac
