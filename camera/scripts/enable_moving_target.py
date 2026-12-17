@@ -59,6 +59,10 @@ def configure(out,plugin):
         q=station%cs[-1];j=bisect.bisect_right(cs,q)-1
         return arc[j]+(arc[j+1]-arc[j])*(q-cs[j])/(cs[j+1]-cs[j])
     if count==10:
+        # Only the ten-car endurance scenario permits scripted overtaking.
+        # Keep the original 1-3-car regression encounters reproducible.
+        add(system,'fleet_overtake','true')
+        for g,f,_,_ in paths:add(system,'guide_route',str(f))
         # Ego occupies grid 3. Odd grids follow right, even follow the distinct adjacent guide.
         # Nominal speeds descend from 10 to 1 km/h, with 1.2 m grid spacing.
         colors=(".8 .15 .1 1",".1 .35 .8 1",".9 .6 .1 1",".2 .7 .3 1",
@@ -99,11 +103,12 @@ def configure(out,plugin):
         add_traffic_lidar(w.find(f"model[@name='{info['name']}']"),info['name'])
         info['lidar_topic']=f"/traffic/{info['name']}/scan"
     E.indent(tree);tree.write(worldfile,encoding='utf-8',xml_declaration=True)
-    fixture.update(target_static=False,target_count=count,targets=targets,encounter_profile='grid10_lidar_follow_v1' if count==10 else 'close_front_and_fast_rear_v1' if count>1 else 'single_original',rear_axle_pose=[tx,ty,0.,0.,0.,yaw],
+    fixture.update(target_static=False,target_count=count,targets=targets,encounter_profile='grid10_lidar_overtake_v2' if count==10 else 'close_front_and_fast_rear_v1' if count>1 else 'single_original',rear_axle_pose=[tx,ty,0.,0.,0.,yaw],
         target_guide=guide,target_speed_kmh=targets[0]['speed_kmh'],
-        scope='scripted moving envelopes with individual lidar following; truth evaluation only')
+        fleet_overtake=count==10,scope='scripted moving envelopes with individual lidar following and optional NPC-only lane changes; no truth to ego control')
     fixture_path.write_text(json.dumps(fixture,indent=2))
 
 if __name__=='__main__':
     a=argparse.ArgumentParser();a.add_argument('out',type=Path);a.add_argument('plugin',type=Path)
     args=a.parse_args();configure(args.out,args.plugin)
+
