@@ -19,6 +19,20 @@ def straight_fit(a,min_end=1.70):
     if abs(k)>.65 or np.max(np.abs(a[:,1]-(y+k*a[:,0])))>.045:return None
     return float(y),float(k)
 
+def entry_curvature_allowed(follow,k):
+    """Allow mild bends only when the observed guide still supports the
+    existing local straight-transition model. Keep sharp bends excluded."""
+    if not math.isfinite(k) or abs(k)>.55:return False
+    if abs(k)<=.35:return True
+    if follow is None or straight_fit(follow) is None:return False
+    a=np.asarray(follow,float)
+    a=a[(a[:,0]>=.25)&(a[:,0]<=1.70)]
+    if len(a)<8 or np.ptp(a[:,0])<1.0:return False
+    x=a[:,0];y=a[:,1]
+    c,b,_=np.polyfit(x,y,2)
+    curvature=np.max(np.abs(2*c)/(1+(2*c*x+b)**2)**1.5)
+    return bool(np.isfinite(curvature) and curvature<=.35)
+
 def guides(wide,min_end=1.70):
     result=[]
     for p in wide:
@@ -375,7 +389,7 @@ class SingleTargetOvertakeTrial:
             if stamp<self.retry_after:
                 self.phase='FOLLOW';self.reason='FOLLOW_ABORT_COOLDOWN';return v,w,state
             current=straight_fit(follow) if follow is not None else None
-            eligible=state=='TRACKING' and v>0 and current is not None and abs(current[0])<=.10 and abs(current[1])<=.15 and abs(w/v)<=.35
+            eligible=state=='TRACKING' and v>0 and current is not None and abs(current[0])<=.10 and abs(current[1])<=.15 and entry_curvature_allowed(follow,w/v)
             gap=observed_front_conflict(guard,follow,w/v) if eligible else None
             if gap is None or not .85<=gap<=4.:
                 self.phase='FOLLOW';self.prepared=0.;self.no_front_frames+=1
@@ -450,7 +464,7 @@ class SingleTargetOvertakeTrial:
                 if preparing:return self.wait('PREPARE_CURRENT_GUIDE_LOST')
                 return v,w,state
             current=straight_fit(follow)
-            if current is None or abs(current[0])>.10 or abs(current[1])>.15 or abs(w/v)>.35:
+            if current is None or abs(current[0])>.10 or abs(current[1])>.15 or not entry_curvature_allowed(follow,w/v):
                 if preparing:return self.wait('PREPARE_CURRENT_GUIDE_UNCERTAIN')
                 return v,w,state
             gap=observed_front_conflict(guard,follow,w/v)
