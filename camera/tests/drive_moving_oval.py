@@ -333,6 +333,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                 receive_interval_ms=(rx_last[1]-prior_rx[1])/1e6 if prior_rx is not None else None,
                                 sim_interval_ms=(rx_last[2]-prior_rx[2])/1e6 if prior_rx is not None else None,
                                 pose_age_at_loop_start_ms=float(pose_times[1])/1e6 if monitor is not None else None,
+                                pose_stamp_ns_at_loop_start=int(pose_times[0]) if monitor is not None else None,
+                                native_lidar_read_code=int(got),scan_reason=lidar_guard.scan_reason,
                                 command_accepted=bool(command_ok),final_state=state,reason=lidar_guard.reason,wall_ns=time.monotonic_ns())
                     record=lidar_guard.diagnostic();record.update(timing)
                     (root/'lidar_last_intervention.json').write_text(json.dumps(record,indent=2,allow_nan=False))
@@ -428,7 +430,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                   fps_target=50.,output_fps_rounded=rounded_measurement(fps),fps_status=minimum_status(fps,50.))
     if monitor is not None:result.update(monitor.evidence(),wide_recovery_frames=recovery_frames,two_lap_trial=True,supervisor_pose_wait_events=pose_wait_events,supervisor_pose_recoveries=pose_recovered,supervisor_pose_max_wait_s=pose_wait_max_s)
     if os.environ.get('TT02_TRAFFIC_MOVING')=='1':
-        result.update(required_laps=2 if seconds>=150 else 0,trial_timeout_s=seconds,monitor_publish_fps=publish_hz)
+        result.update(required_laps=2 if seconds>=150 else 0,trial_timeout_s=seconds,monitor_publish_fps=publish_hz,gazebo_render_mode_requested=os.environ.get('TT02_GZ_RENDER_MODE','default'),gazebo_gui_requested=os.environ.get('TT02_GUI','1'))
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded,merge_raster_confirmed_frames=branch_control.raster_confirmed_frames,merge_fast_branch_frames=branch_control.fast_branch_frames,merge_reseed_attempts=branch_control.reseed_attempts,merge_reseed_frames=branch_control.reseed_frames,merge_common_prefix_frames=branch_control.common_frames,merge_near_only_attempts=branch_control.near_only_attempts,merge_near_only_frames=branch_control.near_only_frames,merge_raw_attempts=branch_control.raw_attempts,merge_raw_frames=branch_control.raw_frames)
     if yellow_guard is not None:result.update(yellow_guard.evidence())
     if speed6:result.update(pace_eligible_frames=pace_gate.enabled_frames,pace_blocked_frames=pace_gate.blocked_frames,pace_last_gate_reason=pace_gate.reason,pace_gate_reason_counts=pace_gate.reason_counts,pace_lateral_ignored_frames=pace_gate.lateral_ignored_frames,pace_parallel_side_ignored_frames=pace_gate.parallel_side_ignored_frames,pace_horizon_ignored_frames=pace_gate.horizon_ignored_frames,pace_horizon_reason_counts=pace_gate.horizon_reason_counts)

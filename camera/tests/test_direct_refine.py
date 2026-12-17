@@ -1084,6 +1084,37 @@ class RefineTests(unittest.TestCase):
         self.assertAlmostEqual(m['measured_min_rolling_kmh'],0.)
         self.assertAlmostEqual(m['measured_max_rolling_kmh'],7.2)
         self.assertEqual(measured_pace([0,0],[0,1]),{})
+    def test_gazebo_egl_launch_is_opt_in_and_isolated(self):
+        import json,subprocess,tempfile
+        launch=Path(__file__).resolve().parent/'launch_gazebo.sh'
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            gz=root/'gz'
+            gz.write_text('#!/usr/bin/env python3\nimport json,os,sys\nprint(json.dumps(dict(args=sys.argv[1:],display=os.environ.get("DISPLAY"),vendor=os.environ.get("__EGL_VENDOR_LIBRARY_FILENAMES"))))\n')
+            gz.chmod(0o755)
+            vendor=root/'10_nvidia.json'
+            vendor.write_text(json.dumps(dict(ICD=dict(library_path='libEGL_nvidia.so.0'))))
+            world=root/'world.sdf';world.touch()
+            env=dict(os.environ,PATH=str(root)+os.pathsep+os.environ['PATH'],DISPLAY=':99',
+                     __EGL_VENDOR_LIBRARY_FILENAMES='inherited',TT02_EGL_VENDOR_JSON=str(vendor))
+            def call(mode,gui='0',extra=None):
+                opts=dict(env,TT02_GZ_RENDER_MODE=mode,TT02_GUI=gui)
+                if extra:opts.update(extra)
+                return subprocess.run(['bash',str(launch),str(world)],env=opts,capture_output=True,text=True)
+            def observed(result):
+                self.assertEqual(result.returncode,0,result.stderr)
+                return json.loads(result.stdout.splitlines()[-1])
+            self.assertEqual(observed(call('default'))['args'],['sim','-s','-r',str(world)])
+            self.assertEqual(observed(call('default','1'))['args'],['sim','-r',str(world)])
+            egl=observed(call('egl'))
+            self.assertEqual(egl['args'],['sim','-v','4','-s','-r','--headless-rendering',str(world)])
+            self.assertEqual(egl['display'],'');self.assertEqual(egl['vendor'],'inherited')
+            nvidia=observed(call('egl-nvidia'))
+            self.assertEqual(nvidia['args'],egl['args']);self.assertEqual(nvidia['display'],'')
+            self.assertEqual(nvidia['vendor'],str(vendor))
+            self.assertEqual(call('egl','1').returncode,2)
+            self.assertEqual(call('invalid').returncode,2)
+            self.assertEqual(call('egl-nvidia',extra={'TT02_EGL_VENDOR_JSON':str(root/'missing.json')}).returncode,2)
     def test_moving_traffic_lighting_dispatch(self):
         import subprocess,tempfile,shutil
         with tempfile.TemporaryDirectory() as tmp:
