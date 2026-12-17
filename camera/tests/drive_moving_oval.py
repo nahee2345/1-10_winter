@@ -53,6 +53,11 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     pace=os.environ.get('TT02_SPEED6','0')
     if pace not in ('0','1'):raise ValueError('TT02_SPEED6 must be 0 or 1')
     speed6=pace=='1'
+    front_side_flag=os.environ.get('TT02_FRONT_SIDE_GUARD','0')
+    if front_side_flag not in ('0','1'):raise ValueError('TT02_FRONT_SIDE_GUARD must be 0 or 1')
+    front_side_guard=front_side_flag=='1'
+    if front_side_guard and not (stage71 and direct_refine==12 and os.environ.get('TT02_TRACK100M')=='1' and os.environ.get('TT02_LIDAR_CONTROL')=='1' and os.environ.get('TT02_BOUNDARY_CONTROL')=='1' and os.environ.get('TT02_EXPERIMENTAL_OVERTAKE')=='1' and os.environ.get('TT02_TRAFFIC_COUNT') in ('2','3')):
+        raise ValueError('front side guard requires Stage71 R12 C1 multi-target Gazebo trial')
     if speed6 and not (stage71 and direct_refine==12 and os.environ.get('TT02_TRACK100M')=='1' and os.environ.get('TT02_LIDAR_CONTROL')=='1' and os.environ.get('TT02_BOUNDARY_CONTROL')=='1'):
         raise ValueError('speed6 requires Stage71 R12 100m with active C1 and yellow guard')
     proc=ScaleProcessor(True);controller=Stage71Controller(refine=direct_refine,speed6=speed6) if stage71 else Stage70Controller() if stage70 else Stage68Controller(fast=stage69) if stage68 or stage69 else (Stage67Controller() if stage67 else (Stage66Controller(baseline=baseline) if stage66 or baseline else (AccuracyController() if accuracy else CameraController())))
@@ -82,7 +87,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
             if os.environ.get('TT02_TRAFFIC_MOVING')!='1' or fixture.get('target_count') not in (1,2,3) or fixture.get('target_static') is not False:
                 raise ValueError('experimental overtake requires one to three scripted moving Gazebo targets')
             from single_target_overtake_trial import SingleTargetOvertakeTrial
-            overtake_trial=SingleTargetOvertakeTrial(target_count=fixture['target_count'])
+            overtake_trial=SingleTargetOvertakeTrial(target_count=fixture['target_count'],front_side_guard=front_side_guard)
         lib.bridge_read_lidar.argtypes=[C.c_void_p,C.POINTER(C.c_double),C.POINTER(C.c_double),C.POINTER(C.c_int64),C.c_int64]
         lib.bridge_read_lidar.restype=C.c_int
         scan_ranges=(C.c_double*500)();scan_angles=(C.c_double*2)();scan_info=(C.c_int64*3)()
@@ -115,6 +120,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     last_loss_snapshot={};last_pose_watchdog=None
     output_start=None;output_end=None;accepted=0;moving_outputs=0;first_output_stamp=None;last_output_stamp=None
     rx_first=rx_last=None
+    last_lidar_age_ms=None
     traffic_scan_log=(root/'traffic_scan_points.jsonl').open('w') if (root/'traffic_fixture.json').is_file() else None
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
@@ -151,11 +157,11 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                             if pose_wait_since is None:
                                 pose_wait_since=now;pose_wait_events+=1
                                 controller.speed=0.
-                                if speed6:pace_gate=PaceEligibility();controller.speed6=False;yellow_guard.speed6=False
+                                if speed6:pace_gate.reset_observation();controller.speed6=False;yellow_guard.speed6=False
                                 if branch_control is not None:branch_control.v=0.;branch_control.stamp=None
                                 if overtake_trial is not None:
                                     overtake_trial.pause_for_sensor_loss()
-                                last_pose_watchdog=dict(frame=count,ready=bool(ready),pose_age_ms=float(pose_times[1])/1e6,last_stamp_ns=monitor.last_stamp)
+                                last_pose_watchdog=dict(frame=count,ready=bool(ready),pose_age_ms=float(pose_times[1])/1e6,last_stamp_ns=monitor.last_stamp,last_camera_stamp_ns=rx_last[2] if rx_last is not None else None,last_lidar_age_ms=last_lidar_age_ms,wall_ns=time.monotonic_ns())
                                 (root/'supervisor_watchdog.json').write_text(json.dumps(last_pose_watchdog,indent=2))
                                 print('SUPERVISOR_POSE_WAIT',last_pose_watchdog,flush=True)
                             waited=now-pose_wait_since
@@ -168,13 +174,16 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                         if count and time.monotonic()-last_frame>2:end='IMAGE_TIMEOUT';break
                     time.sleep(.002);continue
                 received=time.monotonic_ns();seq,stamp,age,bad=info;last=seq;last_frame=time.monotonic()
+                prior_rx=rx_last
                 rx_last=(int(seq),int(received-age),int(stamp))
+                initial_camera_age_ms=float(age)/1e6
                 if rx_first is None:rx_first=rx_last
                 if start_stamp is None:start_stamp=stamp
                 if (stamp-start_stamp)/1e9>=seconds:end='TIME_LIMIT';break
                 if age>150_000_000:
                     lib.bridge_command(handle,0.,0.,seq,age);controller.speed=0.
                     if branch_control is not None:branch_control.v=0.;branch_control.stamp=None
+                    if front_side_guard and overtake_trial is not None:overtake_trial.pause_for_sensor_loss()
                     continue
                 if output_start is None:output_start=time.monotonic_ns();first_output_stamp=stamp
                 im=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
@@ -230,6 +239,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     # If no current confirmed path, keep zero command and observe.
                 pre_lidar_speed=v
                 camera_state=state
+                pending_lidar_diagnostic=False
                 if lidar_guard is not None:
                     # Recheck wall freshness after camera planning; moving the
                     # scan read earlier must never weaken the final stale gate.
@@ -239,10 +249,13 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     if state=='RECOVERING_WIDE' and v>0 and controller.follow_points is None and getattr(controller,'monitor_wide',None) is not None:
                         # Current camera recovery path, in rear-axle coordinates.
                         controller.follow_points=np.asarray(controller.monitor_wide,float)+[.1285,0.]
+                    previously_paused=scan_gate.paused
                     scan_status=scan_gate.update(time.monotonic(),lidar_guard,age_s,delta_s)
                     if scan_status in ('LOST','WAIT'):
                         if overtake_trial is not None and overtake_trial.phase not in ('FOLLOW','MERGE_FOLLOW'):
                             overtake_trial.pause_for_sensor_loss()
+                        elif front_side_guard and overtake_trial is not None and not previously_paused:
+                            overtake_trial.note_side_sensor_loss(stamp)
                         if overtake_trial is not None:
                             controller.trial_overtake_path=None
                             controller.trial_overtake_reason='SCAN_RECOVERY_WAIT'
@@ -270,12 +283,16 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     age_s+=max(0.,time.monotonic()-lidar_read_wall)-max(0.,scan_age_elapsed)
                     lidar_age_ms=age_s*1000 if np.isfinite(age_s) else None
                     v,w,state=lidar_guard.apply(v,w,state,age_s,delta_s,controller.follow_points,previous_speed)
+                    last_lidar_age_ms=lidar_age_ms
                     if state=='LIDAR_UNAVAILABLE':
+                        previously_paused=scan_gate.paused
                         scan_gate.update(time.monotonic(),lidar_guard,age_s,delta_s)
                         if overtake_trial is not None and overtake_trial.phase not in ('FOLLOW','MERGE_FOLLOW'):
                             overtake_trial.pause_for_sensor_loss()
                             controller.trial_overtake_path=None
                             controller.trial_overtake_reason='SCAN_RECOVERY_WAIT'
+                        elif front_side_guard and overtake_trial is not None and not previously_paused:
+                            overtake_trial.note_side_sensor_loss(stamp)
                     controller.speed=v
                     if branch_control is not None:
                         branch_control.v=v
@@ -283,11 +300,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                             # Preserve actual final steering for branch continuity on handoff.
                             branch_control.previous_k=w/v;controller.delta=float(np.arctan(.257*w/v))
                     diagnostic_key=(lidar_guard.reason,lidar_guard.scan_reason)
-                    if diagnostic_key!=lidar_last_diagnostic and lidar_guard.reason in ('LIDAR_STALE_OR_INVALID','LIDAR_OBSERVED_STOP','LIDAR_OBSERVED_SLOW'):
-                        record=lidar_guard.diagnostic()
-                        record.update(camera_stamp_ns=int(stamp),scan_age_s=age_s if np.isfinite(age_s) else None,
-                                      scan_delta_s=delta_s if np.isfinite(delta_s) else None,pre_lidar_speed_mps=pre_lidar_speed)
-                        (root/'lidar_last_intervention.json').write_text(json.dumps(record,indent=2,allow_nan=False))
+                    pending_lidar_diagnostic=diagnostic_key!=lidar_last_diagnostic and lidar_guard.reason in ('LIDAR_STALE_OR_INVALID','LIDAR_OBSERVED_STOP','LIDAR_OBSERVED_SLOW')
                     lidar_last_diagnostic=diagnostic_key
                 elapsed=(time.perf_counter()-t)*1000
                 age+=time.monotonic_ns()-received
@@ -296,6 +309,24 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 command_ok=lib.bridge_command(handle,v,w,seq,age)
                 if not command_ok:v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
                 if not command_ok and branch_control is not None:branch_control.v=0.;branch_control.stamp=None
+                if front_side_guard and overtake_trial is not None and state in ('STALE_FRAME','COMMAND_REJECTED'):
+                    overtake_trial.pause_for_sensor_loss()
+                # Serialize diagnostic data only AFTER issuing the guarded
+                # actuator command, particularly an emergency zero command.
+                if pending_lidar_diagnostic:
+                    timing=dict(camera_stamp_ns=int(stamp),scan_age_s=age_s if np.isfinite(age_s) else None,
+                                scan_delta_s=delta_s if np.isfinite(delta_s) else None,pre_lidar_speed_mps=pre_lidar_speed,
+                                scan_sequence=int(lidar_guard.seq),camera_rx_age_ms=initial_camera_age_ms,
+                                frame_command_age_ms=float(age)/1e6,processing_ms=float(elapsed),
+                                receive_interval_ms=(rx_last[1]-prior_rx[1])/1e6 if prior_rx is not None else None,
+                                sim_interval_ms=(rx_last[2]-prior_rx[2])/1e6 if prior_rx is not None else None,
+                                pose_age_at_loop_start_ms=float(pose_times[1])/1e6 if monitor is not None else None,
+                                command_accepted=bool(command_ok),final_state=state,reason=lidar_guard.reason,wall_ns=time.monotonic_ns())
+                    record=lidar_guard.diagnostic();record.update(timing)
+                    (root/'lidar_last_intervention.json').write_text(json.dumps(record,indent=2,allow_nan=False))
+                    if lidar_guard.reason=='LIDAR_STALE_OR_INVALID':
+                        with (root/'sensor_timing_events.jsonl').open('a') as timing_log:
+                            timing_log.write(json.dumps(timing,allow_nan=False)+'\n')
                 if overtake_trial is not None:
                     dt_confirm=(stamp-last_maneuver_stamp)/1e9 if last_maneuver_stamp is not None else 0.
                     last_maneuver_stamp=stamp
