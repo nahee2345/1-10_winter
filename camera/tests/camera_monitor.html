@@ -3,7 +3,7 @@
 h1{font-size:17px}h2{font-size:13px;margin:0 0 3px}
 .stats{grid-template-columns:repeat(9,minmax(0,1fr));gap:5px;margin:0}.stats div{min-width:0;padding:6px;font-size:clamp(9px,.85vw,12px);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.stats b{font-size:clamp(13px,1.4vw,21px);margin-top:2px}
 .grid{grid-template-columns:repeat(6,minmax(0,1fr));grid-template-rows:minmax(0,1.12fr) minmax(0,1fr);gap:6px;min-height:0}
-.grid>section{grid-column:span 2}.grid>section:nth-child(n+4){grid-column:span 3}
+.grid>section{grid-column:span 2}.grid>section:nth-child(n+4){grid-column:span 2}
 section{display:flex;flex-direction:column;min-height:0;min-width:0;padding:7px;overflow:hidden;gap:3px}section>img{flex:1 1 0;min-height:0;height:0;width:100%}
 section small{font-size:10px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .split{flex:1;min-height:0;grid-template-columns:repeat(2,minmax(0,1fr))}.split>div{display:flex;flex-direction:column;min-height:0;min-width:0;gap:2px}.split img{flex:1;min-height:0;height:0}
@@ -14,6 +14,10 @@ section small{font-size:10px;line-height:1.2;white-space:nowrap;overflow:hidden;
 button{background:#27384b;color:inherit;border:1px solid #50647a;border-radius:5px;padding:4px 9px;cursor:pointer}
 dialog{width:min(780px,90vw);max-height:85dvh;background:#1c2734;color:#e6eef7;border:1px solid #50647a;border-radius:8px;overflow:auto}dialog::backdrop{background:#0009}#debug_details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;font-size:12px}#debug_obstacles{font-size:12px;overflow-wrap:anywhere;line-height:1.5}
 @media(max-width:700px){body{height:auto;overflow:auto;display:block}.stats{grid-template-columns:repeat(3,minmax(0,1fr));margin:6px 0}.grid{grid-template-columns:1fr;grid-template-rows:none}.grid>section,.grid>section:nth-child(n+4){grid-column:span 1;height:240px}.status{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#track_plot{flex:1;min-height:0;width:100%;height:0;object-fit:contain;background:#090e13;border-radius:4px}
+#track_panel:fullscreen{background:#111820;padding:16px}
+#track_panel:fullscreen #track_plot{width:100%;height:100%}
+#track_status{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 </style>
 <header><h1>TT-02 | Camera R12 Monitor</h1><div><span id="state">데이터 대기</span> <button type="button" onclick="document.getElementById('debug').showModal()">상세 정보</button> <button type="button" onclick="document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()">전체 화면</button></div></header>
 <div class="stats" id="stats"></div>
@@ -23,6 +27,7 @@ dialog{width:min(780px,90vw);max-height:85dvh;background:#1c2734;color:#e6eef7;b
 <section><h2>03 원본 + LiDAR 감지</h2><div class="lidarviews"><img id="lidar_original" alt="원본 대기"><canvas id="lidar_plot" width="480" height="260"></canvas></div><small id="lidar_status">LiDAR 수신 대기</small><div id="obstacles"></div></section>
 <section><h2>04 근거리 인식 · 흰선 추종</h2><img id="near_paths" alt="차선 인식 대기"><small>실제 검출 마스크 및 현재 제어에 사용된 경로</small></section>
 <section><h2>05 원거리 인식 · 합류 / 분기</h2><img id="wide_paths" alt="원거리 경로 대기"><small>현재 추종 흰선과 확인된 좌우 인접 흰선</small></section>
+<section id="track_panel"><h2>전체 트랙 · 차량 위치 <button type="button" onclick="document.fullscreenElement?document.exitFullscreen():document.getElementById('track_panel').requestFullscreen()">확대</button></h2><canvas id="track_plot" width="960" height="580"></canvas><small id="track_status">새 시험 대기 · Gazebo 계측 위치(제어에 미사용)</small></section>
 </div>
 <div class="legend"><span class="green">━ 실제 선택 흰선</span><span class="blue">━ 좌측 인접 흰선</span><span class="pink">━ 우측 인접 흰선</span><span class="yellow">━ 노란 경계</span><span class="orange">━ 최종 조향 명령 원호</span><span>━ 기타 / 미분류 흰선</span></div>
 <div class="status" id="details"></div><footer>속도·조향각은 명령값. 좌우는 차량 기준, 고정 글로벌 차선 번호 아님. 오렌지 원호는 순간 명령 곡률의 0.8m 예측. 화면은 별도 프로세스이며 프레임 누락 가능. LiDAR 점군은 차체 기준 평면 표시이며 카메라 픽셀 정합 및 물체 종류·상대속도는 미검증. 실차 후방 안전은 미검증.</footer><dialog id="debug"><header><h2>상세 디버깅 정보</h2><button type="button" onclick="document.getElementById('debug').close()">닫기</button></header><div id="debug_details"></div><h2>LiDAR 관측 점군 상세</h2><div id="debug_obstacles"></div></dialog>
@@ -90,4 +95,39 @@ async function loop(){
   }
  }catch(e){text($("state"),"모니터 연결 끊김 · 마지막 영상");for(const [,id] of stats)text($("s_"+id),"—");lidarPanel(null)}finally{setTimeout(loop,67);}
 }loop();
+let trackRun=null,trackMap=null;
+function drawTrack(data){
+ const c=$("track_plot"),g=c.getContext("2d"),w=c.width,h=c.height;
+ g.clearRect(0,0,w,h);g.fillStyle="#090e13";g.fillRect(0,0,w,h);
+ if(data.run!==trackRun){trackRun=data.run;trackMap=null;}
+ if(data.map)trackMap=data.map;
+ const cars=data.vehicles||[];
+ const names={WAITING:"시험 대기",STARTING:"시작 준비",RUNNING:"주행 중",FINISHED:"종료",FAILED:"실패",STOPPED:"중단",BLOCKED:"시작 실패"};
+ text($("track_status"),(names[data.status]||data.status||"대기")+" · "+cars.length+"대 · 초록: 개발 차량 / 주황: 테스트 차량 · "+(data.run||""));
+ if(!trackMap){g.fillStyle="#9badc1";g.font="22px sans-serif";g.textAlign="center";g.fillText("트랙 데이터 대기",w/2,h/2);return;}
+ let pts=Object.values(trackMap).flat();
+ if(!pts.length)return;
+ const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]),minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
+ const scale=Math.min((w-80)/Math.max(1,maxX-minX),(h-70)/Math.max(1,maxY-minY)),cx=(minX+maxX)/2,cy=(minY+maxY)/2;
+ const xy=(x,y)=>[w/2+(x-cx)*scale,h/2-(y-cy)*scale];
+ for(const [name,line] of Object.entries(trackMap)){
+  if(line.length<2)continue;g.beginPath();
+  for(const [i,p] of line.entries()){let q=xy(...p);i?g.lineTo(...q):g.moveTo(...q);}
+  g.closePath();g.strokeStyle=name.startsWith("boundary")?"#e9cc36":"#a5b3c1";g.lineWidth=name.startsWith("boundary")?2.5:1.5;g.stroke();
+ }
+ for(const car of cars){
+  const [x,y]=xy(car.x,car.y),ego=car.name==="ego",color=ego?"#64f080":car.maneuver==="CHANGE"||car.maneuver==="RETURN"?"#56c9fa":"#ffb45d";
+  const len=Math.max(9,.50*scale),wid=Math.max(5,.25*scale);
+  g.save();g.translate(x,y);g.rotate(-car.yaw);g.fillStyle=color;g.fillRect(-len*.24,-wid/2,len,wid);g.fillStyle="#fff";g.fillRect(len*.52,-wid/2,2,wid);g.restore();
+  g.font="bold 12px system-ui";g.textAlign="left";g.lineWidth=3;g.strokeStyle="#090e13";g.fillStyle=color;
+  const label=ego?"DEV":car.name.replace("traffic_","T");
+  g.strokeText(label,x+6,y-7);g.fillText(label,x+6,y-7);
+ }
+}
+async function trackLoop(){
+ try{if(!document.hidden){const known=trackMap&&trackRun?trackRun:"";const r=await fetch("/track?run="+encodeURIComponent(known),{cache:"no-store"});drawTrack(await r.json());}}
+ catch(e){text($("track_status"),"트랙 모니터 연결 대기");}
+ finally{setTimeout(trackLoop,200);}
+}trackLoop();
 </script></html>
+
