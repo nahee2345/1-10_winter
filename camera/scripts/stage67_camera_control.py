@@ -5,17 +5,23 @@ from stage60_camera_control import command as stage60_command,MAX_SPEED as BASE_
 from moving_camera_control import candidates,curve_limits,matched_wide,CAMERA_X
 MAX_SPEED=10./3.6
 CORNER_MAX=7./3.6
+OBSERVED_PACE_CORNER_MAX=7.2/3.6
+OBSERVED_PACE_CORNER_SUPPORT=1.50
+OBSERVED_PACE_CORNER_AY_FACTOR=1.25
 BRAKE=1.5
 ACCEL=1.5
 MARGIN=.25
 TIGHT_SPEED=3.6/3.6
 
-def curve_speed(k,*,speed6=False):
+def curve_speed(k,*,speed6=False,observed_corner=False):
     r=1./max(abs(k),1e-9)
     # Preserve Stage66 tight-curve envelope; gradually raise wider-curve limits.
     ay=float(np.interp(r,[.55,.95,1.40],[2.,2.5,2.7]))
-    # Opt-in simulation pace trial: modest lateral-acceleration increase.
-    # Never exceed the existing 7 km/h curve ceiling.
+    # A modest increase is restricted to the opt-in, sensor-gated pace
+    # profile on a uniquely matched, sufficiently long current wide guide.
+    # The limited-view and final yellow correction calls keep their old cap.
+    if speed6 and observed_corner:
+        return min(OBSERVED_PACE_CORNER_MAX,math.sqrt(ay*OBSERVED_PACE_CORNER_AY_FACTOR*r))
     if speed6:ay*=1.15
     return min(CORNER_MAX,math.sqrt(ay*r))
 
@@ -32,11 +38,12 @@ def plan(a,wide_paths,k,max_speed=MAX_SPEED,*,speed6=False):
     # At the end of observed road, assume a possible 50cm bend.
     cap=min(max_speed,math.sqrt(TIGHT_SPEED**2+2*BRAKE*max(0.,support-MARGIN)))
     far=curve_limits(wide)
+    observed_corner=bool(speed6 and support>=OBSERVED_PACE_CORNER_SUPPORT)
     for d,c in near+far:
-        cap=min(cap,math.sqrt(curve_speed(c,speed6=speed6)**2+2*BRAKE*max(0.,d-MARGIN)))
-    if abs(k)>=.35:cap=min(cap,curve_speed(k,speed6=speed6))
+        cap=min(cap,math.sqrt(curve_speed(c,speed6=speed6,observed_corner=observed_corner)**2+2*BRAKE*max(0.,d-MARGIN)))
+    if abs(k)>=.35:cap=min(cap,curve_speed(k,speed6=speed6,observed_corner=observed_corner))
     for d,c in near+far:
-        if d<=.35:cap=min(cap,curve_speed(c,speed6=speed6))
+        if d<=.35:cap=min(cap,curve_speed(c,speed6=speed6,observed_corner=observed_corner))
     clear=abs(k)<.20 and not near and not far
     return cap,True,'STRAIGHT' if clear else 'CURVE_OR_PREVIEW',support
 

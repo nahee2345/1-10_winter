@@ -18,7 +18,7 @@ from directional_tracker import overlay
 from moving_camera_control import CameraController,MAX_SPEED
 from accuracy_camera_control import AccuracyController,STRAIGHT_SPEED
 from stage66_camera_control import Stage66Controller
-from stage67_camera_control import Stage67Controller
+from stage67_camera_control import Stage67Controller,OBSERVED_PACE_CORNER_MAX,OBSERVED_PACE_CORNER_SUPPORT
 from stage68_camera_control import Stage68Controller
 from stage70_camera_control import Stage70Controller
 from stage71_camera_control import Stage71Controller
@@ -380,7 +380,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         result.update(required_laps=2 if seconds>=150 else 0,trial_timeout_s=seconds,monitor_publish_fps=publish_hz)
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded,merge_raster_confirmed_frames=branch_control.raster_confirmed_frames,merge_fast_branch_frames=branch_control.fast_branch_frames,merge_reseed_attempts=branch_control.reseed_attempts,merge_reseed_frames=branch_control.reseed_frames,merge_common_prefix_frames=branch_control.common_frames,merge_near_only_attempts=branch_control.near_only_attempts,merge_near_only_frames=branch_control.near_only_frames,merge_raw_attempts=branch_control.raw_attempts,merge_raw_frames=branch_control.raw_frames)
     if yellow_guard is not None:result.update(yellow_guard.evidence())
-    if speed6:result.update(pace_eligible_frames=pace_gate.enabled_frames,pace_blocked_frames=pace_gate.blocked_frames,pace_last_gate_reason=pace_gate.reason,pace_gate_reason_counts=pace_gate.reason_counts,pace_lateral_ignored_frames=pace_gate.lateral_ignored_frames)
+    if speed6:result.update(pace_observed_corner_ceiling_kmh=OBSERVED_PACE_CORNER_MAX*3.6,pace_observed_corner_min_support_m=OBSERVED_PACE_CORNER_SUPPORT,pace_eligible_frames=pace_gate.enabled_frames,pace_blocked_frames=pace_gate.blocked_frames,pace_last_gate_reason=pace_gate.reason,pace_gate_reason_counts=pace_gate.reason_counts,pace_lateral_ignored_frames=pace_gate.lateral_ignored_frames)
     from direct_receiver_fps import input_metrics
     result.update(input_metrics(rx_first,rx_last))
     result.update(speed6_profile=speed6,pace_target_kmh=6. if speed6 else None,pace_boost_frames=getattr(controller,'pace_boost_frames',0),

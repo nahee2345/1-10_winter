@@ -51,7 +51,7 @@ ensure(){
         return 1
     fi
     echo "Web monitor started: $url" >&2
-    if [[ "${TT02_MONITOR_OPEN:-1}" == 1 ]] && command -v xdg-open >/dev/null && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+    if [[ "${TT02_MONITOR_OPEN:-0}" == 1 ]] && command -v xdg-open >/dev/null && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
         nohup xdg-open "$url" </dev/null >/dev/null 2>&1 8>&- &
     fi
     printf '%s\n' "$frames"

@@ -914,6 +914,35 @@ class RefineTests(unittest.TestCase):
             g=YellowGuard(refine=True,speed6=fast)
             self.assertEqual(g.apply(1.,0.,'TRACKING',line(.05,.20,.30)),(0.,0.,'YELLOW_PATH_UNSAFE'))
             self.assertEqual(g.apply(2.,0.,'TRACKING',good),(2.,0.,'TRACKING'))
+    def test_speed6_modest_corner_pace_requires_current_wide_support(self):
+        from stage67_camera_control import curve_speed,plan,CORNER_MAX,OBSERVED_PACE_CORNER_MAX
+        for k in (-1.8,-1.,.35,1.,1.8):
+            old=curve_speed(k,speed6=True)
+            raised=curve_speed(k,speed6=True,observed_corner=True)
+            self.assertGreaterEqual(raised,old)
+            self.assertLessEqual(raised,OBSERVED_PACE_CORNER_MAX)
+            self.assertLessEqual(raised,old*1.05+1e-9)
+            self.assertEqual(curve_speed(k,observed_corner=True),curve_speed(k))
+        self.assertAlmostEqual(OBSERVED_PACE_CORNER_MAX*3.6,7.2)
+        self.assertAlmostEqual(CORNER_MAX*3.6,7.)
+        self.assertGreater(curve_speed(1.8,speed6=True,observed_corner=True),curve_speed(1.8,speed6=True))
+        a=line(0.,.18,.95)
+        long=line(0.,.18,2.20)
+        short=line(0.,.18,1.05)
+        k=1.8
+        # Isolate visibility the same way as the live planner: both near and
+        # far curvature reports are current, and only unique wide support
+        # allows the new pace cap. Braking and end-of-view caps stay in plan.
+        with patch('stage67_camera_control.curve_limits',return_value=[(0.,k)]):
+            with patch('stage67_camera_control.matched_wide',return_value=long):
+                cap,known,_,support=plan(a,[],k,speed6=True)
+                self.assertTrue(known);self.assertGreaterEqual(support,1.50)
+                self.assertAlmostEqual(cap,curve_speed(k,speed6=True,observed_corner=True))
+                self.assertAlmostEqual(plan(a,[],k,speed6=False)[0],curve_speed(k))
+            for wide in (short,None):
+                with patch('stage67_camera_control.matched_wide',return_value=wide):
+                    self.assertLessEqual(plan(a,[],k,speed6=True)[0],curve_speed(k,speed6=True))
+
     def test_speed6_guard_only_relaxes_supported_correction(self):
         from unittest.mock import patch
         good=np.vstack((line(.30,.15,1.35),line(-.30,.15,1.35)))
@@ -933,6 +962,35 @@ class RefineTests(unittest.TestCase):
         self.assertAlmostEqual(m['measured_min_rolling_kmh'],0.)
         self.assertAlmostEqual(m['measured_max_rolling_kmh'],7.2)
         self.assertEqual(measured_pace([0,0],[0,1]),{})
+    def test_monitor_reuses_server_without_opening_browser_by_default(self):
+        import hashlib,subprocess,tempfile,shutil,time
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);testdir=root/'camera/tests';testdir.mkdir(parents=True)
+            shutil.copy(Path(__file__).with_name('run_camera_monitor.sh'),testdir)
+            bindir=root/'bin';bindir.mkdir()
+            fake=bindir/'python'
+            fake.write_text('#!/bin/sh\nif [ "$1" = "-" ]; then test -f "$MOCK_READY"; exit $?; fi\n'
+                            'echo start >> "$MOCK_STARTS"\ntouch "$MOCK_READY"\nsleep .5\n')
+            browser=bindir/'xdg-open'
+            browser.write_text('#!/bin/sh\necho opened >> "$MOCK_OPENED"\n')
+            for exe in (fake,browser):exe.chmod(0o755)
+            ready=root/'ready';starts=root/'starts';opened=root/'opened'
+            env=dict(os.environ,PATH=str(bindir)+os.pathsep+os.environ['PATH'],
+                     DISPLAY=':mock',MOCK_READY=str(ready),MOCK_STARTS=str(starts),MOCK_OPENED=str(opened))
+            env.pop('TT02_MONITOR_OPEN',None)
+            tag=hashlib.sha256(str(root).encode()).hexdigest()[:12]
+            directory=Path('/dev/shm')/f'tt02-camera-monitor-{os.getuid()}-{tag}'
+            try:
+                for message in ('Web monitor started:', 'Web monitor already running:'):
+                    result=subprocess.run(['bash',str(testdir/'run_camera_monitor.sh'),'ensure'],
+                                          env=env,text=True,capture_output=True,check=True,timeout=10)
+                    self.assertIn(message+' http://127.0.0.1:8765',result.stderr)
+                    self.assertEqual(result.stdout.strip(),str(directory/'frames'))
+                time.sleep(.2)
+                self.assertEqual(starts.read_text().splitlines(),['start'])
+                self.assertFalse(opened.exists())
+            finally:shutil.rmtree(directory,ignore_errors=True)
+
     def test_moving_traffic_lighting_dispatch(self):
         import subprocess,tempfile,shutil
         with tempfile.TemporaryDirectory() as tmp:
