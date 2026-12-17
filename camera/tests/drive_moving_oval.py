@@ -53,6 +53,11 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     pace=os.environ.get('TT02_SPEED6','0')
     if pace not in ('0','1'):raise ValueError('TT02_SPEED6 must be 0 or 1')
     speed6=pace=='1'
+    fast_change_flag=os.environ.get('TT02_LANE_CHANGE_FAST','0')
+    if fast_change_flag not in ('0','1'):raise ValueError('TT02_LANE_CHANGE_FAST must be 0 or 1')
+    fast_lane_change=fast_change_flag=='1'
+    if fast_lane_change and not (stage71 and direct_refine==12 and os.environ.get('TT02_TRACK100M')=='1' and os.environ.get('TT02_LIDAR_CONTROL')=='1' and os.environ.get('TT02_BOUNDARY_CONTROL')=='1' and os.environ.get('TT02_EXPERIMENTAL_OVERTAKE')=='1' and os.environ.get('TT02_TRAFFIC_COUNT') in ('2','3')):
+        raise ValueError('fast lane change requires Stage71 R12 C1 multi-target Gazebo trial')
     if speed6 and not (stage71 and direct_refine==12 and os.environ.get('TT02_TRACK100M')=='1' and os.environ.get('TT02_LIDAR_CONTROL')=='1' and os.environ.get('TT02_BOUNDARY_CONTROL')=='1'):
         raise ValueError('speed6 requires Stage71 R12 100m with active C1 and yellow guard')
     proc=ScaleProcessor(True);controller=Stage71Controller(refine=direct_refine,speed6=speed6) if stage71 else Stage70Controller() if stage70 else Stage68Controller(fast=stage69) if stage68 or stage69 else (Stage67Controller() if stage67 else (Stage66Controller(baseline=baseline) if stage66 or baseline else (AccuracyController() if accuracy else CameraController())))
@@ -82,7 +87,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
             if os.environ.get('TT02_TRAFFIC_MOVING')!='1' or fixture.get('target_count') not in (1,2,3) or fixture.get('target_static') is not False:
                 raise ValueError('experimental overtake requires one to three scripted moving Gazebo targets')
             from single_target_overtake_trial import SingleTargetOvertakeTrial
-            overtake_trial=SingleTargetOvertakeTrial(target_count=fixture['target_count'])
+            overtake_trial=SingleTargetOvertakeTrial(target_count=fixture['target_count'],fast_lane_change=fast_lane_change)
         lib.bridge_read_lidar.argtypes=[C.c_void_p,C.POINTER(C.c_double),C.POINTER(C.c_double),C.POINTER(C.c_int64),C.c_int64]
         lib.bridge_read_lidar.restype=C.c_int
         scan_ranges=(C.c_double*500)();scan_angles=(C.c_double*2)();scan_info=(C.c_int64*3)()
@@ -248,9 +253,13 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                             controller.trial_overtake_reason='SCAN_RECOVERY_WAIT'
                         v=w=0.;state='LIDAR_RECOVERY_WAIT'
                     elif overtake_trial is not None:
+                        long_yellow=None
+                        if fast_lane_change and overtake_trial.phase=='CHANGING' and do_wide:
+                            from yellow_envelope_control import yellow_points
+                            long_yellow=yellow_points(scales[1]['result']['yellow'],wide.resolution,max_forward=2.75,max_lateral=1.20)
                         v,w,state=overtake_trial.update(v,w,state,stamp=stamp,wide=wp,
                             follow=controller.follow_points,yellow=yellow,guard=lidar_guard,
-                            age=age_s,delta=delta_s,previous_speed=previous_speed,near=paths)
+                            age=age_s,delta=delta_s,previous_speed=previous_speed,near=paths,long_yellow=long_yellow)
                         if overtake_trial.recovery_follow is not None:
                             controller.follow_points=overtake_trial.recovery_follow
                         controller.trial_overtake_path=overtake_trial.path
