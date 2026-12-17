@@ -196,7 +196,7 @@ def boundary_support(yellow,fit):
         models.append(np.column_stack((q,z+k*q)))
     return np.vstack(models)
 
-def supported_maneuver_speed(yellow,guard,path,k,previous_speed,requested_speed):
+def supported_maneuver_speed(yellow,guard,path,k,previous_speed,requested_speed,*,wide_support=None):
     """Optional multi-target crawl relief, on current raw two-sided support only.
 
     The lower speed limit remains when an observed stripe or either boundary
@@ -213,6 +213,14 @@ def supported_maneuver_speed(yellow,guard,path,k,previous_speed,requested_speed)
     b=np.asarray(path,float) if path is not None else np.empty((0,2))
     if a.ndim!=2 or a.shape[1]!=2 or len(a)<16 or not np.isfinite(a).all() or b.ndim!=2 or b.shape[1]!=2 or len(b)<8 or not np.isfinite(b).all():
         return crawl,'SUPPORT_UNKNOWN'
+    # The near guard deliberately crops at +/- .85m. A far outer boundary
+    # on a three-stripe road may be outside that crop but still observed in
+    # the current wide raster. Add only real pixels; retain every near point.
+    if wide_support is not None:
+        extra=np.asarray(wide_support(),float)
+        if extra.ndim!=2 or extra.shape[1]!=2 or not np.isfinite(extra).all():
+            return crawl,'SUPPORT_UNKNOWN'
+        if len(extra):a=np.vstack((a,extra))
     support=min(1.10,float(np.linalg.norm(np.diff(b,axis=0),axis=1).sum())-.05)
     # Keep the C1 worst allowed observation age and the same stop allowance.
     # Solve the support-limited cap before ramping, rather than bouncing
@@ -223,29 +231,37 @@ def supported_maneuver_speed(yellow,guard,path,k,previous_speed,requested_speed)
     cap=max(0.,math.sqrt((BRAKE*reaction)**2+2*BRAKE*max(0.,support-margin))-BRAKE*reaction)
     limit=min(limit,cap)
     if limit<=crawl+1e-9:return crawl,'HORIZON_UNSUPPORTED'
-    speed=max(previous_speed,limit)
-    horizon=max(.40,speed*reaction+speed*speed/(2*BRAKE)+margin)
-    if horizon>support+1e-9:return crawl,'HORIZON_UNSUPPORTED'
-    # Raw observations must cover successive sections up to the front of
-    # the swept body, not just one or two distant yellow pixels.
-    ss=np.linspace(.35,horizon+FRONT_EXTENT,max(3,int(math.ceil((horizon+FRONT_EXTENT-.35)/.15))+1))
-    t=k*ss
-    x=ss if abs(k)<1e-8 else np.sin(t)/k
-    y=np.zeros_like(ss) if abs(k)<1e-8 else (1-np.cos(t))/k
-    dx=a[None,:,0]-x[:,None];dy=a[None,:,1]-y[:,None]
-    co=np.cos(t)[:,None];sn=np.sin(t)[:,None]
-    u=co*dx+sn*dy;v=-sn*dx+co*dy
-    local=np.abs(u)<=.18
-    for sign in (-1,1):
-        if np.any(np.count_nonzero(local&(sign*v>=.15)&(sign*v<=.85),axis=1)<4):
-            return crawl,'TWO_SIDED_SUPPORT_MISSING'
-    if yellow_arc_clearance(a,k,horizon,cap=.15,step=.025)<.055:
-        return crawl,'YELLOW_CONFLICT'
     forward=b[b[:,0]>=.05]
     if len(forward)<2 or forward[0,0]>.50:return crawl,'SUPPORT_UNKNOWN'
-    if swept_gap(guard.points,k,horizon,forward,lateral_pad=SAFETY_GAP+STEP) is not None:
-        return crawl,'OBSTACLE_CONFLICT'
-    return limit,'SUPPORTED_ARC'
+    # If the longest candidate lacks coverage, try only lower requested
+    # speeds, each with its own full braking horizon and the SAME margins.
+    # The previous command still bounds the speed used for every check.
+    candidates=[limit]+[q for q in (.75,.60) if crawl+1e-9<q<limit-1e-9]
+    for candidate in candidates:
+        speed=max(previous_speed,candidate)
+        horizon=max(.40,speed*reaction+speed*speed/(2*BRAKE)+margin)
+        if horizon>support+1e-9:return crawl,'HORIZON_UNSUPPORTED'
+        # Require raw observations on both sides at successive sections
+        # including the front extent, not just an isolated distant pixel.
+        ss=np.linspace(.35,horizon+FRONT_EXTENT,max(3,int(math.ceil((horizon+FRONT_EXTENT-.35)/.15))+1))
+        t=k*ss
+        x=ss if abs(k)<1e-8 else np.sin(t)/k
+        y=np.zeros_like(ss) if abs(k)<1e-8 else (1-np.cos(t))/k
+        dx=a[None,:,0]-x[:,None];dy=a[None,:,1]-y[:,None]
+        co=np.cos(t)[:,None];sn=np.sin(t)[:,None]
+        u=co*dx+sn*dy;v=-sn*dx+co*dy
+        local=np.abs(u)<=.18
+        # Only measured wide points can supply a farther road edge.
+        # Do not require two edges to be within the original near crop.
+        lateral_limit=1.50 if wide_support is not None else .85
+        if any(np.any(np.count_nonzero(local&(sign*v>=.15)&(sign*v<=lateral_limit),axis=1)<4) for sign in (-1,1)):
+            continue
+        if yellow_arc_clearance(a,k,horizon,cap=.15,step=.025)<.055:
+            return crawl,'YELLOW_CONFLICT'
+        if swept_gap(guard.points,k,horizon,forward,lateral_pad=SAFETY_GAP+STEP) is not None:
+            return crawl,'OBSTACLE_CONFLICT'
+        return candidate,'SUPPORTED_ARC' if candidate==limit else 'SUPPORTED_SHORTER_ARC'
+    return crawl,'TWO_SIDED_SUPPORT_MISSING'
 
 def lane_signature(yellow,fit):
     """Observed distances to BOTH outer boundaries, perpendicular to stripe.
@@ -407,7 +423,7 @@ class SingleTargetOvertakeTrial:
             self.front_proxy=float(p[:,0].max())+.55
         elif len(p)>=3 and self.front_proxy is not None:
             self.front_proxy=max(self.front_proxy,float(p[:,0].max())+.55)
-    def update(self,v,w,state,*,stamp,wide,follow,yellow,guard,age,delta,previous_speed,near=()):
+    def update(self,v,w,state,*,stamp,wide,follow,yellow,guard,age,delta,previous_speed,near=(),wide_yellow_support=None):
         raw_dt=.03 if self.last_stamp is None else (stamp-self.last_stamp)/1e9
         dt=max(0.,min(.10,raw_dt))
         self.last_stamp=stamp;self.path=None;self.completion_pending=False;self.recovery_pending=False;self.recovery_follow=None
@@ -668,7 +684,7 @@ class SingleTargetOvertakeTrial:
         # independent two-sided observation, clearance and braking checks.
         if raw_boundary:
             if self.target_count>1 and self.side_risk is not None and self.phase=='CHANGING':
-                speed,reason=supported_maneuver_speed(yellow,guard,self.path,k,previous_speed,speed)
+                speed,reason=supported_maneuver_speed(yellow,guard,self.path,k,previous_speed,speed,wide_support=wide_yellow_support)
                 self.crawl_relief_reasons[reason]=self.crawl_relief_reasons.get(reason,0)+1
                 self.crawl_relief_frames+=int(speed>.45+1e-9)
             else:

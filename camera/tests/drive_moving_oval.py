@@ -104,7 +104,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     boundary_mode=os.environ.get('TT02_BOUNDARY_CONTROL')=='1'
     if boundary_mode:
         if os.environ.get('TT02_VARIABLE_BRANCH')!='1':raise ValueError('yellow guard requires variable branch mode')
-        from yellow_envelope_control import YellowGuard,observed_points,visible_near_boundary
+        from yellow_envelope_control import YellowGuard,observed_points,visible_near_boundary,additional_wide_yellow_points
         yellow_guard=YellowGuard(refine=bool(direct_refine),speed6=speed6)
     if os.environ.get('TT02_VARIABLE_BRANCH')=='1':
         if not stage71 or meta.get('track',{}).get('model')!='track_variable_100m':raise ValueError('branch mode requires variable track Stage71')
@@ -275,7 +275,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     elif overtake_trial is not None:
                         v,w,state=overtake_trial.update(v,w,state,stamp=stamp,wide=wp,
                             follow=controller.follow_points,yellow=yellow,guard=lidar_guard,
-                            age=age_s,delta=delta_s,previous_speed=previous_speed,near=paths)
+                            age=age_s,delta=delta_s,previous_speed=previous_speed,near=paths,
+                            wide_yellow_support=(lambda:additional_wide_yellow_points(scales,wide.resolution)) if front_side_guard and do_wide else None)
                         if overtake_trial.recovery_follow is not None:
                             controller.follow_points=overtake_trial.recovery_follow
                         controller.trial_overtake_path=overtake_trial.path

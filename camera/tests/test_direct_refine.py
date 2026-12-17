@@ -551,6 +551,42 @@ class RefineTests(unittest.TestCase):
             self.assertEqual(supported_maneuver_speed(yellow,g,path,k,.46,.90)[0],.45)
             g.valid=True
 
+    def test_wide_yellow_support_only_from_actual_raster(self):
+        from yellow_envelope_control import yellow_points,additional_wide_yellow_points
+        res=.005
+        mask=np.zeros((700,600),np.uint8)
+        mask[490:650,100:102]=255  # measured y approximately +1.00m
+        mask[490:650,340:342]=255  # measured y approximately -.20m
+        scales=[{},dict(result=dict(yellow=mask))]
+        near=yellow_points(mask,res)
+        extra=additional_wide_yellow_points(scales,res)
+        self.assertTrue(len(near)>0 and np.all(np.abs(near[:,1])<=.85))
+        self.assertTrue(len(extra)>0 and np.all(extra[:,1]>.85))
+        self.assertTrue(np.all(extra[:,1]<1.05))
+        self.assertEqual(len(additional_wide_yellow_points(scales[:1],res)),0)
+        mask[:]=0
+        self.assertEqual(len(additional_wide_yellow_points(scales,res)),0)
+
+    def test_maneuver_wide_support_and_shorter_observed_braking_arc(self):
+        from single_target_overtake_trial import supported_maneuver_speed
+        from c1_follow_guard import C1FollowGuard
+        g=C1FollowGuard();g.valid=True
+        path=line(0.,0.,1.5)
+        near=line(-.30,.20,1.55)
+        far=line(1.05,.20,1.55)
+        self.assertEqual(supported_maneuver_speed(near,g,path,0.,.46,.90)[0],.45)
+        self.assertEqual(supported_maneuver_speed(near,g,path,0.,.46,.90,wide_support=lambda:far),(.90,'SUPPORTED_ARC'))
+        shortened=line(1.05,.20,.95)
+        v,reason=supported_maneuver_speed(near,g,path,0.,.46,.90,wide_support=lambda:shortened)
+        self.assertGreater(v,.45);self.assertLess(v,.90);self.assertEqual(reason,'SUPPORTED_SHORTER_ARC')
+        self.assertEqual(supported_maneuver_speed(near,g,path,0.,.90,.90,wide_support=lambda:shortened)[0],.45)
+        self.assertEqual(supported_maneuver_speed(near,g,path,0.,.46,.90,wide_support=lambda:np.empty((0,2)))[0],.45)
+        # New support must not suppress a real obstacle or original boundary.
+        g.points=np.array([[.80,0.]])
+        self.assertEqual(supported_maneuver_speed(near,g,path,0.,.46,.90,wide_support=lambda:far)[0],.45)
+        g.points=np.empty((0,2))
+        self.assertEqual(supported_maneuver_speed(np.vstack((near,line(.10,.20,1.55))),g,path,0.,.46,.90,wide_support=lambda:far)[0],.45)
+
     def test_aligned_multi_target_handoff_removes_unnecessary_crawl(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import aligned_base_handoff
