@@ -221,7 +221,7 @@ class SingleTargetOvertakeTrial:
     EGO_FACTOR=.80
     RETURN_FRONT_LIMIT=-REAR_EXTENT-.10-.15
     def __init__(self,target_count=1):
-        if target_count not in (1,2,3):raise ValueError('invalid scripted target count')
+        if target_count not in (1,2,3,10):raise ValueError('invalid scripted target count')
         self.target_count=target_count
         self.phase='FOLLOW';self.last_fit=None;self.path=None;self.last_stamp=None
         self.centered=0;self.started=0;self.changed=0;self.waited=0
