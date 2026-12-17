@@ -207,6 +207,19 @@ def fleet_evidence(root,names):
         sampled_target_pair_min_clearance_m=minimum if math.isfinite(minimum) else None,
         complete_samples=complete,all_target_lidars_healthy=healthy,per_target=details)
 
+def fleet_overtake_evidence(root,names):
+    path=root/'traffic_truth.csv.overtake.csv'
+    if not path.is_file():return dict(status='MISSING')
+    last={}
+    with path.open() as f:
+        for r in csv.DictReader(f):
+            if r['name'] in names:last[r['name']]=r
+    if set(last)!=set(names):return dict(status='INCOMPLETE')
+    details={n:{k:int(r[k]) for k in ('changes','returns','passes')} for n,r in last.items()}
+    return dict(status='RECORDED',lane_changes=sum(r['changes'] for r in details.values()),
+        returns=sum(r['returns'] for r in details.values()),station_passes=sum(r['passes'] for r in details.values()),
+        per_target=details)
+
 def evaluate(root):
     p=root/'traffic_fixture.json'
     if not p.is_file():return dict(status='BLOCKED',reason='missing moving target fixture')
@@ -226,12 +239,13 @@ def evaluate(root):
             and not run.get('error') and run.get('min_yellow_clearance_m',0)>0)
     if count==10:
         fleet=fleet_evidence(root,names)
+        maneuvers=fleet_overtake_evidence(root,names) if fixture.get('fleet_overtake') else dict(status='DISABLED')
         ok=bool(completed and safe and moving and fleet['status']=='PASS'
                 and run.get('lidar_scan_status')=='PASS' and not run.get('error')
                 and run.get('min_yellow_clearance_m',0)>0)
-        return dict(status='PASS' if ok else 'FAIL',target_count=count,scope='ten-target lidar-follow endurance; sampled clearance, not continuous certification',
+        return dict(status='PASS' if ok else 'FAIL',target_count=count,scope='ten-target lidar-follow/overtake endurance; sampled clearance, not continuous certification',
             completed_laps=min(r.get('completed_laps',0) for r in results),clearance_status='PASS' if safe else 'FAIL',
-            target_results=results,fleet=fleet,all_targets_overtaken=all_passed,termination=run.get('end'))
+            target_results=results,fleet=fleet,npc_maneuvers=maneuvers,all_targets_overtaken=all_passed,termination=run.get('end'))
     pace={k:v for k,v in results[0].items() if k.startswith('measured_') or k=='speed_window_s'}
     target=run.get('pace_target_kmh')
     pace_ok=bool(completed and all(r.get('aligned_pose_coverage') for r in results) and pace.get('measured_average_kmh',0.)>=target) if target is not None else None
@@ -250,3 +264,4 @@ def evaluate(root):
 if __name__=='__main__':
     root=Path(sys.argv[1]);r=evaluate(root)
     (root/'lap_evaluation.json').write_text(json.dumps(r,indent=2));print(json.dumps(r,indent=2))
+
