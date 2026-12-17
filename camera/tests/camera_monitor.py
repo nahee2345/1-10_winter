@@ -1,10 +1,13 @@
 """Local camera-only monitoring server. Encoding runs outside control process."""
 import argparse,base64,json,signal,threading,time,sys,traceback
+from urllib.parse import urlsplit,parse_qs
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import cv2,numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 from camera_monitor_io import CameraReader
+from camera_monitor_track import TrackReader
+frame_file=None;track_reader=None
 lock=threading.Lock();stop=threading.Event();latest=None;latest_original=None;worker_error=None
 COLORS={"current_match":(120,230,100),"left":(240,170,70),"right":(200,110,240),"unknown":(220,220,220)}
 def overlay(img,white,yellow,paths,selected,res,k):
@@ -61,15 +64,19 @@ def supervise(path,fps):
         else:break
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path=="/":
+        request=urlsplit(self.path)
+        if request.path=="/":
             data=Path(__file__).with_name("camera_monitor.html").read_bytes();typ="text/html; charset=utf-8"
-        elif self.path=="/health":
+        elif request.path=="/health":
             with lock:err=worker_error
-            data=json.dumps(dict(server="ok",worker_error=err)).encode();typ="application/json"
-        elif self.path=="/original":
+            data=json.dumps(dict(server="ok",worker_error=err,frame_file=frame_file)).encode();typ="application/json"
+        elif request.path=="/track":
+            known=parse_qs(request.query).get('run',[''])[0]
+            data=json.dumps(track_reader.snapshot(known),separators=(",",":"),allow_nan=False).encode();typ="application/json"
+        elif request.path=="/original":
             with lock:value=latest_original
             data=value[0] if value and time.monotonic()-value[1]<.75 else b"{}";typ="application/json"
-        elif self.path=="/frame":
+        elif request.path=="/frame":
             with lock:value=latest
             data=value[0] if value and time.monotonic()-value[1]<.75 else b"{}";typ="application/json"
         else:self.send_error(404);return
@@ -79,7 +86,10 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:pass
     def log_message(self,*args):pass
 def main():
-    p=argparse.ArgumentParser();p.add_argument("file");p.add_argument("--fps",type=int,default=60);a=p.parse_args()
+    global frame_file,track_reader
+    p=argparse.ArgumentParser();p.add_argument("file");p.add_argument("--active-file");p.add_argument("--fps",type=int,default=60);a=p.parse_args()
+    frame_file=str(Path(a.file).resolve())
+    track_reader=TrackReader(a.active_file,Path(__file__).resolve().parents[2]/"gpu_results")
     if not 1<=a.fps<=60:p.error("fps must be 1..60")
     server=ThreadingHTTPServer(("127.0.0.1",8765),Handler);server.timeout=.2
     signal.signal(signal.SIGTERM,lambda *_:stop.set());signal.signal(signal.SIGINT,lambda *_:stop.set())
@@ -89,3 +99,4 @@ def main():
         while not stop.is_set():server.handle_request()
     finally:stop.set();server.server_close();t.join(timeout=2)
 if __name__=="__main__":main()
+
