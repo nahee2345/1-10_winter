@@ -108,6 +108,55 @@ def straight_pace_geometry(paths,wide_paths):
 def straight_pace_support(paths,wide_paths):
     return straight_pace_geometry(paths,wide_paths) is not None
 
+def supported_pace_horizon(points,paths,wide_paths,previous_speed):
+    """Extra optional pace eligibility, not a braking or visibility verdict.
+
+    Bound the next command by the Stage71 maximum pace acceleration (2.5
+    m/s^2 over the permitted 150 ms update) plus a conservative full
+    reaction/brake envelope. Use only the current uniquely matched camera
+    stripe; insufficient support, nearby rear risk or any swept conflict
+    keeps baseline pace. The actual final command still uses ALL returns.
+    """
+    if previous_speed is None or not math.isfinite(previous_speed) or not 0.<=previous_speed<=11./3.6+1e-6:
+        return False,'SPEED_UNKNOWN'
+    from moving_camera_control import candidates,matched_wide,CAMERA_X,MAX_K
+    p=np.asarray(points,float).reshape(-1,2)
+    if not np.isfinite(p).all():return False,'INVALID_POINTS'
+    if np.any((p[:,0]<-REAR_EXTENT)&(np.linalg.norm(p,axis=1)<=1.5)):
+        return False,'NEAR_REAR'
+    next_speed=min(11./3.6,previous_speed+2.5*.15)
+    horizon=max(.65,next_speed*(REACTION+.15)+next_speed**2/(2*BRAKE)+SAFETY_GAP+STOP_MARGIN+PAD+STEP)
+    pool=[a for a in candidates(paths) if abs(a[0,1])<=.15]
+    if len(pool)!=1:return False,'PATH_UNKNOWN'
+    a=pool[0];b=matched_wide(a,wide_paths)
+    if b is None or len(b)<8:return False,'PATH_UNKNOWN'
+    b=b+[CAMERA_X,0.]
+    a=a+[CAMERA_X,0.]
+    if not .05<=b[0,0]<=.50 or abs(b[0,1])>.15 or np.any(np.diff(b[:,0])<-.025):
+        return False,'PATH_UNKNOWN'
+    if np.min(np.linalg.norm(b-a[-1],axis=1))>.075:
+        return False,'NEAR_WIDE_DISAGREE'
+    ds=np.linalg.norm(np.diff(b,axis=0),axis=1)
+    if np.max(ds)>.20:return False,'PATH_DISCONTINUITY'
+    b=b[np.r_[True,ds>1e-6]]
+    if len(b)<8:return False,'PATH_UNKNOWN'
+    ds=np.linalg.norm(np.diff(np.vstack(([0.,0.],b)),axis=0),axis=1)
+    dist=np.r_[0.,np.cumsum(ds)]
+    if dist[-1]<horizon+.05:return False,'HORIZON_UNSUPPORTED'
+    # Reject discontinuous lateral reversals and impossible path headings.
+    angles=np.arctan2(np.diff(b[:,1]),np.diff(b[:,0]))
+    if np.any(np.abs(np.diff(np.unwrap(angles)))>.30):return False,'PATH_DISCONTINUITY'
+    guide=np.vstack(([0.,0.],b))
+    # A conservative short current steering hypothesis plus the observed
+    # guide. Never extrapolate a missing stripe to permit a speed increment.
+    x=float(np.interp(.55,dist,guide[:,0]));y=float(np.interp(.55,dist,guide[:,1]))
+    if x<=.20 or abs(y)>.35:return False,'PATH_UNKNOWN'
+    k=2*y/max(x*x+y*y,1e-9)
+    if abs(k)>MAX_K:return False,'PATH_UNKNOWN'
+    if swept_gap(p,k,horizon,b,lateral_pad=SAFETY_GAP+STEP+.035) is not None:
+        return False,'HORIZON_CONFLICT'
+    return True,'OBSERVED_HORIZON_NONCONFLICTING'
+
 class PaceEligibility:
     """Opt-in speed increment gate; absence of returns never certifies rear safety.
     Keep the proven baseline near observed traffic, during maneuvers and
@@ -116,12 +165,13 @@ class PaceEligibility:
     def __init__(self):
         self.enabled_frames=0;self.blocked_frames=0
         self.reason_counts={};self.lateral_ignored_frames=0;self.parallel_side_ignored_frames=0
+        self.horizon_ignored_frames=0;self.horizon_reason_counts={}
         self.reset_observation()
     def reset_observation(self):
         # Drop eligibility after a fault, but retain whole-run evidence.
         self.quiet_since=None;self.last_stamp=None;self.last_seq=None;self.scans=0
         self.reason='WAIT'
-    def update(self,stamp,guard,age,delta,phase,paths=(),wide_paths=()):
+    def update(self,stamp,guard,age,delta,phase,paths=(),wide_paths=(),*,previous_speed=None):
         fresh=guard.valid and 0<=age<=.15 and -.10<=delta<=.15
         continuous=self.last_stamp is None or 0<stamp-self.last_stamp<=150_000_000
         self.last_stamp=stamp
@@ -154,6 +204,14 @@ class PaceEligibility:
                         if (baseline|parallel).all():
                             close=False;self.lateral_ignored_frames+=1
                             self.parallel_side_ignored_frames+=int(np.any(parallel&~baseline))
+                if close and previous_speed is not None:
+                    # A return outside a supported near-term braking envelope
+                    # need not disable the optional camera pace profile.
+                    # This does NOT bypass any final braking or side-risk gate.
+                    clear,reason=supported_pace_horizon(points,paths,wide_paths,previous_speed)
+                    self.horizon_reason_counts[reason]=self.horizon_reason_counts.get(reason,0)+1
+                    if clear:
+                        close=False;self.horizon_ignored_frames+=1
         if not fresh or not continuous or phase!='FOLLOW' or close:
             self.quiet_since=None;self.last_seq=None;self.scans=0
             self.reason='SENSOR' if not fresh or not continuous else 'MANEUVER' if phase!='FOLLOW' else 'OBSERVED_TRAFFIC'

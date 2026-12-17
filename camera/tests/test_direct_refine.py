@@ -941,6 +941,44 @@ class RefineTests(unittest.TestCase):
             self.assertFalse(gate.update(880_000_000,g,.04,.04,'FOLLOW',paths,[guide(1.5)]))
             gate.reset_observation()
             self.assertEqual(gate.parallel_side_ignored_frames,41)
+    def test_pace_horizon_allows_only_supported_nonconflicting_returns(self):
+        from c1_follow_guard import C1FollowGuard,PaceEligibility,supported_pace_horizon
+        def guide(end,bend=False):
+            x=np.linspace(.18,end,100)
+            y=.13*x*x if bend else np.zeros_like(x)
+            return dict(points_xy_m=np.column_stack((x,y)).tolist(),length_m=float(end-.18))
+        paths=[guide(.95)];wide=[guide(3.2)]
+        g=C1FollowGuard();g.valid=True;gate=PaceEligibility()
+        g.points=np.array([[3.3,0.]])
+        for i in range(41):
+            g.seq=i//5+1
+            result=gate.update(i*20_000_000,g,.04,.04,'FOLLOW',paths,wide,previous_speed=1.2)
+        self.assertTrue(result)
+        self.assertEqual(gate.horizon_ignored_frames,41)
+        # A distant target becomes a veto as the current speed increases.
+        self.assertFalse(gate.update(820_000_000,g,.04,.04,'FOLLOW',paths,wide,previous_speed=2.5))
+        self.assertEqual(gate.horizon_reason_counts['HORIZON_UNSUPPORTED'],1)
+        # Front emergency, immediate side risk and close rear retain vetoes.
+        for i,point in enumerate(((.48,0.),(.20,.17),(-.3,.4)),42):
+            g.points=np.array([point])
+            self.assertFalse(gate.update(i*20_000_000,g,.04,.04,'FOLLOW',paths,wide,previous_speed=1.2))
+        self.assertEqual(g.apply(1.67,0.,'TRACKING',.04,.04,previous_speed=1.67)[0],1.67)
+        g.points=np.array([[.48,0.]])
+        self.assertEqual(g.apply(1.67,0.,'TRACKING',.04,.04,previous_speed=1.67),(0.,0.,'LIDAR_OBSTACLE_STOP'))
+        g.points=np.array([[.20,.17]])
+        self.assertEqual(g.apply(1.67,0.,'TRACKING',.04,.04,previous_speed=1.67),(0.,0.,'LIDAR_OBSTACLE_STOP'))
+        g.points=np.array([[3.3,0.]])
+        for w in ([guide(1.5)],wide+wide):
+            self.assertFalse(supported_pace_horizon(g.points,paths,w,1.2)[0])
+        self.assertFalse(gate.update(900_000_000,g,.18,.04,'FOLLOW',paths,wide,previous_speed=1.2))
+        self.assertFalse(gate.update(920_000_000,g,.04,.04,'CHANGING',paths,wide,previous_speed=1.2))
+        gate.reset_observation()
+        self.assertEqual(gate.horizon_ignored_frames,41)
+        # A turn must use observed curved geometry, not a straight-only rule.
+        curved=[guide(.95,True)];curved_wide=[guide(3.2,True)]
+        self.assertTrue(supported_pace_horizon(np.array([[.7,-.6]]),curved,curved_wide,.7)[0])
+        self.assertFalse(supported_pace_horizon(np.array([[.7,.1]]),curved,curved_wide,.7)[0])
+        self.assertFalse(supported_pace_horizon(np.array([[.7,-.6],[.7,.1]]),curved,curved_wide,.7)[0])
     def test_speed6_requires_fresh_quiet_observation(self):
         from c1_follow_guard import C1FollowGuard,PaceEligibility
         g=C1FollowGuard();g.valid=True
