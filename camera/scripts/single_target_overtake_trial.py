@@ -8,6 +8,7 @@ from stage60_camera_control import CAMERA_X,MAX_K,command as camera_command
 from c1_follow_guard import swept_gap,MAX_AGE
 from c1_core import FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
 from yellow_envelope_control import clearance as yellow_arc_clearance, X_MIN, X_MAX, HALF_WIDTH
+from road_side_risk import SideRiskMemory
 
 def straight_fit(a,min_end=1.70):
     a=np.asarray(a,dtype=float)
@@ -220,9 +221,10 @@ class SingleTargetOvertakeTrial:
     TARGET_MAX=1.0
     EGO_FACTOR=.80
     RETURN_FRONT_LIMIT=-REAR_EXTENT-.10-.15
-    def __init__(self,target_count=1):
+    def __init__(self,target_count=1,*,front_side_guard=False):
         if target_count not in (1,2,3):raise ValueError('invalid scripted target count')
         self.target_count=target_count
+        self.side_risk=SideRiskMemory() if front_side_guard else None
         self.phase='FOLLOW';self.last_fit=None;self.path=None;self.last_stamp=None
         self.centered=0;self.started=0;self.changed=0;self.waited=0
         self.reason='FOLLOW';self.commanded_frames=0
@@ -241,7 +243,10 @@ class SingleTargetOvertakeTrial:
         self.front_trigger_frames=0;self.candidate_generated=0;self.no_front_frames=0;self.no_adjacent_frames=0
         self.blocked_since=None;self.retry_after=0;self.blocked_aborts=0
         self.candidate_rejection=None;self.candidate_yellow_clearance=None;self.candidate_obstacle_clearance=None
+    def note_side_sensor_loss(self,stamp):
+        if self.side_risk is not None:self.side_risk.invalidate(stamp)
     def pause_for_sensor_loss(self):
+        self.note_side_sensor_loss(self.last_stamp or 0)
         # The next command must come from freshly validated ordinary camera
         # control, never a stale transition or an interrupted completion.
         if self.phase not in ('FOLLOW','MERGE_FOLLOW'):
@@ -361,6 +366,9 @@ class SingleTargetOvertakeTrial:
                 self.pending_signature=None;self.recovery_time=0.;self.merge_clear_time=0.
                 return self.wait('STALE_SCAN')
             return v,w,state
+        if self.side_risk is not None and self.phase in ('FOLLOW','PREPARE') and self.side_risk.last_seq!=guard.seq:
+            current=straight_fit(follow) if follow is not None and state=='TRACKING' else None
+            self.side_risk.observe(guard.seq,stamp,guard.points,yellow,current)
         if raw_dt>.15 or raw_dt<0:
             self.centered_time=0.;self.prepared=0.;self.front_proxy=None;self.side_scans=0
             self.pending_signature=None;self.recovery_time=0.;self.merge_clear_time=0.
@@ -458,17 +466,19 @@ class SingleTargetOvertakeTrial:
                 self.phase='FOLLOW';self.prepared=0
                 return v,w,state
             self.front_trigger_frames+=1
-            options=[]
+            options=[];side_veto=None
             for fit in fits:
                 d=fit[0]-current[0]
                 if not adjacent_available(fit,current,yellow,guard):continue
+                if self.side_risk is not None and self.side_risk.blocked(d,stamp):
+                    side_veto=self.side_risk.reason;continue
                 path=transition(*fit)
                 if self.safe(path,yellow,guard):
                     options.append((abs(abs(d)-.45),fit,path,d))
             if not options:
                 self.phase='FOLLOW';self.prepared=0
                 self.no_adjacent_frames+=1
-                self.reason='NO_OBSERVED_SAFE_ADJACENT_GUIDE';return v,w,state
+                self.reason=side_veto or 'NO_OBSERVED_SAFE_ADJACENT_GUIDE';return v,w,state
             options.sort(key=lambda item:item[0])
             _,fit,plan,d=options[0]
             if previous_speed>self.ENTRY_SPEED or preparing:
@@ -480,6 +490,7 @@ class SingleTargetOvertakeTrial:
                 if self.prepared<self.prepare_required:
                     cap=min(v,self.ENTRY_SPEED);return cap,cap*w/v,state
             self.candidate_generated+=1
+            if self.side_risk is not None:self.side_risk.active_seq=None
             self.last_fit=fit;self.path=plan
             self.target_signature=lane_signature(yellow,fit);self.pending_signature=None
             self.side=1 if d>0 else -1;self.spacing=abs(d)
@@ -502,6 +513,8 @@ class SingleTargetOvertakeTrial:
             if not options:
                 return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'TARGET_GUIDE_LOST')
             fit=options[0]
+            if self.side_risk is not None and self.phase=='CHANGING' and self.side_risk.current_target_conflict(guard.points,yellow,fit,guard.seq):
+                return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'TARGET_SIDE_OBSERVED_OR_UNKNOWN_RISK')
             path=transition(*fit,horizon=local[1] if local is not None else .90 if short else 1.65)
             if not self.safe(path,yellow,guard,required=1):
                 if self.phase=='PASSING':
@@ -631,4 +644,5 @@ class SingleTargetOvertakeTrial:
             experimental_blocked_aborts=self.blocked_aborts,experimental_maneuver_aborts=self.handoff_aborts,experimental_merge_entries=self.merge_entries,experimental_merge_follow_frames=self.merge_follow_frames,
             experimental_merge_wait_frames=self.merge_wait_frames,experimental_merge_rearmed=self.merge_released,
             return_progress_source='SIDE_SCAN_AND_UNVERIFIED_COMMAND_PROXY' if self.target_count==1 else 'DISABLED_MULTI_TARGET',
-            return_allowed=False)
+            return_allowed=False,front_side_guard_profile=self.side_risk is not None,
+            **(self.side_risk.evidence() if self.side_risk is not None else {}))
