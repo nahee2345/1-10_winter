@@ -14,12 +14,12 @@ HALF_WIDTH=.12
 MARGIN=.012  # includes raster sampling allowance; independent of trial supervisor
 TARGET=.025
 
-def yellow_points(mask,res):
+def yellow_points(mask,res,*,max_forward=None,max_lateral=.85):
     # At 1cm spacing, retain occupancy from each small cell. INTER_AREA
     # averages integer-sized cells; for binary 255 masks, one pixel survives.
     stride=max(1,round(.01/res))
     h,w=mask.shape
-    r0=max(0,h-int(math.ceil(1.45/res)))
+    r0=max(0,h-int(math.ceil((1.45 if max_forward is None else max_forward)/res)))
     a=mask[r0:,:]
     hh=(a.shape[0]//stride)*stride;ww=(w//stride)*stride
     if not hh or not ww:return np.empty((0,2))
@@ -27,7 +27,7 @@ def yellow_points(mask,res):
     r,c=np.nonzero(occupied)
     x=(h-r0-(r+.5)*stride)*res+CAMERA_X
     y=(w/2-(c+.5)*stride)*res
-    take=(x<=1.55)&(np.abs(y)<=.85)
+    take=(x<=(1.55 if max_forward is None else max_forward))&(np.abs(y)<=max_lateral)
     return np.column_stack((x[take],y[take]))
 
 def observed_points(scales,near_res,wide_res):
