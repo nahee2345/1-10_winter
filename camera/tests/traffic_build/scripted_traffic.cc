@@ -6,7 +6,12 @@
 #include <gz/sim/Model.hh>
 #include <gz/sim/World.hh>
 #include <gz/math/Pose3.hh>
-#include "traffic_scheduler.hh"
+#include <mutex>
+#include <map>
+#include <functional>
+#include <gz/transport/Node.hh>
+#include <gz/msgs/laserscan.pb.h>
+#include "traffic_follow.hh"
 namespace tt02 {
 class ScriptedTraffic : public gz::sim::System,
  public gz::sim::ISystemConfigure, public gz::sim::ISystemPreUpdate {
@@ -14,7 +19,17 @@ class ScriptedTraffic : public gz::sim::System,
  struct SpeedProfile {double initial,hold,ramp,cruise;};
  std::vector<SpeedProfile> profiles;
  gz::sim::Entity world{gz::sim::kNullEntity};
- std::ofstream truth;
+ struct Scan {
+   double stamp=-1.,angle=0.,step=0.;
+   bool valid=false;
+   std::vector<double> ranges;
+ };
+ std::mutex scanMutex;
+ std::map<std::string,Scan> scans;
+ gz::transport::Node node;
+ std::vector<double> scanStamp,gaps,command,scanAge;
+ std::vector<bool> valid;
+ std::ofstream truth, lidarTruth;
  double last=-1,logAt=-1,start=-1;
  public:
  void Configure(const gz::sim::Entity &e,const std::shared_ptr<const sdf::Element> &cfg,
@@ -36,20 +51,50 @@ class ScriptedTraffic : public gz::sim::System,
      }
      profiles.push_back(profile);
    }
-   if(targets.empty()||targets.size()>3)throw std::runtime_error("expected one to three targets");
-   if(targets.size()>1)advance_traffic(targets,0.);
+   if(targets.empty()||targets.size()>10)throw std::runtime_error("expected one to ten targets");
+   advance_fleet(targets,0.);
+   scanStamp.assign(targets.size(),-1.);gaps.assign(targets.size(),0.);
+   command.assign(targets.size(),0.);scanAge.assign(targets.size(),-1.);
+   valid.assign(targets.size(),false);
+   for(const auto &t:targets){
+     const auto name=t.name;
+     std::function<void(const gz::msgs::LaserScan&)> cb=[this,name](const gz::msgs::LaserScan &msg){
+       Scan s; s.stamp=msg.header().stamp().sec()+msg.header().stamp().nsec()*1e-9;
+       s.angle=msg.angle_min();s.step=msg.angle_step();
+       s.ranges.assign(msg.ranges().begin(),msg.ranges().end());
+       s.valid=msg.has_header()&&msg.header().has_stamp()&&msg.count()==500&&s.ranges.size()==500&&std::isfinite(s.angle)&&std::isfinite(s.step)&&s.step>0.
+           &&std::none_of(s.ranges.begin(),s.ranges.end(),[](double r){return std::isnan(r)||r<0.;});
+       std::lock_guard<std::mutex> lock(scanMutex);scans[name]=std::move(s);
+     };
+     if(!node.Subscribe("/traffic/"+name+"/scan",cb))
+       throw std::runtime_error("traffic lidar subscription failed: "+name);
+   }
    truth.open(cfg->Get<std::string>("truth"));
    if(!truth)throw std::runtime_error("cannot open truth");
    truth<<"sim_s,name,station_m,x,y,yaw_rad,speed_mps,center_station_m\n";
+   auto path=cfg->Get<std::string>("truth");
+   lidarTruth.open(path+".lidar.csv");
+   if(!lidarTruth)throw std::runtime_error("cannot open lidar truth");
+   lidarTruth<<"sim_s,name,scan_valid,scan_age_s,gap_m,nominal_mps,lidar_cap_mps,actual_mps\n";
  }
  void PreUpdate(const gz::sim::UpdateInfo &info,gz::sim::EntityComponentManager &ecm) override {
    if(info.paused||targets.empty())return;
    const double now=std::chrono::duration<double>(info.simTime).count();
-   if(last>=0&&now<last){for(auto &t:targets)t.s=t.initial;last=-1;logAt=-1;start=-1;}
+   if(last>=0&&now<last){for(auto &t:targets)t.s=t.initial;last=-1;logAt=-1;start=-1;std::fill(scanStamp.begin(),scanStamp.end(),-1.);std::fill(valid.begin(),valid.end(),false);std::fill(command.begin(),command.end(),0.);std::lock_guard<std::mutex> lock(scanMutex);scans.clear();}
    if(last>=0&&now-last<.01)return;
    const double dt=last<0?0.:now-last;last=now;
    if(start<0)start=now;
-   std::array<double,3> total{};
+   std::vector<double> total(targets.size()),nominal(targets.size()),cap(targets.size());
+   for(size_t i=0;i<targets.size();++i){
+     Scan scan;
+     {std::lock_guard<std::mutex> lock(scanMutex);
+      auto it=scans.find(targets[i].name);if(it!=scans.end())scan=it->second;}
+     if(scan.stamp!=scanStamp[i]||scan.valid!=valid[i]){
+       scanStamp[i]=scan.stamp;valid[i]=scan.valid;
+       gaps[i]=scan.valid?scan_gap(targets[i],scan.ranges,scan.angle,scan.step):0.;
+     }
+     scanAge[i]=now-scanStamp[i];
+   }
    // Subdivide even if the simulation advances by an unusually large step.
    for(double rem=dt;rem>1e-9;){
      double step=std::min(rem,.01);rem-=step;
@@ -57,9 +102,13 @@ class ScriptedTraffic : public gz::sim::System,
      for(size_t i=0;i<targets.size();++i){
        const auto &p=profiles[i];
        const double f=p.ramp>0.?std::clamp((elapsed-p.hold)/p.ramp,0.,1.):1.;
-       targets[i].speed=p.initial+(p.cruise-p.initial)*f;
+       nominal[i]=p.initial+(p.cruise-p.initial)*f;
+       cap[i]=follow_cap(nominal[i],gaps[i],scanAge[i],valid[i]);
+       // Slow immediately when required, but recover speed gradually.
+       command[i]=std::min(cap[i],command[i]+1.2*step);
+       targets[i].speed=command[i];
      }
-     auto ds=targets.size()==1 ? std::array<double,3>{targets[0].speed*step,0.,0.} : advance_traffic(targets,step);
+     auto ds=advance_fleet(targets,step);
      for(size_t i=0;i<targets.size();++i){auto &t=targets[i];t.s=Route::wrap(t.s+ds[i],t.route.length());total[i]+=ds[i];}
    }
    gz::sim::World w(world);const bool log=logAt<0||now-logAt>=.1;
@@ -68,9 +117,10 @@ class ScriptedTraffic : public gz::sim::System,
      auto entity=w.ModelByName(ecm,t.name);
      if(entity==gz::sim::kNullEntity)continue;
      gz::sim::Model(entity).SetWorldPoseCmd(ecm,gz::math::Pose3d(p.x,p.y,0,0,0,p.yaw));
+     if(log)lidarTruth<<now<<','<<t.name<<','<<(valid[i]&&scanAge[i]>=-.02&&scanAge[i]<=.35)<<','<<scanAge[i]<<','<<gaps[i]<<','<<nominal[i]<<','<<cap[i]<<','<<(dt>0?total[i]/dt:0)<<'\n';
      if(log)truth<<now<<','<<t.name<<','<<t.s<<','<<p.x<<','<<p.y<<','<<p.yaw<<','<<(dt>0?total[i]/dt:0)<<','<<p.c<<'\n';
    }
-   if(log){logAt=now;truth.flush();}
+   if(log){logAt=now;truth.flush();lidarTruth.flush();}
  }
 };
 }
