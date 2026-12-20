@@ -1,5 +1,5 @@
 """Live camera-only drive trial with timestamp and command evidence."""
-import argparse,ctypes as C,csv,json,sys,time,os,faulthandler
+import argparse,ctypes as C,csv,json,sys,time,os,faulthandler,traceback
 faulthandler.enable()
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
@@ -110,6 +110,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         pose=(C.c_double*3)();pose_times=(C.c_int64*2)()
     rgb=np.empty((1200,1920,3),np.uint8);info=(C.c_int64*4)()
     last=0;start_stamp=None;started=time.monotonic();last_frame=started;count=0;good=0;loss=0
+    wall_limit_s=450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120
+    if stage71 and os.environ.get('TT02_REQUIRED_LAPS')=='10':
+        wall_limit_s=max(wall_limit_s,3*seconds)
+    print('TRIAL_LIMITS', 'required_laps',os.environ.get('TT02_REQUIRED_LAPS','2'),'simulation_seconds',seconds,'wall_seconds',wall_limit_s,flush=True)
     end='WALL_TIMEOUT';last_wide=None;log=root/'perception.csv';error=None
     pose_wait_since=None;pose_wait_events=0;pose_recovered=0;pose_wait_max_s=0.
     last_loss_snapshot={};last_pose_watchdog=None
@@ -120,7 +124,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
             writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason','yellow_guard_ms','receiver_arrival_estimate_ns','straight_error_cap_mps','straight_predicted_offset_m','branch_reason','merge_reseed_reason','pre_yellow_speed_mps','pre_lidar_speed_mps','lidar_reason','lidar_gap_m','lidar_cap_mps','lidar_age_ms','overtake_phase','overtake_reason','return_front_proxy_m','pace_gate_reason','pace_eligible'])
-            while time.monotonic()-started<(450 if accuracy or stage66 or baseline or stage67 or stage68 or stage69 or stage70 or stage71 else 120):
+            while time.monotonic()-started<wall_limit_s:
                 if monitor is not None:
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
                     gate_status=pose_gate.update(time.monotonic(),bool(ready),pose_times[1],pose_times[0]) if count else ('READY' if ready and 0<=pose_times[1]<=150_000_000 else 'WAIT')
@@ -314,7 +318,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 if overtake_trial is not None:
                     key=(overtake_trial.phase,overtake_trial.reason,state)
                     if key!=last_maneuver_log:
-                        print('maneuver_event',count,*key,'speed',v,'fit',overtake_trial.last_fit,'yellow_arc_clearance',overtake_trial.guard_clearance,flush=True)
+                        print('maneuver_event',count,*key,'speed',v,'fit',overtake_trial.last_fit,'yellow_arc_clearance',overtake_trial.guard_clearance,'front_gap',getattr(lidar_guard,'gap',None),'candidate_rejection',getattr(overtake_trial,'candidate_rejection',None),'candidate_yellow_clearance',getattr(overtake_trial,'candidate_yellow_clearance',None),'candidate_obstacle_clearance',getattr(overtake_trial,'candidate_obstacle_clearance',None),flush=True)
                         last_maneuver_log=key
                 if count%(120 if fast_path else 30)==1:
                     mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
@@ -346,13 +350,14 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         oom=isinstance(exc,proj.cp.cuda.memory.OutOfMemoryError) or (isinstance(exc,proj.cp.cuda.runtime.CUDARuntimeError) and getattr(exc,'status',None)==2)
         end='GPU_OOM' if oom else 'CONTROLLER_ERROR'
         print(error,file=sys.stderr,flush=True)
+        traceback.print_exc()
     finally:
         output_end=time.monotonic_ns()
         if traffic_scan_log is not None:traffic_scan_log.close()
         if lidar_stats is not None:lib.bridge_lidar_stats(handle,lidar_stats)
         for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
         observer.close();lib.bridge_close(handle);proc.close()
-    result=dict(end=end,error=error,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage71' if stage71 else 'stage70' if stage70 else 'stage69' if stage69 else 'stage68' if stage68 else ('stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')))),corner_target_kmh=7. if stage67 or stage68 or stage69 or stage70 or stage71 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_c1_follow_brake_experimental' if lidar_control else ('camera_control_c1_monitor_only' if lidar_enabled else 'camera_only_experimental_moving_trial'),full_lap_verified=False)
+    result=dict(end=end,error=error,wall_limit_s=wall_limit_s,wall_elapsed_s=output_end/1e9-started,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage71' if stage71 else 'stage70' if stage70 else 'stage69' if stage69 else 'stage68' if stage68 else ('stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')))),corner_target_kmh=7. if stage67 or stage68 or stage69 or stage70 or stage71 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_c1_follow_brake_experimental' if lidar_control else ('camera_control_c1_monitor_only' if lidar_enabled else 'camera_only_experimental_moving_trial'),full_lap_verified=False)
     if lidar_stats is not None:
         n,bad,sim_ns,wall_ns,gap,age=map(int,lidar_stats)
         sim_hz=(n-1)*1e9/sim_ns if n>1 and sim_ns>0 else None
