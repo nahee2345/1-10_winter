@@ -231,9 +231,13 @@ class SingleTargetOvertakeTrial:
     # Lateral maneuver speed is determined by predicted corridor clearance.
     ENTRY_SPEED=1.65
     CHANGE_SPEED=1.65
-    CLOSE_ENTRY_SPEED=.55 # 1.98 km/h, simulation only
-    CLOSE_ENTRY_GAP=.50
+    # Restore the pre-close-entry trial threshold after the clearance failure.
+    # Close returns still qualify for the separate forward-only gap-opening policy.
+    FLEET_ENTRY_GAP=.85
+    STALL_WAIT_NS=5_000_000_000
+    STALL_FRONT_MAX=1.65
     GAP_OPEN_SPEED=.10
+    GAP_OPEN_DECEL=.80
     GAP_OPEN_LIMIT_NS=2_500_000_000
     TARGET_MAX=1.0
     EGO_FACTOR=.80
@@ -251,6 +255,8 @@ class SingleTargetOvertakeTrial:
         self.gap_open_since=None;self.gap_open_retry_after=0
         self.gap_open_frames=0;self.gap_open_attempts=0;self.gap_open_timeouts=0;self.gap_open_to_change=0
         self.entry_front_gap=None
+        self.stall_since=None;self.stall_elapsed_s=0.;self.stall_adjacent=False
+        self.stall_qualified_frames=0;self.stall_max_s=0.;self.command_arc_clearance=None;self.arc_blocked_frames=0
         self.centered_time=0.;self.completion_pending=False;self.completion_checks=0
         self.merge_entries=0;self.merge_follow_frames=0;self.merge_wait_frames=0
         self.merge_clear_time=0.;self.merge_released=0
@@ -270,16 +276,51 @@ class SingleTargetOvertakeTrial:
         if current is None and self.target_count==10 and previous_speed<=.80 and abs(k)<=.35:
             current=straight_fit(follow,min_end=.90)
         return current
-    def gap_open(self,v,w,state,stamp):
+    def reset_stall(self):
+        self.stall_since=None;self.stall_elapsed_s=0.;self.stall_adjacent=False
+        self.gap_open_since=None
+    def observe_stall(self,v,w,state,stamp,follow,wide,yellow,guard):
+        """Observe a blocked current corridor and a parallel adjacent stripe.
+        Short current observations can authorize deceleration only, not steering.
+        No lead speed/identity or rear clearance is inferred from missing returns.
+        """
+        if self.target_count!=10 or state!='TRACKING' or v<=0 or follow is None:
+            self.reset_stall();return None
+        k=w/v
+        gap=observed_front_conflict(guard,follow,k)
+        if gap is None or not 0.<=gap<=self.STALL_FRONT_MAX:
+            self.reset_stall();return None
+        self.entry_front_gap=gap
+        current=straight_fit(follow)
+        if current is None and abs(k)<=.35:current=straight_fit(follow,min_end=.90)
+        if current is None or abs(current[0])>.10 or abs(current[1])>.15 or not entry_curvature_allowed(follow,k):
+            self.reset_stall();return None
+        # Parallel stripes with both boundaries currently supported; do not
+        # request a gap at a narrowing, junction or unobserved adjacent corridor.
+        pool=guides(wide)
+        if lane_signature(yellow,current) is None or not any(adjacent_available(q,current,yellow,guard) for q in pool):
+            self.reset_stall();return pool
+        self.stall_adjacent=True
+        if self.stall_since is None:self.stall_since=stamp
+        self.stall_elapsed_s=(stamp-self.stall_since)/1e9
+        self.stall_max_s=max(self.stall_max_s,self.stall_elapsed_s)
+        self.stall_qualified_frames+=1
+        return pool
+    def gap_open(self,v,w,state,stamp,previous_speed,dt):
+        if not self.stall_adjacent:return v,w,state
+        if self.gap_open_since is None and self.stall_elapsed_s<self.STALL_WAIT_NS/1e9:
+            self.reason='FOLLOW_WAIT_CLEARANCE_5S';return v,w,state
         if stamp<self.gap_open_retry_after:
             self.reason='GAP_OPEN_COOLDOWN';return v,w,state
         if self.gap_open_since is None:
             self.gap_open_since=stamp;self.gap_open_attempts+=1
         if stamp-self.gap_open_since>=self.GAP_OPEN_LIMIT_NS:
-            self.gap_open_since=None;self.gap_open_retry_after=stamp+1_000_000_000
+            self.reset_stall();self.gap_open_retry_after=stamp+1_000_000_000
             self.gap_open_timeouts+=1;self.reason='GAP_OPEN_TIMEOUT_FOLLOW';return v,w,state
         self.gap_open_frames+=1;self.reason='GAP_OPEN_FOR_OVERTAKE'
-        cap=min(v,self.GAP_OPEN_SPEED)
+        # Avoid a sudden new braking demand in dense simulated traffic.
+        # Final C1 braking may still reduce the speed immediately if needed.
+        cap=min(v,max(self.GAP_OPEN_SPEED,previous_speed-self.GAP_OPEN_DECEL*dt))
         return cap,cap*w/v,state
     def pause_for_sensor_loss(self):
         # The next command must come from freshly validated ordinary camera
@@ -291,7 +332,7 @@ class SingleTargetOvertakeTrial:
         self.pending_signature=None;self.target_signature=None;self.recovery_deadline=None
         self.centered_time=0.;self.completion_pending=False;self.recovery_pending=False
         self.recovery_time=0.;self.merge_clear_time=0.;self.prepared=0.;self.blocked_since=None
-        self.gap_open_since=None;self.entry_front_gap=None
+        self.reset_stall();self.entry_front_gap=None
         self.retry_after=max(self.retry_after,(self.last_stamp or 0)+1_000_000_000)
         self.reason='SUPERVISOR_SENSOR_PAUSE'
     def wait(self,reason):
@@ -396,16 +437,16 @@ class SingleTargetOvertakeTrial:
         dt=max(0.,min(.10,raw_dt))
         self.last_stamp=stamp;self.path=None;self.completion_pending=False;self.recovery_pending=False;self.recovery_follow=None
         healthy=guard.valid and 0<=age<=MAX_AGE and -.10<=delta<=MAX_AGE
-        self.entry_front_gap=None
+        self.entry_front_gap=None;self.command_arc_clearance=None
         if not healthy:
-            self.gap_open_since=None
+            self.reset_stall()
             if self.phase!='FOLLOW':
                 self.prepared=0.;self.front_proxy=None;self.side_scans=0
                 self.pending_signature=None;self.recovery_time=0.;self.merge_clear_time=0.
                 return self.wait('STALE_SCAN')
             return v,w,state
         if raw_dt>.15 or raw_dt<0:
-            self.gap_open_since=None
+            self.reset_stall()
             self.centered_time=0.;self.prepared=0.;self.front_proxy=None;self.side_scans=0
             self.pending_signature=None;self.recovery_time=0.;self.merge_clear_time=0.
         if self.front_proxy is not None and self.phase in ('PASSING','RETURNING'):
@@ -413,6 +454,10 @@ class SingleTargetOvertakeTrial:
             # No forward credit after a missed frame or during a stopped command.
             self.front_proxy+=(self.TARGET_MAX-self.EGO_FACTOR*max(0.,previous_speed))*dt
         if self.phase=='RETURN_COMPLETE':self.phase='FOLLOW'
+        fits=None
+        if self.phase in ('FOLLOW','PREPARE'):
+            fits=self.observe_stall(v,w,state,stamp,follow,wide,yellow,guard)
+        else:self.reset_stall()
         # Ordinary driving does not fit adjacent stripes or generate an
         # overtaking path until the current forward corridor is obstructed.
         if self.phase in ('FOLLOW','PREPARE'):
@@ -421,14 +466,17 @@ class SingleTargetOvertakeTrial:
             current=self.entry_fit_for_speed(follow,w/v,previous_speed) if v>0 else None
             eligible=state=='TRACKING' and v>0 and current is not None and abs(current[0])<=.10 and abs(current[1])<=.15 and entry_curvature_allowed(follow,w/v)
             gap=observed_front_conflict(guard,follow,w/v) if eligible else None
-            self.entry_front_gap=gap
+            if gap is not None:self.entry_front_gap=gap
             min_trigger=0. if self.target_count==10 else .85
             if gap is None or not min_trigger<=gap<=4.:
-                self.gap_open_since=None
                 self.phase='FOLLOW';self.prepared=0.;self.no_front_frames+=1
                 self.reason='FOLLOW' if eligible else 'FOLLOW_NO_STABLE_CURRENT_GUIDE'
+                # The stricter lane-change fit may be unavailable while the
+                # short, observed current stripe still permits straight deceleration.
+                if self.stall_adjacent:return self.gap_open(v,w,state,stamp,previous_speed,dt)
+                self.gap_open_since=None
                 return v,w,state
-        fits=guides(wide)
+        if fits is None:fits=guides(wide)
         # After alignment, ordinary camera steering owns the vehicle. The
         # overtaking state only observes the other lane and may request return.
         if self.phase=='PASSING':
@@ -508,29 +556,24 @@ class SingleTargetOvertakeTrial:
                 self.phase='FOLLOW';self.prepared=0
                 return v,w,state
             self.front_trigger_frames+=1
-            options=[];space_limited=False
+            options=[]
             for fit in fits:
                 d=fit[0]-current[0]
                 if not adjacent_available(fit,current,yellow,guard):continue
                 path=transition(*fit)
                 if self.safe(path,yellow,guard):
                     options.append((abs(abs(d)-.45),fit,path,d))
-                    space_limited=True
-                elif self.candidate_rejection=='OBSTACLE_CLEARANCE':
-                    # Both boundaries and the adjacent corridor were checked;
-                    # only the swept transition remains obstructed.
-                    space_limited=True
-            too_close=adaptive and gap<self.CLOSE_ENTRY_GAP
+            too_close=adaptive and gap<self.FLEET_ENTRY_GAP
             if not options or too_close:
                 self.phase='FOLLOW';self.prepared=0
-                if adaptive and space_limited and gap<1.30:
-                    return self.gap_open(v,w,state,stamp)
+                if adaptive and self.stall_adjacent:
+                    return self.gap_open(v,w,state,stamp,previous_speed,dt)
                 self.gap_open_since=None
                 self.no_adjacent_frames+=1
                 self.reason='NO_OBSERVED_SAFE_ADJACENT_GUIDE';return v,w,state
             options.sort(key=lambda item:item[0])
             _,fit,plan,d=options[0]
-            entry_cap=self.CLOSE_ENTRY_SPEED if adaptive and gap<.85 else self.ENTRY_SPEED
+            entry_cap=self.ENTRY_SPEED
             if previous_speed>entry_cap or preparing:
                 if not preparing or entry_cap<self.prepare_cap:
                     self.prepared=0.;self.entry_fit=fit;self.prepare_cap=entry_cap
@@ -540,7 +583,7 @@ class SingleTargetOvertakeTrial:
                 if self.prepared<self.prepare_required:
                     cap=min(v,self.prepare_cap);return cap,cap*w/v,state
             if self.gap_open_since is not None:self.gap_open_to_change+=1
-            self.gap_open_since=None
+            self.reset_stall()
             self.candidate_generated+=1
             self.last_fit=fit;self.path=plan
             self.target_signature=lane_signature(yellow,fit);self.pending_signature=None
@@ -656,9 +699,23 @@ class SingleTargetOvertakeTrial:
                     return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_BOUNDARY_RISK')
                 return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'PREDICTED_YELLOW_UNSAFE')
             _,k,self.guard_clearance=min(alternatives);speed=min(speed,.45)
+        if self.target_count==10 and self.phase=='CHANGING':
+            # The cubic display path and commanded curvature may disagree.
+            # Check the actual forward arc against all currently observed returns.
+            s=max(previous_speed,speed)
+            q=np.linspace(0.,min(1.65,max(.35,s*.35+s*s/3.+.15)),50)
+            arc=np.column_stack((q if abs(k)<1e-8 else np.sin(k*q)/k,
+                                 np.zeros_like(q) if abs(k)<1e-8 else (1-np.cos(k*q))/k))
+            self.command_arc_clearance=path_clearance(guard.points,arc)
+            if self.command_arc_clearance<.13:
+                self.arc_blocked_frames+=1
+                return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'COMMAND_ARC_OBSTACLE_CLEARANCE')
         self.blocked_since=None;self.commanded_frames+=1
         return speed,speed*k,'TRACKING'
     def confirm_command(self,accepted,speed,state,dt):
+        # Never accumulate a 5 s blockage across rejected or stale commands.
+        if self.target_count==10 and (not accepted or state in ('STALE_FRAME','COMMAND_REJECTED','LIDAR_UNAVAILABLE','LIDAR_RECOVERY_WAIT')):
+            self.reset_stall()
         # Count only successfully issued moving commands, after both guards.
         if self.phase=='MERGE_FOLLOW' and self.pending_signature is not None:
             valid=accepted and speed>.15 and state=='TRACKING' and self.recovery_pending
@@ -686,6 +743,8 @@ class SingleTargetOvertakeTrial:
             experimental_overtake_wait_frames=self.waited,experimental_overtake_phase=self.phase,
             experimental_overtake_reason=self.reason,experimental_slow_entry_frames=self.slow_entry_frames,experimental_completion_checks=self.completion_checks,experimental_return_started=self.return_started,
             experimental_return_completed=self.return_completed,
+            experimental_stall_qualified_frames=self.stall_qualified_frames,experimental_stall_max_s=self.stall_max_s,
+            experimental_command_arc_blocked_frames=self.arc_blocked_frames,
             experimental_gap_open_attempts=self.gap_open_attempts,experimental_gap_open_frames=self.gap_open_frames,
             experimental_gap_open_timeouts=self.gap_open_timeouts,experimental_gap_open_to_change=self.gap_open_to_change,
             experimental_front_trigger_frames=self.front_trigger_frames,experimental_overtake_paths_activated=self.candidate_generated,
