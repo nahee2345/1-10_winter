@@ -421,6 +421,46 @@ class RefineTests(unittest.TestCase):
         g.points=np.array([[1.2,.45]])
         self.assertEqual(g.apply(.8,0.,'TRACKING',.05,.05,previous_speed=1.5),
                          (.8,0.,'TRACKING'))
+    def test_fleet_gap_open_and_recheck_swept_path(self):
+        from c1_follow_guard import C1FollowGuard
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        x=np.linspace(.30,2.4,100);follow=np.column_stack((x,np.zeros_like(x)))
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist())
+        yellow=np.vstack((line(-.225,.20,1.55),line(.675,.20,1.55)))
+        g=C1FollowGuard();g.valid=True
+        def call(t,px,stamp=1_000_000_000,previous=.45,extra=(),age=.05,short=False):
+            g.points=np.vstack((np.column_stack((np.full(9,px),np.linspace(-.125,.125,9))),
+                               np.asarray(extra,float).reshape(-1,2)))
+            return t.update(1.2,0.,'TRACKING',stamp=stamp,wide=[guide(0.),guide(.45)],
+                follow=follow[follow[:,0]<=1.25] if short else follow,yellow=yellow,
+                guard=g,age=age,delta=.05,previous_speed=previous)
+        t=SingleTargetOvertakeTrial(10)
+        v,w,state=call(t,.90)
+        self.assertEqual(t.reason,'GAP_OPEN_FOR_OVERTAKE');self.assertEqual(v,t.GAP_OPEN_SPEED)
+        self.assertIsNone(t.path);self.assertEqual(t.started,0)
+        v,w,state=call(t,1.10,1_100_000_000,previous=.10,short=True)
+        self.assertEqual(t.phase,'CHANGING');self.assertGreater(v,0.);self.assertGreater(w,0.)
+        self.assertEqual(t.gap_open_to_change,1)
+        self.assertGreaterEqual(t.candidate_obstacle_clearance,.13)
+        t=SingleTargetOvertakeTrial(10)
+        self.assertEqual(call(t,.90,extra=((1.2,.45),)),(1.2,0.,'TRACKING'))
+        self.assertEqual(t.gap_open_attempts,0)
+        t=SingleTargetOvertakeTrial(10)
+        call(t,.90)
+        for i in range(1,26):
+            result=call(t,.90,1_000_000_000+i*100_000_000,previous=.10)
+        self.assertEqual(t.reason,'GAP_OPEN_TIMEOUT_FOLLOW');self.assertEqual(result,(1.2,0.,'TRACKING'))
+        self.assertEqual(t.gap_open_timeouts,1)
+        self.assertEqual(call(t,.90,3_600_000_000),(1.2,0.,'TRACKING'))
+        t=SingleTargetOvertakeTrial(10);call(t,.90)
+        call(t,.90,1_100_000_000,age=.30)
+        self.assertIsNone(t.gap_open_since);self.assertIsNone(t.path)
+        t=SingleTargetOvertakeTrial(10)
+        self.assertEqual(call(t,1.10,previous=.90)[0],t.CLOSE_ENTRY_SPEED)
+        self.assertEqual(t.phase,'PREPARE');self.assertEqual(t.started,0)
+        # Keep the prior single-target entry policy unchanged.
+        t=SingleTargetOvertakeTrial(1)
+        self.assertEqual(call(t,.90),(1.2,0.,'TRACKING'));self.assertEqual(t.gap_open_attempts,0)
     def test_single_target_trial_selects_clear_adjacent_guide(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import SingleTargetOvertakeTrial

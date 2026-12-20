@@ -352,7 +352,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 if overtake_trial is not None:
                     key=(overtake_trial.phase,overtake_trial.reason,state)
                     if key!=last_maneuver_log:
-                        print('maneuver_event',count,*key,'speed',v,'fit',overtake_trial.last_fit,'yellow_arc_clearance',overtake_trial.guard_clearance,'front_gap',getattr(lidar_guard,'gap',None),'candidate_rejection',getattr(overtake_trial,'candidate_rejection',None),'candidate_yellow_clearance',getattr(overtake_trial,'candidate_yellow_clearance',None),'candidate_obstacle_clearance',getattr(overtake_trial,'candidate_obstacle_clearance',None),flush=True)
+                        print('maneuver_event',count,*key,'speed',v,'fit',overtake_trial.last_fit,'yellow_arc_clearance',overtake_trial.guard_clearance,'front_gap',getattr(lidar_guard,'gap',None),'entry_front_gap',overtake_trial.entry_front_gap,'gap_open_attempts',overtake_trial.gap_open_attempts,'candidate_rejection',getattr(overtake_trial,'candidate_rejection',None),'candidate_yellow_clearance',getattr(overtake_trial,'candidate_yellow_clearance',None),'candidate_obstacle_clearance',getattr(overtake_trial,'candidate_obstacle_clearance',None),flush=True)
                         last_maneuver_log=key
                 if count%(120 if fast_path else 30)==1:
                     mem.writerow([seq,stamp,*memory_sample(proj.cp,trim=True)]);mf.flush()
