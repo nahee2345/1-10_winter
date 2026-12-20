@@ -222,8 +222,30 @@ def confirmed_merge_preview(a,p,wide,anchor,previous_k):
     cap=min(1.95,math.sqrt(2*BRAKE*max(0.,support-.63)))
     return cap if cap>1.10 else None
 
+def observed_merge_distance(selected,wide):
+    """Current camera-only convergence of two distinct observed stripes.
+    A split, parallel alternatives, or a missing common tail is not a merge.
+    """
+    a=np.asarray(selected,float)
+    result=[]
+    for _,c in arrays(wide):
+        if len(a)<8 or len(c)<8 or np.any(np.diff(a[:,0])<=0.) or np.any(np.diff(c[:,0])<=0.):continue
+        lo=max(float(a[0,0]),float(c[0,0]),.30);hi=min(float(a[-1,0]),float(c[-1,0]),2.0)
+        if hi-lo<.40 or lo>.60:continue
+        x=np.linspace(lo,hi,50)
+        delta=np.interp(x,c[:,0],c[:,1])-np.interp(x,a[:,0],a[:,1])
+        sign=np.sign(delta[0]);d=sign*delta
+        if not .15<=d[0]<=.60 or np.any(d<-.04):continue
+        joins=np.flatnonzero(d<=.055)
+        if not len(joins):continue
+        j=int(joins[0])
+        if j<4 or hi-x[j]<.20 or np.max(np.abs(d[j:]))>.075:continue
+        if np.max(np.diff(d[:j+1]))>.035:continue
+        result.append(float(x[j]+CAMERA_X))
+    return min(result) if result else None
+
 class BranchControl:
-    def __init__(self,base,enhanced=False,merge_fast=False,reseed=False,common_prefix=False,near_only=False,raw_merge=False,merge_preview=False):
+    def __init__(self,base,enhanced=False,merge_fast=False,reseed=False,common_prefix=False,near_only=False,raw_merge=False,merge_preview=False,merge_priority=False):
         self.base=base;self.enhanced=enhanced;self.anchor=None;self.previous_k=0.;self.v=0.;self.stamp=None
         self.selected=0;self.recovered=0;self.guarded=0
         self.reason='BASE'
@@ -235,10 +257,11 @@ class BranchControl:
         self.raw_merge=bool(raw_merge);self.raw_attempts=0;self.raw_frames=0;self.raw_joined_frames=0;self.raw_streak=0;self.raw_previous=None;self.raw_last=None
         self.merge_preview=bool(merge_preview);self.preview_streak=0;self.preview_previous=None;self.preview_last=None
         self.preview_cap=None;self.preview_frames=0;self.preview_raw_frames=0
+        self.merge_priority=bool(merge_priority);self.merge_distance=None;self.priority_v=None;self.priority_limit=None;self.priority_k=None
     def update(self,paths,speed,wide,stamp,boundary_visible=False,near_observation=None,raw_observations=None):
         dt=.03 if self.stamp is None else max(0.,min(.15,(stamp-self.stamp)/1e9))
         fresh=self.stamp is not None and 0<stamp-self.stamp<=150_000_000
-        self.stamp=stamp;self.reason='BASE'
+        self.stamp=stamp;self.reason='BASE';self.merge_distance=None;self.priority_v=None;self.priority_limit=None;self.priority_k=None
         previous_anchor=self.anchor;previous_streak=self.raster_streak if fresh else 0
         self.raster_streak=0;self.reseed_reason='NOT_NEEDED'
         near=[(p,a) for p,a in arrays(paths) if abs(a[0,1])<=.20]
@@ -425,6 +448,22 @@ class BranchControl:
                         self.base.monitor_near=None;self.base.monitor_wide=a
                         self.reason='BRANCH_WIDE_CONFIRMED' if confirmed else ('WIDE_RASTER_CONFIRMED' if qualified else 'WIDE_CRAWL')
                         if qualified:self.raster_confirmed_frames+=1
+        if self.merge_priority and state=='TRACKING' and v>0 and fresh and boundary_visible:
+            # The previous blanket recovery promotion regressed sampled
+            # clearance. Restore a modest nominal pace; offer a bounded
+            # higher candidate only on a CURRENT observed merge.
+            promoted=self.reason in ('MERGE_RAW_PREVIEW','MERGE_PREVIEW_CONFIRMED')
+            if not self.base.tight_preview and abs(w/v)<=.25 and getattr(self.base,'preview_m',0.)>=1.40 and self.base.monitor_wide is not None:
+                distance=observed_merge_distance(self.base.monitor_wide,wide)
+                if raw_accepted and self.reseed_reason=='RAW_Y_CONFIRMED':
+                    raw_distance=near_in[0].get('merge_x_m')
+                    if raw_distance is not None:distance=raw_distance if distance is None else min(distance,raw_distance)
+                if distance is not None and .35<=distance<=1.80:
+                    self.merge_distance=distance;self.priority_k=w/v
+                    self.priority_v=min(v,1.95)
+                    self.priority_limit=min(1.95,getattr(self.base,'speed_limit_mps',v),self.preview_cap if promoted and self.preview_cap is not None else 1.95)
+            if promoted or self.merge_distance is not None:
+                cap=min(v,1.50);w=w*cap/v;v=cap
         if state!='TRACKING' or v<=0 or not boundary_visible:
             self.preview_last=None;self.preview_streak=0;self.preview_previous=None;self.preview_cap=None
         self.v=v;self.base.speed=v

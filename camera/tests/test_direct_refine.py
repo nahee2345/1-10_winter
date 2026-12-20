@@ -228,6 +228,69 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(run(False)[0].near_only_frames,0)
         self.assertEqual(run(True,600_000_000)[0].near_only_frames,0)
         self.assertEqual(straight_curvature(.03,.05,1.2,7),straight_curvature(.03,.05,1.2,3))
+    def test_merge_priority_requires_observed_merge_and_safe_first_window(self):
+        from variable_branch_control import observed_merge_distance
+        from merge_priority import MergePriority,choose_priority
+        from c1_tracking import Track,DEFAULT_MASK,blocked
+        from c1_follow_guard import C1FollowGuard
+        x=np.linspace(.29,2.,120);selected=np.column_stack((x,np.zeros_like(x)))
+        def guide(y):return dict(points_xy_m=np.column_stack((x,y)).tolist(),length_m=1.71)
+        converging=guide(np.maximum(0.,.40*(1.55-x)))
+        diverging=guide(.20+.15*(x-.29))
+        parallel=guide(np.full_like(x,.45))
+        merge=observed_merge_distance(selected,[converging])
+        self.assertIsNotNone(merge)
+        self.assertIsNone(observed_merge_distance(selected,[diverging,parallel]))
+        def track(px=-.60,py=.50,vx=-.50,vy=-.07,stamp=1.):
+            return Track(1,((px-.02,py),(px+.02,py)),(px,py),stamp,(vx,vy),5)
+        t=track()
+        self.assertFalse(any(blocked(math.atan2(y,z-.225),DEFAULT_MASK) for z,y in t.points))
+        def decide(t,stable={1},support=2.3):
+            return choose_priority([t],stable,1.,1.50,support,1.50,1.95)
+        self.assertEqual(decide(t),'MERGE_ADVANCE_FIRST')
+        self.assertEqual(decide(track(px=-.30)),'MERGE_YIELD_CONFLICT')
+        self.assertEqual(decide(t,set()),'MERGE_TRACK_UNCERTAIN')
+        self.assertEqual(decide(t,support=1.5),'MERGE_GEOMETRY_OR_HEADROOM')
+        self.assertEqual(decide(track(vy=.10)),'MERGE_NO_TRACKED_CONFLICT')
+        self.assertEqual(decide(track(stamp=.90)),'MERGE_TRACK_UNCERTAIN')
+        self.assertEqual(choose_priority([],set(),1.,1.5,2.3,1.5,1.95),'MERGE_NO_TRACKED_CONFLICT')
+        guard=C1FollowGuard();guard.valid=True;guard.points=np.array(t.points)
+        c=MergePriority();c.tracks=(t,);c.stable={1};c.last_scan=1.
+        path=np.column_stack((np.linspace(.30,2.3,100),np.zeros(100)))
+        def apply(age=.05):
+            return c.apply(1.50,0.,'TRACKING',guard,age,.05,path,1.50,.02,1.50,2.30,1.53,1.95,0.)
+        v,w,_=apply();self.assertAlmostEqual(v,1.53);self.assertEqual(w,0.)
+        c.confirm(True,v);self.assertEqual(c.confirmed_frames,1)
+        guard.points=np.vstack((guard.points,[[.70,0.]]))
+        self.assertEqual(apply()[0],1.50);self.assertEqual(c.reason,'MERGE_ADVANCE_STATIC_VETO')
+        self.assertEqual(apply(.30)[0],1.50)
+        c.tracks=(track(px=-.30),);guard.points=np.array(c.tracks[0].points)
+        self.assertLess(apply()[0],1.50);self.assertEqual(c.reason,'MERGE_YIELD_CONFLICT')
+        # The relative tracker requires distinct fresh scan frames and
+        # discards its velocity proxy if the commanded yaw is excessive.
+        from c1_tracking import Cluster,ScanFrame
+        tracker=MergePriority()
+        for i in range(4):
+            ts=2.+i*.10;x0=-.40-i*.05;y0=.55-i*.007
+            guard.scan_frame=ScanFrame(ts,(Cluster(((x0-.02,y0),(x0+.02,y0))),),.8,.2)
+            tracker.observe(guard,.05,.05,1.50,0.)
+        self.assertTrue(tracker.stable)
+        tracker.observe(guard,.05,.05,1.50,.35)
+        self.assertFalse(tracker.stable);self.assertIsNone(tracker.last_scan)
+        # No implicit promotion without a currently observed merge.
+        self.assertEqual(c.apply(1.5,0.,'TRACKING',guard,.05,.05,path,1.5,.02,None,2.3,1.53,1.95,0.)[0],1.5)
+    def test_r12_merge_priority_nominal_recovery_is_capped(self):
+        res=.0025;h,w=400,640;mask=np.zeros((h,w),np.uint8);valid=np.full_like(mask,255)
+        mask[:,w//2-6:w//2+7]=255;obs=(mask,valid,res)
+        x=np.linspace(.29,2.,100);p=dict(points_xy_m=np.column_stack((x,np.zeros_like(x))).tolist(),length_m=1.71)
+        n=trace_near_prefix(obs,0.)[0]
+        c=BranchControl(Stage71Controller(refine=12),enhanced=True,merge_fast=True,reseed=True,common_prefix=True,
+            near_only=True,raw_merge=True,merge_preview=True,merge_priority=True)
+        c.update([n],3.,[p],30_000_000,boundary_visible=True)
+        c.v=c.base.speed=1.10
+        for i in range(1,60):v,w,state=c.update([],3.,[p],30_000_000+i*17_000_000,boundary_visible=True,near_observation=obs)
+        self.assertEqual(c.reason,'MERGE_PREVIEW_CONFIRMED')
+        self.assertAlmostEqual(v,1.50);self.assertIsNone(c.merge_distance);self.assertIsNone(c.priority_v)
     def test_r12_merge_preview_promotes_only_current_long_unique_guide(self):
         from variable_branch_control import confirmed_merge_preview
         from merge_raw_recovery import raw_merge_preview

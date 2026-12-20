@@ -156,4 +156,13 @@ if os.environ.get('TT02_TRACK100M')=='1':
 (base/'summary.json').write_text(json.dumps(summary,indent=2))
 print(json.dumps(summary,indent=2));print('Evidence:',base)
 PY
+# Local diagnostic archive only. Never upload logs or delete the originals.
+archive="$(realpath "$base")/diagnostics.tar.gz"
+if (cd "$base" && find . -maxdepth 2 -type f \
+    \( -name '*.csv' -o -name '*.json' -o -name '*.log' -o -name 'boundary*.png' -o -name 'boundary*.jpg' \) \
+    -print0 | tar --null -T - -czf "$archive.tmp") && mv "$archive.tmp" "$archive"; then
+    echo "Diagnostics: $archive"
+else
+    echo "Diagnostic archive creation failed; originals retained: $base" >&2
+fi
 

@@ -144,14 +144,14 @@ class PaceEligibility:
 
 class C1FollowGuard:
     def __init__(self):
-        self.seq=0;self.points=np.empty((0,2));self.valid=False
+        self.seq=0;self.points=np.empty((0,2));self.valid=False;self.scan_frame=None
         self.reason='LIDAR_WAIT';self.gap=None;self.cap=None
         self.near_clearance=None;self.near_stops=0
         self.scan_updates=0;self.slowed=0;self.stopped=0;self.stale=0;self.unknown=0
         self.scan_reason='WAIT';self.masked_count=0;self.bad_count=0;self.near_invalid_count=0;self.raw_ranges=None;self.angles=None
     def ingest(self,seq,stamp_ns,angles,ranges):
         if seq==self.seq:return
-        self.seq=seq;self.valid=False;self.points=np.empty((0,2))
+        self.seq=seq;self.valid=False;self.points=np.empty((0,2));self.scan_frame=None
         self.scan_reason='GEOMETRY';self.masked_count=0;self.bad_count=0;self.near_invalid_count=0
         self.raw_ranges=None;self.angles=None
         if len(ranges)!=500 or not all(map(math.isfinite,angles)) or angles[1]<=0:return
@@ -174,7 +174,7 @@ class C1FollowGuard:
         pose=Pose(0.,0.,0.)
         frame=decode(scan,pose,pose,acquisition_s=0.,mask=SIM_MASK)
         self.points=np.array([p for group in frame.clusters for p in group.points],dtype=float).reshape(-1,2)
-        self.valid=True;self.scan_updates+=1;self.scan_reason='VALID'
+        self.scan_frame=frame;self.valid=True;self.scan_updates+=1;self.scan_reason='VALID'
     def apply(self,v,w,state,age_s,stamp_delta_s,follow=None,previous_speed=0.):
         self.gap=None;self.cap=None;self.near_clearance=None
         if not self.valid or not 0<=age_s<=MAX_AGE or not -.10<=stamp_delta_s<=MAX_AGE:

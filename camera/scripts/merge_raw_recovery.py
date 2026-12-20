@@ -13,7 +13,7 @@ def trace_raw(observation,anchor,require_merge=False,*,narrow_tail=False,max_for
     mask,valid,res=observation
     if mask.ndim!=2 or mask.shape!=valid.shape or not math.isfinite(res) or res<=0:return None
     h,w=mask.shape;step=max(1,round(.015/res))
-    points=[];last=float(anchor);pairs=0;joined=0;previous_pair=None;merged=False;narrow_streak=0
+    points=[];last=float(anchor);pairs=0;joined=0;previous_pair=None;merged=False;narrow_streak=0;merge_x=None
     for row in range(h-1-round(.285/res),-1,-step):
         x=(h-row-.5)*res
         if x>max_forward:break
@@ -49,7 +49,7 @@ def trace_raw(observation,anchor,require_merge=False,*,narrow_tail=False,max_for
             y,width=pool[0]
             # The merged run must cover both preceding branch centres.
             if any(abs(y-z)>width/2+.012 for z in previous_pair):break
-            merged=True
+            merged=True;merge_x=x+CAMERA_X
         y,width=pool[0]
         if points and abs(y-last)>.035:break
         if not points and abs(y-anchor)>.055:break
@@ -66,7 +66,7 @@ def trace_raw(observation,anchor,require_merge=False,*,narrow_tail=False,max_for
     if narrow_tail and (narrow_streak<14 or abs(a[0,1]-anchor)>.045):return None
     # If multiple stripes were encountered, they must actually join.
     if pairs and not (merged and joined>=8):return None
-    p=dict(points_xy_m=a.tolist(),length_m=float(np.linalg.norm(np.diff(a,axis=0),axis=1).sum()))
+    p=dict(points_xy_m=a.tolist(),length_m=float(np.linalg.norm(np.diff(a,axis=0),axis=1).sum()),merge_x_m=merge_x)
     return (p,a) if command([p],BASE_SPEED)[2]=='TRACKING' else None
 
 def raw_merge_candidate(near_raw,wide_raw,anchor,previous_k,*,allow_joined=False):
