@@ -1,6 +1,7 @@
 // Scripted simulator-only targets, separate guide routes, no ROS.
 #include <chrono>
 #include <fstream>
+#include <iostream>
 #include <gz/plugin/Register.hh>
 #include <gz/sim/System.hh>
 #include <gz/sim/Model.hh>
@@ -37,6 +38,8 @@ class ScriptedTraffic : public gz::sim::System,
  std::optional<ExternalCar> previousEgo;
  double previousEgoTime=-1.;
  double last=-1,logAt=-1,start=-1;
+ bool released=true;
+ std::string startFile;
  public:
  void Configure(const gz::sim::Entity &e,const std::shared_ptr<const sdf::Element> &cfg,
    gz::sim::EntityComponentManager &,gz::sim::EventManager &) override {
@@ -86,6 +89,10 @@ class ScriptedTraffic : public gz::sim::System,
    if(!truth)throw std::runtime_error("cannot open truth");
    truth<<"sim_s,name,station_m,x,y,yaw_rad,speed_mps,center_station_m\n";
    auto path=cfg->Get<std::string>("truth");
+   if(targets.size()==10){
+     released=false;startFile=path+".start";
+     std::cerr<<"TRAFFIC_WAIT_EGO_READY "<<startFile<<std::endl;
+   }
    lidarTruth.open(path+".lidar.csv");
    if(!lidarTruth)throw std::runtime_error("cannot open lidar truth");
    lidarTruth<<"sim_s,name,scan_valid,scan_age_s,gap_m,nominal_mps,lidar_cap_mps,actual_mps\n";
@@ -100,8 +107,15 @@ class ScriptedTraffic : public gz::sim::System,
    const double now=std::chrono::duration<double>(info.simTime).count();
    if(last>=0&&now<last){if(overtake)overtake->reset(targets);for(auto &t:targets)t.s=t.initial;std::fill(actual.begin(),actual.end(),0.);previousEgo.reset();previousEgoTime=-1.;last=-1;logAt=-1;start=-1;std::fill(scanStamp.begin(),scanStamp.end(),-1.);std::fill(valid.begin(),valid.end(),false);std::fill(command.begin(),command.end(),0.);std::lock_guard<std::mutex> lock(scanMutex);scans.clear();}
    if(last>=0&&now-last<.01)return;
-   const double dt=last<0?0.:now-last;last=now;
-   if(start<0)start=now;
+   double dt=last<0?0.:now-last;last=now;
+   // Keep grid poses and sensor logging live while waiting; do not accumulate
+   // movement time or advance speed profiles before ego control is ready.
+   if(!released && std::ifstream(startFile).good()){
+     released=true;start=now;dt=0.;
+     std::cerr<<"TRAFFIC_RELEASED sim_s="<<now<<std::endl;
+   }
+   if(!released)dt=0.;
+   if(released&&start<0)start=now;
    std::vector<double> total(targets.size()),nominal(targets.size()),cap(targets.size());
    std::optional<ExternalCar> ego;
    gz::sim::World w(world);
@@ -127,7 +141,7 @@ class ScriptedTraffic : public gz::sim::System,
        gaps[i]=scan.valid?scan_gap(targets[i],scan.ranges,scan.angle,scan.step):0.;
      }
      scanAge[i]=now-scanStamp[i];
-     if(overtake&&newScan&&now-start>2.&&ego){
+     if(released&&overtake&&newScan&&now-start>2.&&ego){
        const auto &p=profiles[i];double elapsed=now-start;
        const double f=p.ramp>0.?std::clamp((elapsed-p.hold)/p.ramp,0.,1.):1.;
        double desired=p.initial+(p.cruise-p.initial)*f;

@@ -114,6 +114,15 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     if stage71 and os.environ.get('TT02_REQUIRED_LAPS')=='10':
         wall_limit_s=max(wall_limit_s,3*seconds)
     print('TRIAL_LIMITS', 'required_laps',os.environ.get('TT02_REQUIRED_LAPS','2'),'simulation_seconds',seconds,'wall_seconds',wall_limit_s,flush=True)
+    # Simulator-only release signal; never used to choose ego speed or steering.
+    traffic_start_required=overtake_trial is not None and fixture['target_count']==10
+    traffic_start_released=False
+    traffic_start_frames=0;traffic_start_reason='WAIT_FIRST_FRAME'
+    traffic_start_stamp=None
+    traffic_start_file=root/'traffic_truth.csv.start'
+    if traffic_start_required:
+        if traffic_start_file.exists():raise RuntimeError('stale traffic start signal; use a fresh run directory')
+        print('TRAFFIC_WAIT_EGO_READY',flush=True)
     end='WALL_TIMEOUT';last_wide=None;log=root/'perception.csv';error=None
     pose_wait_since=None;pose_wait_events=0;pose_recovered=0;pose_wait_max_s=0.
     last_loss_snapshot={};last_pose_watchdog=None
@@ -125,6 +134,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
             writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason','yellow_guard_ms','receiver_arrival_estimate_ns','straight_error_cap_mps','straight_predicted_offset_m','branch_reason','merge_reseed_reason','pre_yellow_speed_mps','pre_lidar_speed_mps','lidar_reason','lidar_gap_m','lidar_cap_mps','lidar_age_ms','overtake_phase','overtake_reason','return_front_proxy_m','pace_gate_reason','pace_eligible'])
             while time.monotonic()-started<wall_limit_s:
+                if traffic_start_required and not traffic_start_released and time.monotonic()-started>=60.:
+                    end='EGO_START_TIMEOUT';error=traffic_start_reason
+                    print('EGO_START_TIMEOUT',traffic_start_reason,flush=True);break
                 if monitor is not None:
                     ready=lib.bridge_trial_pose(handle,pose,pose_times)
                     gate_status=pose_gate.update(time.monotonic(),bool(ready),pose_times[1],pose_times[0]) if count else ('READY' if ready and 0<=pose_times[1]<=150_000_000 else 'WAIT')
@@ -305,6 +317,28 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     last_maneuver_stamp=stamp
                     overtake_trial.confirm_command(command_ok and 0<dt_confirm<=.15,v,state,dt_confirm)
                     controller.trial_overtake_reason=overtake_trial.reason
+                if traffic_start_required and not traffic_start_released:
+                    # A safe zero command caused by a detected obstacle also confirms
+                    # control readiness; requiring motion would deadlock the grid.
+                    if not command_ok:reason='COMMAND_REJECTED'
+                    elif state=='STALE_FRAME':reason='STALE_FRAME'
+                    elif camera_state not in ('TRACKING','RECOVERING_WIDE') or pre_lidar_speed<=0:reason='CAMERA_OR_YELLOW_NOT_READY:'+str(camera_state)
+                    elif scan_status not in ('READY','RECOVERED') or not lidar_guard.valid or state=='LIDAR_UNAVAILABLE':reason='LIDAR_NOT_READY:'+str(lidar_guard.reason)
+                    else:reason='READY'
+                    if reason!=traffic_start_reason or count%120==0:
+                        print('EGO_START_STATUS',reason,'camera',camera_state,'yellow',yellow_guard.reason,
+                              'lidar',lidar_guard.reason,'speed',v,'command_ok',bool(command_ok),flush=True)
+                    traffic_start_reason=reason
+                    consecutive=traffic_start_stamp is not None and 0<stamp-traffic_start_stamp<=150_000_000
+                    traffic_start_frames=(traffic_start_frames+1 if consecutive else 1) if reason=='READY' else 0
+                    traffic_start_stamp=stamp
+                    if traffic_start_frames>=3:
+                        tmp=traffic_start_file.with_suffix('.tmp')
+                        tmp.write_text(json.dumps(dict(stamp_ns=int(stamp),frames=traffic_start_frames,
+                            command_speed_mps=float(v),camera_state=camera_state,lidar_reason=lidar_guard.reason)))
+                        tmp.replace(traffic_start_file)
+                        traffic_start_released=True
+                        print('TRAFFIC_EGO_READY_RELEASE',int(stamp),flush=True)
                 if command_ok:
                     accepted+=1
                     if v>0 and state in ('TRACKING','RECOVERING_WIDE'):moving_outputs+=1
@@ -357,7 +391,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         if lidar_stats is not None:lib.bridge_lidar_stats(handle,lidar_stats)
         for _ in range(5):lib.bridge_command(handle,0.,0.,0,0);time.sleep(.05)
         observer.close();lib.bridge_close(handle);proc.close()
-    result=dict(end=end,error=error,wall_limit_s=wall_limit_s,wall_elapsed_s=output_end/1e9-started,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage71' if stage71 else 'stage70' if stage70 else 'stage69' if stage69 else 'stage68' if stage68 else ('stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')))),corner_target_kmh=7. if stage67 or stage68 or stage69 or stage70 or stage71 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_c1_follow_brake_experimental' if lidar_control else ('camera_control_c1_monitor_only' if lidar_enabled else 'camera_only_experimental_moving_trial'),full_lap_verified=False)
+    result=dict(end=end,error=error,traffic_start_required=traffic_start_required,traffic_start_released=traffic_start_released,traffic_start_reason=traffic_start_reason,wall_limit_s=wall_limit_s,wall_elapsed_s=output_end/1e9-started,processed=count,tracking=good,lane=meta.get('lane',2),target_speed_mps=speed,target_speed_kmh=speed*3.6,profile='stage71' if stage71 else 'stage70' if stage70 else 'stage69' if stage69 else 'stage68' if stage68 else ('stage67' if stage67 else ('stage66' if stage66 else ('stage60_baseline' if baseline else ('accuracy' if accuracy else 'legacy')))),corner_target_kmh=7. if stage67 or stage68 or stage69 or stage70 or stage71 else (6. if stage66 or baseline else (3. if accuracy else (6. if speed>8./3.6+1e-9 else None))),scope='camera_c1_follow_brake_experimental' if lidar_control else ('camera_control_c1_monitor_only' if lidar_enabled else 'camera_only_experimental_moving_trial'),full_lap_verified=False)
     if lidar_stats is not None:
         n,bad,sim_ns,wall_ns,gap,age=map(int,lidar_stats)
         sim_hz=(n-1)*1e9/sim_ns if n>1 and sim_ns>0 else None
