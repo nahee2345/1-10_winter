@@ -228,6 +228,74 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(run(False)[0].near_only_frames,0)
         self.assertEqual(run(True,600_000_000)[0].near_only_frames,0)
         self.assertEqual(straight_curvature(.03,.05,1.2,7),straight_curvature(.03,.05,1.2,3))
+    def test_r12_merge_preview_promotes_only_current_long_unique_guide(self):
+        from variable_branch_control import confirmed_merge_preview
+        from merge_raw_recovery import raw_merge_preview
+        def obs(res,forward,lateral,kind='joined'):
+            h=round(forward/res);w=round(2*lateral/res)
+            x=(h-np.arange(h)-.5)*res;y=(w/2-np.arange(w)-.5)*res
+            if kind=='joined':
+                m=np.broadcast_to(np.abs(y[None,:])<=.015,(h,w))
+            elif kind=='y':
+                sep=np.maximum(0.,.05-.20*(x-.285))
+                m=(np.abs(y[None,:]-sep[:,None]/2)<=.015)|(np.abs(y[None,:]+sep[:,None]/2)<=.015)
+            elif kind=='short':
+                m=np.broadcast_to(np.abs(y[None,:])<=.015,(h,w)).copy();m[x>.99]=False
+            elif kind=='split':
+                sep=np.maximum(0.,.35*(x-1.00))
+                m=(np.abs(y[None,:]-sep[:,None]/2)<=.015)|(np.abs(y[None,:]+sep[:,None]/2)<=.015)
+            else:raise ValueError(kind)
+            mask=m.astype(np.uint8)*255
+            return mask,np.full_like(mask,255),res
+        def guide(length,diverge=False):
+            x=np.linspace(.29,length,80);y=np.maximum(x-1.05,0.)*.35 if diverge else np.zeros_like(x)
+            return dict(points_xy_m=np.column_stack((x,y)).tolist(),length_m=length-.29)
+        def controller():
+            return BranchControl(Stage71Controller(refine=12),enhanced=True,merge_fast=True,reseed=True,
+                common_prefix=True,near_only=True,raw_merge=True,merge_preview=True)
+        n=obs(.0025,1.,.8)
+        wide=guide(2.)
+        near_seed=np.asarray(guide(.95)['points_xy_m'])
+        self.assertIsNotNone(confirmed_merge_preview(near_seed,wide,[wide],0.,0.))
+        self.assertIsNone(confirmed_merge_preview(near_seed,wide,[wide,guide(2.,True)],0.,0.))
+        self.assertIsNone(confirmed_merge_preview(near_seed,guide(.95),[],0.,0.))
+        # A unique, fresh wide preview can lift a fixed 1.10 m/s recovery
+        # ceiling only from the third consistent frame onward. Normal ramp wins.
+        c=controller();c.update([guide(.95)],3.,[wide],30_000_000,boundary_visible=True)
+        c.v=c.base.speed=1.10
+        for i in range(1,40):
+            prev=c.v
+            v,w,state=c.update([],3.,[wide],30_000_000+i*17_000_000,boundary_visible=True,near_observation=n)
+            self.assertLessEqual(v,prev+1.5*.017+1e-8)
+            if i<3:self.assertLessEqual(v,1.10)
+        self.assertEqual(c.reason,'MERGE_PREVIEW_CONFIRMED')
+        self.assertGreater(v,1.67);self.assertLessEqual(v,1.95)
+        self.assertGreater(c.preview_frames,0)
+        # Raw Y and already-joined restarts must both sustain fresh dual-scale
+        # observations; short and diverging tails keep their original caps.
+        for kind in ('joined','y','short','split'):
+            c=controller();near=obs(.0025,1.,.8,'y' if kind=='y' else 'joined')
+            raw_wide=obs(.005,3.5,1.5,kind)
+            c.update([guide(.95)],3.,[guide(.95)],30_000_000,boundary_visible=True)
+            c.v=c.base.speed=0.;c.stamp=1_000_000_000
+            for i in range(1,100):
+                prev=c.v
+                v,w,state=c.update([],3.,[],1_000_000_000+i*17_000_000,boundary_visible=True,raw_observations=(near,raw_wide))
+                self.assertLessEqual(v,prev+1.5*.017+1e-8)
+                if i<=4:self.assertEqual(c.preview_frames,0)
+            if kind in ('joined','y'):
+                self.assertGreater(v,1.67);self.assertLessEqual(v,1.95)
+                self.assertGreater(c.preview_raw_frames,0)
+                self.assertEqual(c.reason,'MERGE_RAW_PREVIEW')
+                stamp=1_000_000_000+100*17_000_000
+                v,w,state=c.update([],3.,[],stamp,boundary_visible=False,raw_observations=(near,raw_wide))
+                self.assertEqual(v,0.);self.assertIsNone(c.preview_cap);self.assertEqual(c.preview_streak,0)
+            else:
+                self.assertLessEqual(v,.45);self.assertEqual(c.preview_frames,0)
+        # Validity loss and contradicted current geometry cannot be reused.
+        bad=obs(.005,3.5,1.5)
+        mask=bad[0].copy();x=(mask.shape[0]-np.arange(mask.shape[0])-.5)*bad[2];mask[(x>.99)&(x<1.30)]=0
+        self.assertIsNone(raw_merge_preview(near_seed,(mask,bad[1],bad[2]),0.))
     def test_r8_raw_y_and_restart(self):
         def obs(res,forward,lateral,merge=True):
             h=round(forward/res);w=round(2*lateral/res)

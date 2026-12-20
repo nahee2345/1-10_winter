@@ -8,7 +8,7 @@ from stage60_camera_control import command,MAX_SPEED as BASE_SPEED
 from moving_camera_control import CAMERA_X
 from stage67_camera_control import BRAKE
 
-def trace_raw(observation,anchor,require_merge=False,*,narrow_tail=False):
+def trace_raw(observation,anchor,require_merge=False,*,narrow_tail=False,max_forward=.95):
     if observation is None or anchor is None or not math.isfinite(anchor) or abs(anchor)>.15:return None
     mask,valid,res=observation
     if mask.ndim!=2 or mask.shape!=valid.shape or not math.isfinite(res) or res<=0:return None
@@ -16,7 +16,7 @@ def trace_raw(observation,anchor,require_merge=False,*,narrow_tail=False):
     points=[];last=float(anchor);pairs=0;joined=0;previous_pair=None;merged=False;narrow_streak=0
     for row in range(h-1-round(.285/res),-1,-step):
         x=(h-row-.5)*res
-        if x>.95:break
+        if x>max_forward:break
         center=w/2-last/res-.5
         l=max(0,int(math.floor(center-.13/res)));r=min(w,int(math.ceil(center+.13/res))+1)
         if r<=l:break
@@ -37,6 +37,8 @@ def trace_raw(observation,anchor,require_merge=False,*,narrow_tail=False):
             if points or x>.40:break
             continue
         if len(pool)>2:break
+        # The longer preview is exclusively a single, narrow continuation.
+        if x>.95 and (len(pool)!=1 or pool[0][1]>.055):break
         pool.sort(key=lambda z:abs(z[0]-last))
         if len(pool)==2:
             if merged or abs(pool[0][0]-pool[1][0])>.10 or any(z[1]>.055 for z in pool):break
@@ -90,3 +92,19 @@ def raw_merge_candidate(near_raw,wide_raw,anchor,previous_k,*,allow_joined=False
     support=min(float(np.linalg.norm(a[-1]+[CAMERA_X,0.])),float(np.linalg.norm(q[-1]+[CAMERA_X,0.])))
     cap=min(.45 if joined_restart else .85,math.sqrt(2*BRAKE*max(0.,support-.63)))
     return (p,a,cap),'RAW_JOINED_PREFIX_CONFIRMED' if joined_restart else 'RAW_Y_CONFIRMED'
+
+
+def raw_merge_preview(near_seed,wide_raw,anchor):
+    """Optional long current wide-mask preview; never extend a short trace.
+    Called only after the original raw Y/joined recovery has succeeded.
+    """
+    result=trace_raw(wide_raw,anchor,narrow_tail=True,max_forward=2.0)
+    if result is None:return None
+    p,b=result
+    if b[-1,0]<1.40:return None
+    lo=max(float(near_seed[0,0]),float(b[0,0]))
+    hi=min(float(near_seed[-1,0]),float(b[-1,0]))
+    if hi-lo<.35:return None
+    x=np.linspace(lo,hi,20)
+    if np.max(np.abs(np.interp(x,near_seed[:,0],near_seed[:,1])-np.interp(x,b[:,0],b[:,1])))>.035:return None
+    return p
