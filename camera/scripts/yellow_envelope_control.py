@@ -140,3 +140,144 @@ class YellowGuard:
     def evidence(self):
         return dict(yellow_guard_adjusted_frames=self.adjusted,yellow_guard_slowed_frames=self.slowed,
                     yellow_guard_stop_frames=self.stopped,yellow_unobserved_frames=self.unobserved,yellow_guard_target_m=self.target,yellow_guard_refined=self.refine,yellow_pace_correction_frames=self.pace_correction_frames)
+
+
+# Opt-in Gazebo comparison. The active C1 gate already assumes this braking
+# rate and reaction interval. These are provisional model assumptions, NOT
+# measured actuator guarantees. Keep the zero-command behavior unchanged.
+STOP_BRAKE=1.5
+STOP_REACTION=.25
+STOP_STEP=.025
+STOP_PAD=.035+MARGIN
+SIDE_BRAKE_TRIGGER_GAP=.35
+SIDE_BRAKE_HOLD_NS=250_000_000
+
+def _straight_stop_conflict(points,horizon):
+    # Exact swept rectangle along a straight rear-axle path; no future
+    # observations are inferred from absent pixels.
+    x,y=points.T
+    hit=(np.abs(y)<=HALF_WIDTH+STOP_PAD)&(x>=X_MIN-STOP_PAD)&(x<=horizon+X_MAX+STOP_PAD)
+    if not hit.any():return None
+    return max(0.,float(x[hit].min())-X_MAX-STOP_PAD)
+
+def _turn_stop_conflict(points,k,horizon,turn_distance):
+    # Sample a turn continuing for turn_distance then straightening.
+    # The full-turn and partial-turn hypotheses cover additional possible
+    # brake trajectories, but are not continuous-time dynamics certification.
+    if abs(k)<1e-9 or turn_distance<=1e-9:return _straight_stop_conflict(points,horizon)
+    s=np.linspace(0.,horizon,max(2,int(math.ceil(horizon/STOP_STEP))+1))
+    a=np.minimum(s,turn_distance)
+    t=k*a
+    rest=s-a
+    x=np.sin(t)/k+rest*np.cos(t)
+    y=(1-np.cos(t))/k+rest*np.sin(t)
+    # Add sampling allowance to the rectangular corridor. Broad-phase bounds
+    # include all possibly intersecting padded rectangles.
+    pad=STOP_PAD+.5*STOP_STEP*(1.+abs(k)*math.hypot(X_MAX,HALF_WIDTH))
+    radius=math.hypot(max(-X_MIN,X_MAX)+pad,HALF_WIDTH+pad)
+    keep=(points[:,0]>=x.min()-radius)&(points[:,0]<=x.max()+radius)&(points[:,1]>=y.min()-radius)&(points[:,1]<=y.max()+radius)
+    p=points[keep]
+    if not len(p):return None
+    dx=p[None,:,0]-x[:,None];dy=p[None,:,1]-y[:,None]
+    c=np.cos(t)[:,None];sn=np.sin(t)[:,None]
+    u=c*dx+sn*dy;v=-sn*dx+c*dy
+    hit=((u>=X_MIN-pad)&(u<=X_MAX+pad)&(np.abs(v)<=HALF_WIDTH+pad)).any(axis=1)
+    return float(s[np.flatnonzero(hit)[0]]) if hit.any() else None
+
+def observed_brake_conflict(points,k,previous_k,speed,reaction):
+    """Earliest observed yellow conflict under alternative stopping paths.
+
+    Check a straightened stop, retained steering and steering that straightens
+    after the reaction interval. Only currently observed yellow can constrain
+    the command; no guarantee of visibility or collision-free motion.
+    """
+    a=np.asarray(points,float)
+    if a.ndim!=2 or a.shape[1]!=2 or len(a)<8 or not np.isfinite(a).all():return None,None
+    horizon=max(.20,speed*reaction+speed*speed/(2*STOP_BRAKE))
+    best=_straight_stop_conflict(a,horizon);reason='STRAIGHTENED_STOP' if best is not None else None
+    curves=[k]
+    if abs(previous_k-k)>.15:curves.append(previous_k)
+    for q in curves:
+        if abs(q)<.12:continue
+        # Avoid predicting a full circle from a local constant-curvature fit.
+        limit=min(horizon,math.pi/(2*abs(q)))
+        for arc,label in ((limit,'RETAINED_STEER'),(min(limit,speed*reaction),'STEER_THEN_STRAIGHT')):
+            check_to=min(horizon,best) if best is not None else horizon
+            if check_to<=0.:break
+            hit=_turn_stop_conflict(a,q,check_to,min(arc,check_to))
+            if hit is not None and (best is None or hit<best):
+                best,reason=hit,label
+    return best,reason
+
+class BrakeEnvelopeGuard:
+    """Additional speed-only gate for the experimental ten-target simulation.
+
+    The accepted-command speed history is a conservative provisional proxy,
+    not measured speed. In particular a zero target command does not reset
+    residual-speed memory. No pose or scripted traffic truth is consumed.
+    """
+    def __init__(self):
+        self.speed_proxy=0.;self.last_stamp=None;self.last_k=0.
+        self.reason='NOT_USED';self.conflict=None;self.path_kind=None;self.cap=None
+        self.limited=0;self.stopped=0;self.overspeed=0;self.unknown=0
+        self.last_side_stamp=None;self.side_gap=None;self.active_frames=0
+    def apply(self,v,w,state,points,stamp,previous_speed,age_s=0.,*,lidar_points=None,lidar_valid=False):
+        dt=0. if self.last_stamp is None else max(0.,min(.15,(stamp-self.last_stamp)/1e9))
+        self.last_stamp=stamp
+        self.speed_proxy=max(0.,previous_speed,self.speed_proxy-STOP_BRAKE*dt)
+        self.reason='NO_MOVING_PATH';self.conflict=None;self.path_kind=None;self.cap=None;self.side_gap=None
+        # The added stop-envelope cap is intentionally restricted to close
+        # visible lateral traffic on curves. A global straightened-stop check
+        # can needlessly stop a centered vehicle in every sharp bend.
+        if lidar_valid and lidar_points is not None:
+            p=np.asarray(lidar_points,float)
+            if p.ndim==2 and p.shape[1]==2 and len(p) and np.isfinite(p).all():
+                x,y=p.T
+                side=(x>=X_MIN-.10)&(x<=X_MAX+.45)&(np.abs(y)>=HALF_WIDTH)
+                if side.any():
+                    self.side_gap=float(np.abs(y[side]).min()-HALF_WIDTH)
+                    if self.side_gap<=SIDE_BRAKE_TRIGGER_GAP:self.last_side_stamp=stamp
+        if v<=0:return v,w,state
+        if not np.isfinite([v,w,previous_speed,age_s]).all():
+            self.reason='INVALID_BRAKE_INPUT';self.stopped+=1
+            return 0.,0.,'YELLOW_BRAKE_ENVELOPE_STOP'
+        k=w/v
+        close_side=self.last_side_stamp is not None and 0<=stamp-self.last_side_stamp<=SIDE_BRAKE_HOLD_NS
+        if not close_side or max(abs(k),abs(self.last_k))<.20:
+            self.reason='BRAKE_ENVELOPE_INACTIVE';return v,w,state
+        self.active_frames+=1
+        reaction=STOP_REACTION+min(.15,max(0.,age_s))
+        speed=max(v,self.speed_proxy)
+        self.conflict,self.path_kind=observed_brake_conflict(points,k,self.last_k,speed,reaction)
+        if self.conflict is None:
+            self.reason='NO_OBSERVED_BRAKE_CONFLICT_UNKNOWN';self.unknown+=1
+            return v,w,state
+        dist=max(0.,self.conflict-STOP_STEP)
+        self.cap=max(0.,math.sqrt((STOP_BRAKE*reaction)**2+2*STOP_BRAKE*dist)-STOP_BRAKE*reaction)
+        if self.speed_proxy>self.cap+.10:
+            self.overspeed+=1
+            self.reason='BRAKE_ENVELOPE_OVERSPEED'
+            self.stopped+=1
+            return 0.,0.,'YELLOW_BRAKE_ENVELOPE_STOP'
+        cap=min(v,self.cap)
+        if cap<=.05:
+            self.reason='BRAKE_ENVELOPE_STOP';self.stopped+=1
+            return 0.,0.,'YELLOW_BRAKE_ENVELOPE_STOP'
+        if cap<v-1e-9:self.reason='BRAKE_ENVELOPE_SPEED_CAP';self.limited+=1
+        else:self.reason='BRAKE_ENVELOPE_WITHIN_CAP'
+        return cap,cap*k,state
+    def confirm(self,v,w):
+        if v>0:
+            self.speed_proxy=max(self.speed_proxy,v)
+            self.last_k=w/v
+    def evidence(self):
+        return dict(yellow_brake_envelope_enabled=True,
+                    yellow_brake_envelope_scope='OBSERVED_CLOSE_SIDE_TRAFFIC_CURVE_GAZEBO_COMMAND_PROXY_NO_CONTINUOUS_CERTIFICATION',
+                    yellow_brake_envelope_side_trigger_m=SIDE_BRAKE_TRIGGER_GAP,
+                    yellow_brake_envelope_active_frames=self.active_frames,
+                    yellow_brake_envelope_assumed_brake_mps2=STOP_BRAKE,
+                    yellow_brake_envelope_reaction_s=STOP_REACTION,
+                    yellow_brake_envelope_limited_frames=self.limited,
+                    yellow_brake_envelope_stopped_frames=self.stopped,
+                    yellow_brake_envelope_overspeed_frames=self.overspeed,
+                    yellow_brake_envelope_unknown_frames=self.unknown)

@@ -38,6 +38,42 @@ class RefineTests(unittest.TestCase):
     def test_overlap_stop(self):
         g=YellowGuard(refine=True)
         self.assertEqual(g.apply(1.,0.,'TRACKING',line(.05,.20,.30)),(0.,0.,'YELLOW_PATH_UNSAFE'))
+    def test_brake_envelope_side_curve_trigger_only(self):
+        from yellow_envelope_control import BrakeEnvelopeGuard,observed_brake_conflict
+        for sign in (-1.,1.):
+            k=sign*.25
+            q=np.linspace(.20,1.65,200);t=k*q
+            a=np.column_stack((np.sin(t)/k,(1-np.cos(t))/k))
+            n=np.column_stack((-np.sin(t),np.cos(t)))
+            p=np.vstack((a+.225*n,a-.225*n));p=p[(p[:,0]>=.25)&(p[:,0]<=1.55)]
+            side=np.array([[.20,sign*.39]])
+            g=BrakeEnvelopeGuard()
+            # No added restriction in an ordinary bend without a close
+            # observed side hazard; a stale scan cannot initiate the gate.
+            self.assertEqual(g.apply(1.4,k*1.4,'TRACKING',p,1_000_000_000,0.,.02,
+                                     lidar_points=side,lidar_valid=False),(1.4,k*1.4,'TRACKING'))
+            v,w,state=g.apply(1.4,k*1.4,'TRACKING',p,1_017_000_000,0.,.02,
+                              lidar_points=side,lidar_valid=True)
+            self.assertEqual(state,'TRACKING');self.assertGreater(v,0.)
+            self.assertLess(v,1.4);self.assertAlmostEqual(w/v,k)
+            self.assertEqual(g.reason,'BRAKE_ENVELOPE_SPEED_CAP')
+            self.assertEqual(g.path_kind,'STRAIGHTENED_STOP')
+            # Accepted high-speed command cannot be erased by a later zero.
+            g=BrakeEnvelopeGuard();g.confirm(1.4,k*1.4)
+            out=g.apply(1.4,k*1.4,'TRACKING',p,2_000_000_000,1.4,.02,
+                        lidar_points=side,lidar_valid=True)
+            self.assertEqual(out,(0.,0.,'YELLOW_BRAKE_ENVELOPE_STOP'))
+            self.assertEqual(g.reason,'BRAKE_ENVELOPE_OVERSPEED')
+            g.confirm(0.,0.)
+            g.apply(0.,0.,'LIDAR_OBSTACLE_STOP',p,2_017_000_000,0.,.02)
+            self.assertGreater(g.speed_proxy,1.3)
+            # Hold only briefly; fresh observed points on a plain straight
+            # do not themselves impose a speed cap.
+            h=BrakeEnvelopeGuard()
+            self.assertEqual(h.apply(1.4,0.,'TRACKING',np.vstack((line(.225),line(-.225))),1_000_000_000,0.,.02,
+                                     lidar_points=side,lidar_valid=True),(1.4,0.,'TRACKING'))
+            self.assertEqual(observed_brake_conflict(np.empty((0,2)),k,0.,1.4,.25),(None,None))
+
     def test_heading_damping(self):
         for sign in (-1,1):
             a=straight_curvature(0.,sign*.05,1.2)
