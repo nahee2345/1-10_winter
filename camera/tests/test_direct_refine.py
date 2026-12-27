@@ -618,6 +618,36 @@ class RefineTests(unittest.TestCase):
         # Keep the prior single-target entry policy unchanged.
         t=SingleTargetOvertakeTrial(1)
         self.assertEqual(call(t,.90),(1.2,0.,'TRACKING'));self.assertEqual(t.gap_open_attempts,0)
+    def test_fleet_front_conflict_reused_only_within_frame(self):
+        import single_target_overtake_trial as o
+        from c1_follow_guard import C1FollowGuard
+        x=np.linspace(.30,2.4,100);follow=np.column_stack((x,np.zeros_like(x)))
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist())
+        yellow=np.vstack((line(-.225,.20,1.55),line(.675,.20,1.55)))
+        g=C1FollowGuard();g.valid=True
+        g.points=np.column_stack((np.full(9,1.4),np.linspace(-.125,.125,9)))
+        t=o.SingleTargetOvertakeTrial(10)
+        def run(stamp):
+            return t.update(1.2,0.,'TRACKING',stamp=stamp,wide=[guide(0.),guide(.45)],
+                            follow=follow,yellow=yellow,guard=g,age=.05,delta=.05,previous_speed=.45)
+        with patch.object(o,'observed_front_conflict',wraps=o.observed_front_conflict) as query:
+            v,w,state=run(1_000_000_000)
+            self.assertEqual(query.call_count,1);self.assertEqual(t.phase,'CHANGING')
+            self.assertGreater(v,0.);self.assertGreater(w,0.)
+        # A blocked adjacent guide is not confused with an insufficient gap.
+        t=o.SingleTargetOvertakeTrial(10)
+        g.points=np.vstack((g.points,[[1.2,.45]]))
+        self.assertEqual(run(1_000_000_000),(1.2,0.,'TRACKING'))
+        self.assertEqual(t.entry_block_reason,'NO_SAFE_ADJACENT')
+        self.assertIn('OBSERVED_ADJACENT_OBSTACLE',t.entry_candidate_rejection_counts)
+        t=o.SingleTargetOvertakeTrial(10)
+        g.points=np.column_stack((np.full(9,.90),np.linspace(-.125,.125,9)))
+        # Isolate the gap classification from the separately validated
+        # swept transition in this synthetic branch test.
+        with patch.object(t,'safe',return_value=True):
+            self.assertEqual(run(1_000_000_000),(1.2,0.,'TRACKING'))
+        self.assertEqual(t.entry_block_reason,'FRONT_GAP_TOO_SHORT')
+
     def test_single_target_trial_selects_clear_adjacent_guide(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import SingleTargetOvertakeTrial
@@ -1256,9 +1286,42 @@ class RefineTests(unittest.TestCase):
                     proc=subprocess.run(['bash',str(testdir/'run_camera_direct.sh'),f'traffic-moving-{count}',light],
                         env=env,text=True,capture_output=True,check=True)
                     self.assertEqual(proc.stdout.strip(),f'{count}|{light}|two-laps|fast|0')
+            (testdir/'run_track100m.sh').write_text('printf "%s|%s|%s|%s\n" "$TT02_TRAFFIC_COUNT" "$TT02_SPEED6" "$TT02_REQUIRED_LAPS" "$TT02_TRAFFIC_SECONDS"\n')
+            proc=subprocess.run(['bash',str(testdir/'run_camera_direct.sh'),'traffic-moving-10-pace','normal'],
+                env=env,text=True,capture_output=True,check=True)
+            self.assertEqual(proc.stdout.strip(),'10|1|10|1200')
             proc=subprocess.run(['bash',str(testdir/'run_camera_direct.sh'),'traffic-moving-3','invalid'],
                 env=env,text=True,capture_output=True)
             self.assertEqual(proc.returncode,2)
+    def test_fleet_local_pass_events_reject_false_crossings(self):
+        from evaluate_moving_traffic import fleet_forward_pass_events
+        d=np.array([101.,100.4,100.,99.6,99.])
+        x=np.array([1.,.4,0.,-.4,-1.])
+        y=np.full(5,.45);h=np.zeros(5);t=np.arange(5)*.1
+        def count(d,x,y,t=t):return fleet_forward_pass_events(d,x,y,h,t,100.)[0]
+        self.assertEqual(count(d,x,y),1)  # physical pass at road-station seam
+        self.assertEqual(count(d[::-1],x[::-1],y),0)  # rear -> ahead is not ego pass
+        self.assertEqual(count(d,x,np.zeros(5)),0)  # no side-by-side geometry
+        self.assertEqual(count(np.array([48.,49.,50.,51.,52.]),x,y),0)  # distant wrap
+        self.assertEqual(count(d,x,y,np.array([0.,.1,.5,.6,.7])),0)  # data gap
+        self.assertEqual(fleet_forward_pass_events(d,x,y,h,np.zeros(5),100.)[0],0)
+
+    def test_fleet_performance_keeps_endurance_and_pace_independent(self):
+        from evaluate_moving_traffic import fleet_performance_metrics
+        results=[dict(target_name='traffic_1',aligned_pose_coverage=True,
+                      measured_average_kmh=4.65,measured_elapsed_sim_s=773.68)]
+        run=dict(input_fps_status='FAIL',fps_status='FAIL',input_fps_wall=59.55,
+                 output_fps_wall=49.53,return_progress_source='DISABLED_MULTI_TARGET')
+        result=fleet_performance_metrics(results,run,True,10)
+        self.assertEqual(result['endurance_status'],'PASS')
+        self.assertEqual(result['pace_status'],'FAIL')
+        self.assertEqual(result['performance_goal_status'],'FAIL')
+        self.assertAlmostEqual(result['measured_average_lap_s'],77.368)
+        results[0]['measured_average_kmh']=6.1;run.update(input_fps_status='PASS',fps_status='PASS')
+        self.assertEqual(fleet_performance_metrics(results,run,True,10)['performance_goal_status'],'PASS')
+        results[0]['aligned_pose_coverage']=False
+        self.assertEqual(fleet_performance_metrics(results,run,True,10)['performance_goal_status'],'UNVERIFIED')
+
     def test_receiver_sequence_span(self):
         r=input_metrics((1,1000000000,1000000000),(61,2000000000,2000000000))
         self.assertEqual(r['input_fps_wall'],60.);self.assertEqual(r['input_fps_status'],'PASS')
