@@ -9,11 +9,11 @@ from c1_follow_guard import swept_gap,MAX_AGE
 from c1_core import FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
 from yellow_envelope_control import clearance as yellow_arc_clearance, X_MIN, X_MAX, HALF_WIDTH
 
-def straight_fit(a,min_end=1.70):
+def straight_fit(a,min_end=1.70,*,max_end=2.35):
     a=np.asarray(a,dtype=float)
     if a.ndim!=2 or a.shape[1]!=2 or len(a)<8 or not np.isfinite(a).all():return None
     a=a[np.argsort(a[:,0])]
-    a=a[(a[:,0]>=.25)&(a[:,0]<=2.35)]
+    a=a[(a[:,0]>=.25)&(a[:,0]<=max_end)]
     if len(a)<8 or a[0,0]>.65 or a[-1,0]<min_end or np.ptp(a[:,0])<min(1.10,min_end-.45):return None
     k,y=np.polyfit(a[:,0],a[:,1],1)
     if abs(k)>.65 or np.max(np.abs(a[:,1]-(y+k*a[:,0])))>.045:return None
@@ -42,6 +42,38 @@ def guides(wide,min_end=1.70):
         if not any(abs(fit[0]-q[0])<.035 and abs(fit[1]-q[1])<.06 for q in result):
             result.append(fit)
     return result
+
+def corroborated_entry_prefix(a,near):
+    """Only for a fully observed transition prefix, not a blind short guide.
+
+    The ordinary candidate rear-axle horizon is 1.65 m, plus the forward
+    corner radius of the vehicle footprint. A bend AFTER that envelope need not invalidate entry.
+    Retain the same fit residual and confirm the prefix independently
+    in the current near scale. No extension through an occlusion.
+    """
+    if straight_fit(a) is not None:return None
+    fit=straight_fit(a,min_end=1.65+math.hypot(FRONT_EXTENT,CAR_WIDTH/2),max_end=2.08)
+    if fit is None:return None
+    matches=[]
+    for p in near:
+        try:b=np.asarray(p['points_xy_m'],float)+[CAMERA_X,0.]
+        except (KeyError,ValueError,TypeError):continue
+        q=straight_fit(b,min_end=.90)
+        if q is None or abs(q[0]-fit[0])>.035 or abs(q[1]-fit[1])>.10:continue
+        if not base_matches(b,fit):continue
+        if not any(abs(q[0]-old[0])<.035 and abs(q[1]-old[1])<.06 for old in matches):matches.append(q)
+    return fit if len(matches)==1 else None
+
+def local_entry_guides(wide,near,normal):
+    extra=[]
+    for p in wide:
+        try:a=np.asarray(p['points_xy_m'],float)+[CAMERA_X,0.]
+        except (KeyError,ValueError,TypeError):continue
+        fit=corroborated_entry_prefix(a,near)
+        if fit is None:continue
+        if not any(abs(fit[0]-q[0])<.035 and abs(fit[1]-q[1])<.06 for q in normal+extra):
+            extra.append(fit)
+    return extra
 
 def base_matches(follow,fit):
     """Require current camera-selected path to match the maneuver's target."""
@@ -139,11 +171,11 @@ def observed_front_conflict(guard,follow,k):
     # Use the same swept-envelope distance as the braking controller.
     return swept_gap(p,k,4.,a)
 
-def adjacent_rejection(fit,current,yellow,guard):
+def adjacent_rejection(fit,current,yellow,guard,*,detail=None):
     """Existing forward-only candidate gates, with explicit rejection causes."""
     d=fit[0]-current[0]
     if not .32<=abs(d)<=.58 or abs(fit[1]-current[1])>.10:return 'PARALLEL_GUIDE_GEOMETRY'
-    if lane_signature(yellow,fit) is None:return 'BOUNDARY_SUPPORT'
+    if lane_signature(yellow,fit,detail=detail) is None:return 'BOUNDARY_SUPPORT'
     p=guard.points
     if len(p):
         forward=(p[:,0]>=.25)&(p[:,0]<=1.65+FRONT_EXTENT)
@@ -194,40 +226,67 @@ def tracking_curvature(fit):
     y=offset+slope*look
     return float(np.clip(2*y/(look*look+y*y),-.95,.95))
 
-def boundary_support(yellow,fit):
+def boundary_support(yellow,fit,*,detail=None):
     # Straight boundary lines from currently observed pixels only.
     # Require both boundaries for lane-change entry, with no map extrapolation
     # across a taper or curve. Used to cover the camera's near blind region.
-    if yellow is None or len(yellow)<16:return None
+    if yellow is None or len(yellow)<16:
+        if detail is not None:detail.append('INSUFFICIENT_TOTAL_POINTS')
+        return None
     a=np.asarray(yellow,float);x=a[:,0];y=a[:,1]
     a=a[(x>=.30)&(x<=1.40)]
     models=[]
     for sign in (-1,1):
         b=a[sign*(a[:,1]-fit[0]-fit[1]*a[:,0])>.13]
-        if len(b)<8 or np.ptp(b[:,0])<.25:return None
+        if len(b)<8 or np.ptp(b[:,0])<.25:
+            if detail is not None:detail.append(f'SIDE_{sign}_INSUFFICIENT_POINTS_OR_SPAN')
+            return None
         k,z=np.polyfit(b[:,0],b[:,1],1)
-        if abs(k-fit[1])>.15 or np.max(np.abs(b[:,1]-k*b[:,0]-z))>.055:return None
+        if abs(k-fit[1])>.15:
+            if detail is not None:detail.append(f'SIDE_{sign}_SLOPE_MISMATCH')
+            return None
+        if np.max(np.abs(b[:,1]-k*b[:,0]-z))>.055:
+            if detail is not None:detail.append(f'SIDE_{sign}_FIT_RESIDUAL')
+            return None
         # Extend only a verified straight local line into the near blind area;
         # the current observed endpoint remains the forward limit.
         q=np.linspace(-.15,min(1.40,float(b[:,0].max())),80)
         models.append(np.column_stack((q,z+k*q)))
     return np.vstack(models)
 
-def lane_signature(yellow,fit):
+def lane_signature(yellow,fit,*,detail=None):
     """Observed distances to BOTH outer boundaries, perpendicular to stripe.
     A local identity cue only; it does not certify rear visibility or topology.
     """
-    support=boundary_support(yellow,fit)
+    support=boundary_support(yellow,fit,detail=detail)
     if support is None:return None
     y=support[:,1]-fit[0]-fit[1]*support[:,0]
     scale=math.hypot(1.,fit[1])
     left=y[y>0];right=-y[y<0]
     if not len(left) or not len(right):return None
     d=(float(np.median(right)/scale),float(np.median(left)/scale))
+    if min(d)<=.13 and detail is not None:detail.append('BOUNDARY_OFFSET_TOO_CLOSE')
     return d if min(d)>.13 else None
 
 def same_lane_signature(a,b):
     return a is not None and b is not None and max(abs(x-y) for x,y in zip(a,b))<=.085 and abs(sum(a)-sum(b))<=.10
+
+def shadow_prefix_candidate(wide,near,fits,current,yellow,guard,gap):
+    """Diagnostic only. Forward geometry is not rear clearance or permission to move."""
+    if gap is None or gap<.85:return 'FRONT_GAP_TOO_SHORT'
+    extra=local_entry_guides(wide,near,fits)
+    if not extra:return 'NO_CORROBORATED_PREFIX'
+    rejections=set()
+    for fit in extra:
+        rejection=adjacent_rejection(fit,current,yellow,guard)
+        if rejection is None:
+            plan=transition(*fit)
+            if not boundaries_visible(yellow,plan,2):rejection='TRANSITION_BOUNDARY_SUPPORT'
+            elif path_clearance(yellow,plan,(X_MIN,X_MAX,HALF_WIDTH))<.035:rejection='TRANSITION_YELLOW_CLEARANCE'
+            elif path_clearance(guard.points,plan)<.13:rejection='TRANSITION_OBSTACLE_CLEARANCE'
+            else:return 'FORWARD_GEOMETRY_ONLY_REAR_UNKNOWN'
+        rejections.add(rejection)
+    return '|'.join(sorted(rejections))
 
 class SingleTargetOvertakeTrial:
     # Only for the scripted 3 km/h single target. Command-based progress is
@@ -246,9 +305,11 @@ class SingleTargetOvertakeTrial:
     TARGET_MAX=1.0
     EGO_FACTOR=.80
     RETURN_FRONT_LIMIT=-REAR_EXTENT-.10-.15
-    def __init__(self,target_count=1):
+    def __init__(self,target_count=1,*,shadow_prefix=False):
         if target_count not in (1,2,3,10):raise ValueError('invalid scripted target count')
         self.target_count=target_count
+        if shadow_prefix and target_count!=10:raise ValueError('shadow prefix requires the ten-target simulation')
+        self.shadow_prefix=bool(shadow_prefix);self.shadow_last_scan=None;self.shadow_counts={}
         self.phase='FOLLOW';self.last_fit=None;self.path=None;self.last_stamp=None
         self.centered=0;self.started=0;self.changed=0;self.waited=0
         self.reason='FOLLOW';self.commanded_frames=0
@@ -272,7 +333,7 @@ class SingleTargetOvertakeTrial:
         self.front_trigger_frames=0;self.candidate_generated=0;self.no_front_frames=0;self.no_adjacent_frames=0
         self.blocked_since=None;self.retry_after=0;self.blocked_aborts=0
         self.candidate_rejection=None;self.candidate_yellow_clearance=None;self.candidate_obstacle_clearance=None
-        self.entry_block_reason=None;self.entry_block_counts={};self.entry_candidate_rejection_counts={}
+        self.entry_block_reason=None;self.entry_rejection_detail=None;self.entry_shadow_status=None;self.entry_block_counts={};self.entry_candidate_rejection_counts={}
     def entry_fit_for_speed(self,follow,k,previous_speed):
         if follow is None:return None
         current=straight_fit(follow)
@@ -442,7 +503,7 @@ class SingleTargetOvertakeTrial:
         dt=max(0.,min(.10,raw_dt))
         self.last_stamp=stamp;self.path=None;self.completion_pending=False;self.recovery_pending=False;self.recovery_follow=None
         healthy=guard.valid and 0<=age<=MAX_AGE and -.10<=delta<=MAX_AGE
-        self.entry_front_gap=None;self.command_arc_clearance=None;self.entry_block_reason=None
+        self.entry_front_gap=None;self.command_arc_clearance=None;self.entry_block_reason=None;self.entry_rejection_detail=None;self.entry_shadow_status=None
         if not healthy:
             self.reset_stall()
             if self.phase!='FOLLOW':
@@ -569,22 +630,32 @@ class SingleTargetOvertakeTrial:
                 self.phase='FOLLOW';self.prepared=0
                 return v,w,state
             self.front_trigger_frames+=1
-            options=[]
+            options=[];details=[]
             for fit in fits:
                 d=fit[0]-current[0]
-                rejection=adjacent_rejection(fit,current,yellow,guard)
+                detail=[]
+                rejection=adjacent_rejection(fit,current,yellow,guard,detail=detail)
                 if rejection is None:
                     path=transition(*fit)
                     if self.safe(path,yellow,guard):
                         options.append((abs(abs(d)-.45),fit,path,d))
                     else:rejection='TRANSITION_'+str(self.candidate_rejection or 'UNKNOWN')
                 if rejection is not None:
+                    details.append(f'{d:+.3f}:{rejection}'+(':'+','.join(detail) if detail else ''))
                     self.entry_candidate_rejection_counts[rejection]=self.entry_candidate_rejection_counts.get(rejection,0)+1
             too_close=adaptive and gap<self.FLEET_ENTRY_GAP
             if not options or too_close:
                 self.entry_block_reason=('FRONT_GAP_TOO_SHORT' if options and too_close else
                                          'NO_WIDE_GUIDES' if not fits else 'NO_SAFE_ADJACENT')
                 self.entry_block_counts[self.entry_block_reason]=self.entry_block_counts.get(self.entry_block_reason,0)+1
+                self.entry_rejection_detail=('FRONT_GAP_TOO_SHORT' if options and too_close else
+                                             '|'.join(details) or self.entry_block_reason)
+                # Once per distinct scan, evaluate the alternative prefix
+                # without ever feeding it to options, path, steering or speed.
+                if self.shadow_prefix and not options and self.shadow_last_scan!=guard.seq:
+                    self.shadow_last_scan=guard.seq
+                    self.entry_shadow_status=shadow_prefix_candidate(wide,near,fits,current,yellow,guard,gap)
+                    self.shadow_counts[self.entry_shadow_status]=self.shadow_counts.get(self.entry_shadow_status,0)+1
                 self.phase='FOLLOW';self.prepared=0
                 if adaptive and self.stall_adjacent:
                     return self.gap_open(v,w,state,stamp,previous_speed,dt)
@@ -769,6 +840,7 @@ class SingleTargetOvertakeTrial:
             experimental_gap_open_timeouts=self.gap_open_timeouts,experimental_gap_open_to_change=self.gap_open_to_change,
             experimental_front_trigger_frames=self.front_trigger_frames,experimental_overtake_paths_activated=self.candidate_generated,
             experimental_no_front_frames=self.no_front_frames,experimental_no_adjacent_frames=self.no_adjacent_frames,
+            experimental_shadow_prefix_enabled=self.shadow_prefix,experimental_shadow_prefix_counts=self.shadow_counts,
             experimental_entry_block_counts=self.entry_block_counts,experimental_entry_candidate_rejection_counts=self.entry_candidate_rejection_counts,
             experimental_recovered_lane_changes=self.recovered_changes,experimental_recovery_identity_frames=self.recovery_identity_frames,
             experimental_recovery_identity_expired=self.recovery_identity_expired,experimental_base_handoff_frames=self.base_handoff_frames,experimental_early_base_frames=self.early_base_frames,experimental_near_abort_frames=self.near_abort_frames,experimental_local_guide_recovered=self.local_recovered,

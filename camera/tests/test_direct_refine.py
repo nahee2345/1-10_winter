@@ -648,6 +648,34 @@ class RefineTests(unittest.TestCase):
             self.assertEqual(run(1_000_000_000),(1.2,0.,'TRACKING'))
         self.assertEqual(t.entry_block_reason,'FRONT_GAP_TOO_SHORT')
 
+    def test_shadow_prefix_never_changes_the_actual_command(self):
+        from single_target_overtake_trial import SingleTargetOvertakeTrial,local_entry_guides,guides
+        from c1_follow_guard import C1FollowGuard
+        x=np.linspace(.30,2.35,200);nx=np.linspace(.30,1.05,80)
+        follow=np.column_stack((x,np.zeros_like(x)))
+        def guide(x,y):return dict(points_xy_m=np.column_stack((x-.1285,np.broadcast_to(y,x.shape))).tolist())
+        y=-.45-.50*np.clip((x-2.10)/.25,0,1)**2
+        wide=[guide(x,0.),guide(x,y)];near=[guide(nx,0.),guide(nx,-.45)]
+        yellow=np.vstack((line(.225,.2,1.55),line(-.675,.2,1.55)))
+        g=C1FollowGuard();g.valid=True
+        g.points=np.column_stack((np.full(9,1.70),np.linspace(-.125,.125,9)))
+        def run(flag,near_input=near,age=.05):
+            t=SingleTargetOvertakeTrial(10,shadow_prefix=flag)
+            command=t.update(1.2,0.,'TRACKING',stamp=1_000_000_000,wide=wide,near=near_input,
+                             follow=follow,yellow=yellow,guard=g,age=age,delta=.05,previous_speed=1.2)
+            return t,command
+        baseline,base=run(False);t,out=run(True)
+        self.assertEqual(out,base)
+        self.assertEqual(t.phase,baseline.phase)
+        self.assertEqual(t.reason,baseline.reason)
+        self.assertIsNone(t.path);self.assertEqual(t.started,0)
+        self.assertEqual(t.entry_shadow_status,'FORWARD_GEOMETRY_ONLY_REAR_UNKNOWN')
+        self.assertEqual(run(True,near_input=[])[0].entry_shadow_status,'NO_CORROBORATED_PREFIX')
+        self.assertIsNone(run(True,age=.30)[0].entry_shadow_status)
+        g.points=np.vstack((g.points,[[1.,-.45]]))
+        self.assertNotEqual(run(True)[0].entry_shadow_status,'FORWARD_GEOMETRY_ONLY_REAR_UNKNOWN')
+        with self.assertRaises(ValueError):SingleTargetOvertakeTrial(3,shadow_prefix=True)
+
     def test_single_target_trial_selects_clear_adjacent_guide(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import SingleTargetOvertakeTrial
