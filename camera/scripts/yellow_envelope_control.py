@@ -90,6 +90,7 @@ class YellowGuard:
         self.adjusted=0;self.slowed=0;self.stopped=0;self.unobserved=0
         self.speed6=bool(speed6);self.pace_correction_frames=0
         self.clearance=None;self.reason='NOT_USED'
+        self.final_vetoes=0
     def distance(self,points,k,horizon):
         return clearance(points,k,horizon,cap=.12,step=.04) if self.refine else clearance(points,k,horizon)
     def apply(self,v,w,state,points):
@@ -137,6 +138,36 @@ class YellowGuard:
                     cap=candidate;self.pace_correction_frames+=1
         if cap<v:self.slowed+=1
         return cap,cap*q,state
+    def final_observed_gate(self,v,w,state,points,previous_speed):
+        """Veto the final ten-target simulation command, without re-steering.
+
+        The previous accepted command is only a provisional speed proxy.
+        A slowdown request does not instantly remove existing momentum.
+        Check current observed yellow on the actual outgoing curvature over
+        the larger of the ordinary preview and a provisional braking preview.
+        The preview is bounded to local camera geometry, not proof of
+        stopping distance, unseen boundary clearance, or real-car safety.
+        """
+        if v<=0:return v,w,state
+        a=np.asarray(points,float) if points is not None else np.empty((0,2))
+        if (not all(map(math.isfinite,(v,w,previous_speed))) or previous_speed<0.
+                or a.ndim!=2 or a.shape[1]!=2 or len(a)<8 or not np.isfinite(a).all()):
+            self.reason='YELLOW_FINAL_UNOBSERVED'
+            self.clearance=None
+        else:
+            speed=max(v,previous_speed)
+            # Same provisional reaction/braking constants as maneuver recovery.
+            # 1.10 m rear-axle preview leaves room for the .38 m front extent
+            # within the observed-yellow raster's 1.55 m forward limit.
+            horizon=max(float(np.clip(.28+.20*v,.40,.80)),
+                        min(1.10,.35*speed+speed*speed/3.+.15))
+            d=clearance(a,w/v,horizon,cap=.12,step=.025)
+            if d>0.:return v,w,state
+            self.reason='YELLOW_FINAL_PREDICTED_OVERLAP'
+            self.clearance=d
+        self.final_vetoes+=1;self.stopped+=1
+        return 0.,0.,'YELLOW_PATH_UNSAFE'
     def evidence(self):
         return dict(yellow_guard_adjusted_frames=self.adjusted,yellow_guard_slowed_frames=self.slowed,
-                    yellow_guard_stop_frames=self.stopped,yellow_unobserved_frames=self.unobserved,yellow_guard_target_m=self.target,yellow_guard_refined=self.refine,yellow_pace_correction_frames=self.pace_correction_frames)
+                    yellow_guard_stop_frames=self.stopped,yellow_unobserved_frames=self.unobserved,yellow_guard_target_m=self.target,yellow_guard_refined=self.refine,yellow_pace_correction_frames=self.pace_correction_frames,
+                    yellow_guard_final_veto_frames=self.final_vetoes)

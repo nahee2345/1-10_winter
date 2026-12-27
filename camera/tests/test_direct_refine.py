@@ -38,6 +38,37 @@ class RefineTests(unittest.TestCase):
     def test_overlap_stop(self):
         g=YellowGuard(refine=True)
         self.assertEqual(g.apply(1.,0.,'TRACKING',line(.05,.20,.30)),(0.,0.,'YELLOW_PATH_UNSAFE'))
+    def test_final_yellow_veto_retains_previous_speed_preview(self):
+        g=YellowGuard(refine=True)
+        p=np.vstack((line(.25,.2,1.4),line(-.25,.2,1.4),line(.08,1.24,1.30)))
+        # The original short preview is clear, but the previous command's
+        # provisional braking preview still reaches the observed intrusion.
+        self.assertEqual(g.apply(.40,0.,'TRACKING',p),(.40,0.,'TRACKING'))
+        self.assertEqual(g.final_observed_gate(.40,0.,'TRACKING',p,1.50),(0.,0.,'YELLOW_PATH_UNSAFE'))
+        self.assertEqual(g.reason,'YELLOW_FINAL_PREDICTED_OVERLAP')
+        self.assertEqual(g.evidence()['yellow_guard_final_veto_frames'],1)
+
+    def test_final_yellow_veto_keeps_clear_command(self):
+        g=YellowGuard(refine=True)
+        p=np.vstack((line(.30,.2,1.45),line(-.30,.2,1.45)))
+        self.assertEqual(g.final_observed_gate(1.50,0.,'TRACKING',p,2.),(1.50,0.,'TRACKING'))
+        self.assertEqual(g.final_vetoes,0)
+
+    def test_final_yellow_veto_checks_overridden_curvature(self):
+        g=YellowGuard(refine=True)
+        p=np.vstack((line(.30,.2,1.45),line(-.30,.2,1.45)))
+        self.assertEqual(g.apply(.40,0.,'TRACKING',p),(.40,0.,'TRACKING'))
+        self.assertEqual(g.final_observed_gate(.40,.32,'TRACKING',p,1.50),(0.,0.,'YELLOW_PATH_UNSAFE'))
+        self.assertEqual(g.reason,'YELLOW_FINAL_PREDICTED_OVERLAP')
+
+    def test_final_yellow_veto_missing_observation_and_existing_stop(self):
+        g=YellowGuard(refine=True)
+        self.assertEqual(g.final_observed_gate(0.,0.,'LIDAR_RECOVERY_WAIT',None,1.),(0.,0.,'LIDAR_RECOVERY_WAIT'))
+        self.assertEqual(g.final_vetoes,0)
+        self.assertEqual(g.final_observed_gate(.40,0.,'TRACKING',np.empty((0,2)),1.),(0.,0.,'YELLOW_PATH_UNSAFE'))
+        self.assertEqual(g.reason,'YELLOW_FINAL_UNOBSERVED')
+        self.assertEqual(g.final_vetoes,1)
+
     def test_heading_damping(self):
         for sign in (-1,1):
             a=straight_curvature(0.,sign*.05,1.2)

@@ -309,6 +309,15 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                     v=w=0.;state='OVERTAKE_WAIT'
                                     overtake_trial.reason='WAIT_'+yellow_guard.reason
                                     controller.trial_overtake_reason=overtake_trial.reason
+                    # The earlier yellow check used the base camera command.
+                    # Validate the actual outgoing curvature and the prior speed
+                    # after all ten-target overrides, before final LiDAR braking.
+                    if merge_priority is not None and yellow_guard is not None and v>0:
+                        final_guard_start=time.perf_counter()
+                        v,w,state=yellow_guard.final_observed_gate(v,w,state,yellow,previous_speed)
+                        guard_ms+=(time.perf_counter()-final_guard_start)*1000
+                        if state=='YELLOW_PATH_UNSAFE':
+                            controller.mode_reason=yellow_guard.reason
                     # Include time spent generating and validating the maneuver.
                     # Never send a command using a scan that expired meanwhile.
                     age_s+=max(0.,time.monotonic()-lidar_read_wall)-max(0.,scan_age_elapsed)
