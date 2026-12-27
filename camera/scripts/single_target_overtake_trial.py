@@ -139,16 +139,20 @@ def observed_front_conflict(guard,follow,k):
     # Use the same swept-envelope distance as the braking controller.
     return swept_gap(p,k,4.,a)
 
-def adjacent_available(fit,current,yellow,guard):
-    """Cheap observed-corridor rejection before creating a transition."""
+def adjacent_rejection(fit,current,yellow,guard):
+    """Existing forward-only candidate gates, with explicit rejection causes."""
     d=fit[0]-current[0]
-    if not .32<=abs(d)<=.58 or abs(fit[1]-current[1])>.10:return False
-    if lane_signature(yellow,fit) is None:return False
+    if not .32<=abs(d)<=.58 or abs(fit[1]-current[1])>.10:return 'PARALLEL_GUIDE_GEOMETRY'
+    if lane_signature(yellow,fit) is None:return 'BOUNDARY_SUPPORT'
     p=guard.points
     if len(p):
         forward=(p[:,0]>=.25)&(p[:,0]<=1.65+FRONT_EXTENT)
-        if np.any(forward & (np.abs(p[:,1]-fit[0]-fit[1]*p[:,0])<=CAR_WIDTH/2+.13)):return False
-    return True
+        if np.any(forward & (np.abs(p[:,1]-fit[0]-fit[1]*p[:,0])<=CAR_WIDTH/2+.13)):
+            return 'OBSERVED_ADJACENT_OBSTACLE'
+    return None
+
+def adjacent_available(fit,current,yellow,guard):
+    return adjacent_rejection(fit,current,yellow,guard) is None
 
 def transition(offset,slope,horizon=1.65):
     # Observed straight stripe plus cubic lateral blend. No global map.
@@ -268,6 +272,7 @@ class SingleTargetOvertakeTrial:
         self.front_trigger_frames=0;self.candidate_generated=0;self.no_front_frames=0;self.no_adjacent_frames=0
         self.blocked_since=None;self.retry_after=0;self.blocked_aborts=0
         self.candidate_rejection=None;self.candidate_yellow_clearance=None;self.candidate_obstacle_clearance=None
+        self.entry_block_reason=None;self.entry_block_counts={};self.entry_candidate_rejection_counts={}
     def entry_fit_for_speed(self,follow,k,previous_speed):
         if follow is None:return None
         current=straight_fit(follow)
@@ -279,7 +284,7 @@ class SingleTargetOvertakeTrial:
     def reset_stall(self):
         self.stall_since=None;self.stall_elapsed_s=0.;self.stall_adjacent=False
         self.gap_open_since=None
-    def observe_stall(self,v,w,state,stamp,follow,wide,yellow,guard):
+    def observe_stall(self,v,w,state,stamp,follow,wide,yellow,guard,front_gap):
         """Observe a blocked current corridor and a parallel adjacent stripe.
         Short current observations can authorize deceleration only, not steering.
         No lead speed/identity or rear clearance is inferred from missing returns.
@@ -287,7 +292,7 @@ class SingleTargetOvertakeTrial:
         if self.target_count!=10 or state!='TRACKING' or v<=0 or follow is None:
             self.reset_stall();return None
         k=w/v
-        gap=observed_front_conflict(guard,follow,k)
+        gap=front_gap
         if gap is None or not 0.<=gap<=self.STALL_FRONT_MAX:
             self.reset_stall();return None
         self.entry_front_gap=gap
@@ -437,7 +442,7 @@ class SingleTargetOvertakeTrial:
         dt=max(0.,min(.10,raw_dt))
         self.last_stamp=stamp;self.path=None;self.completion_pending=False;self.recovery_pending=False;self.recovery_follow=None
         healthy=guard.valid and 0<=age<=MAX_AGE and -.10<=delta<=MAX_AGE
-        self.entry_front_gap=None;self.command_arc_clearance=None
+        self.entry_front_gap=None;self.command_arc_clearance=None;self.entry_block_reason=None
         if not healthy:
             self.reset_stall()
             if self.phase!='FOLLOW':
@@ -454,9 +459,14 @@ class SingleTargetOvertakeTrial:
             # No forward credit after a missed frame or during a stopped command.
             self.front_proxy+=(self.TARGET_MAX-self.EGO_FACTOR*max(0.,previous_speed))*dt
         if self.phase=='RETURN_COMPLETE':self.phase='FOLLOW'
-        fits=None
+        # Current observations and command are immutable within this update.
+        # The ten-target stall, trigger and entry checks previously repeated
+        # the same costly swept-gap query. Reuse within this frame only.
+        fits=None;front_gap=None;front_checked=False;current=None;fit_checked=False
         if self.phase in ('FOLLOW','PREPARE'):
-            fits=self.observe_stall(v,w,state,stamp,follow,wide,yellow,guard)
+            if self.target_count==10 and state=='TRACKING' and v>0 and follow is not None:
+                front_gap=observed_front_conflict(guard,follow,w/v);front_checked=True
+            fits=self.observe_stall(v,w,state,stamp,follow,wide,yellow,guard,front_gap)
         else:self.reset_stall()
         # Ordinary driving does not fit adjacent stripes or generate an
         # overtaking path until the current forward corridor is obstructed.
@@ -464,8 +474,11 @@ class SingleTargetOvertakeTrial:
             if stamp<self.retry_after:
                 self.phase='FOLLOW';self.reason='FOLLOW_ABORT_COOLDOWN';return v,w,state
             current=self.entry_fit_for_speed(follow,w/v,previous_speed) if v>0 else None
+            fit_checked=True
             eligible=state=='TRACKING' and v>0 and current is not None and abs(current[0])<=.10 and abs(current[1])<=.15 and entry_curvature_allowed(follow,w/v)
-            gap=observed_front_conflict(guard,follow,w/v) if eligible else None
+            if eligible and not front_checked:
+                front_gap=observed_front_conflict(guard,follow,w/v);front_checked=True
+            gap=front_gap if eligible else None
             if gap is not None:self.entry_front_gap=gap
             min_trigger=0. if self.target_count==10 else .85
             if gap is None or not min_trigger<=gap<=4.:
@@ -544,11 +557,11 @@ class SingleTargetOvertakeTrial:
             if follow is None or v<=0:
                 if preparing:return self.wait('PREPARE_CURRENT_GUIDE_LOST')
                 return v,w,state
-            current=self.entry_fit_for_speed(follow,w/v,previous_speed)
+            if not fit_checked:current=self.entry_fit_for_speed(follow,w/v,previous_speed)
             if current is None or abs(current[0])>.10 or abs(current[1])>.15 or not entry_curvature_allowed(follow,w/v):
                 if preparing:return self.wait('PREPARE_CURRENT_GUIDE_UNCERTAIN')
                 return v,w,state
-            gap=observed_front_conflict(guard,follow,w/v)
+            gap=front_gap if front_checked else observed_front_conflict(guard,follow,w/v)
             self.entry_front_gap=gap
             adaptive=self.target_count==10
             if gap is None or not (0. if adaptive else .85)<=gap<=4.:
@@ -559,12 +572,19 @@ class SingleTargetOvertakeTrial:
             options=[]
             for fit in fits:
                 d=fit[0]-current[0]
-                if not adjacent_available(fit,current,yellow,guard):continue
-                path=transition(*fit)
-                if self.safe(path,yellow,guard):
-                    options.append((abs(abs(d)-.45),fit,path,d))
+                rejection=adjacent_rejection(fit,current,yellow,guard)
+                if rejection is None:
+                    path=transition(*fit)
+                    if self.safe(path,yellow,guard):
+                        options.append((abs(abs(d)-.45),fit,path,d))
+                    else:rejection='TRANSITION_'+str(self.candidate_rejection or 'UNKNOWN')
+                if rejection is not None:
+                    self.entry_candidate_rejection_counts[rejection]=self.entry_candidate_rejection_counts.get(rejection,0)+1
             too_close=adaptive and gap<self.FLEET_ENTRY_GAP
             if not options or too_close:
+                self.entry_block_reason=('FRONT_GAP_TOO_SHORT' if options and too_close else
+                                         'NO_WIDE_GUIDES' if not fits else 'NO_SAFE_ADJACENT')
+                self.entry_block_counts[self.entry_block_reason]=self.entry_block_counts.get(self.entry_block_reason,0)+1
                 self.phase='FOLLOW';self.prepared=0
                 if adaptive and self.stall_adjacent:
                     return self.gap_open(v,w,state,stamp,previous_speed,dt)
@@ -749,6 +769,7 @@ class SingleTargetOvertakeTrial:
             experimental_gap_open_timeouts=self.gap_open_timeouts,experimental_gap_open_to_change=self.gap_open_to_change,
             experimental_front_trigger_frames=self.front_trigger_frames,experimental_overtake_paths_activated=self.candidate_generated,
             experimental_no_front_frames=self.no_front_frames,experimental_no_adjacent_frames=self.no_adjacent_frames,
+            experimental_entry_block_counts=self.entry_block_counts,experimental_entry_candidate_rejection_counts=self.entry_candidate_rejection_counts,
             experimental_recovered_lane_changes=self.recovered_changes,experimental_recovery_identity_frames=self.recovery_identity_frames,
             experimental_recovery_identity_expired=self.recovery_identity_expired,experimental_base_handoff_frames=self.base_handoff_frames,experimental_early_base_frames=self.early_base_frames,experimental_near_abort_frames=self.near_abort_frames,experimental_local_guide_recovered=self.local_recovered,
             experimental_blocked_aborts=self.blocked_aborts,experimental_maneuver_aborts=self.handoff_aborts,experimental_merge_entries=self.merge_entries,experimental_merge_follow_frames=self.merge_follow_frames,

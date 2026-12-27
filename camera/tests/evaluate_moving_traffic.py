@@ -48,6 +48,56 @@ def forward_pass_events(delta,alongside,threshold=.7):
                 events+=int(side);armed=False;side=False
     return events,ever_ahead
 
+def fleet_forward_pass_events(delta,dx,dy,heading,times,lap):
+    """Count locally observed ahead -> alongside -> behind encounters.
+
+    Wrap only relative road station, then require actual nearby, aligned
+    geometry at every step; a lap seam, initial rearward target, or a gap
+    in evidence cannot manufacture a pass. Offline evaluation only.
+    """
+    d,x,y,h,t=(np.asarray(a,float) for a in (delta,dx,dy,heading,times))
+    if (d.ndim!=1 or not len(d) or any(a.shape!=d.shape for a in (x,y,h,t))
+            or not math.isfinite(lap) or lap<=12. or not np.isfinite(np.column_stack((d,x,y,h,t))).all()
+            or np.any(np.diff(t)<=0.)):
+        return 0,False,False
+    d=(d+lap/2)%lap-lap/2
+    local=(np.abs(d)<=6.)&(np.hypot(x,y)<=6.)&(np.cos(h)>.85)
+    side=(np.abs(d)<=.65)&(np.abs(x)<=.70)&(np.abs(y)>=.25)&(np.abs(y)<=1.2)
+    armed=False;alongside=False;count=0;ever_ahead=False
+    for i in range(len(d)):
+        if i and t[i]-t[i-1]>.25:armed=False;alongside=False
+        if not local[i]:armed=False;alongside=False;continue
+        if d[i]>=.7 and x[i]>.35:
+            armed=True;alongside=False;ever_ahead=True
+        elif armed:
+            alongside=alongside or bool(side[i])
+            if d[i]<=-.7 and x[i]<-.35:
+                count+=int(alongside);armed=False;alongside=False
+    return count,ever_ahead,bool(np.any(np.hypot(x,y)<=2.))
+
+def fleet_performance_metrics(results,run,endurance_ok,completed_laps):
+    """Keep endurance PASS separate from pace, return and real-time goals."""
+    first=results[0] if results else {}
+    pace={k:v for k,v in first.items() if k.startswith('measured_') or k=='speed_window_s'}
+    average=pace.get('measured_average_kmh')
+    elapsed=pace.get('measured_elapsed_sim_s')
+    target=run.get('pace_target_kmh')
+    target=6. if target is None else float(target)
+    coverage=bool(results) and all(r.get('aligned_pose_coverage') for r in results)
+    pace_status=('PASS' if average>=target else 'FAIL') if coverage and isinstance(average,(int,float)) and math.isfinite(average) else 'UNVERIFIED'
+    input_status=run.get('input_fps_status','UNVERIFIED')
+    output_status=run.get('fps_status','UNVERIFIED')
+    independent=('PASS' if endurance_ok else 'FAIL',pace_status,input_status,output_status)
+    goal_status='FAIL' if 'FAIL' in independent else 'PASS' if all(q=='PASS' for q in independent) else 'UNVERIFIED'
+    return dict(endurance_status=independent[0],pace_target_kmh=target,pace_status=pace_status,
+                performance_goal_status=goal_status,pace_status_scope='independent improvement goal; does not redefine endurance status',
+                pace_evidence_target=first.get('target_name'),
+                measured_average_lap_s=elapsed/completed_laps if endurance_ok and completed_laps>0 and isinstance(elapsed,(int,float)) else None,
+                input_fps_wall=run.get('input_fps_wall'),input_fps_status=input_status,
+                output_fps_wall=run.get('output_fps_wall'),output_fps_status=output_status,
+                return_control_status='DISABLED_MULTI_TARGET' if run.get('return_progress_source')=='DISABLED_MULTI_TARGET' else 'UNVERIFIED',
+                **pace)
+
 def evaluate_target(root,target_name=None):
     required=('traffic_fixture.json','traffic_truth.csv','run_summary.json','poses.csv','perception.csv')
     if not all((root/f).is_file() for f in required):return dict(status='BLOCKED',reason='missing moving target evidence')
@@ -93,6 +143,7 @@ def evaluate_target(root,target_name=None):
         completed_laps=required_laps if lap_verified else max(0,int(progress_m/ref.lap))
     encounter_profile=fixture.get('encounter_profile')=='close_front_and_fast_rear_v1'
     pass_events=0;ever_ahead=False;encountered=False
+    fleet_pass_measured=False
     passed=any(z<-.7 for z in longitudinal[1:]) and longitudinal[0]>.7 if longitudinal else False
     # Independently verify return to the moving target's original guide after passing.
     # Require a sustained aligned relative pose, not the controller's state alone.
@@ -113,6 +164,13 @@ def evaluate_target(root,target_name=None):
             pass_events,ever_ahead=forward_pass_events(delta_station,alongside)
             encountered=bool(np.any(np.linalg.norm(diff,axis=1)<=2.))
             passed=pass_events>0
+        elif fixture.get('target_count')==10:
+            diff=np.asarray(target_xy)-np.asarray(ego_xy)
+            th=np.asarray(target_yaw);eh=np.asarray(ego_yaw)
+            dx=diff[:,0]*np.cos(th)+diff[:,1]*np.sin(th)
+            dy=-diff[:,0]*np.sin(th)+diff[:,1]*np.cos(th)
+            pass_events,ever_ahead,encountered=fleet_forward_pass_events(delta_station,dx,dy,eh-th,times,ref.lap)
+            fleet_pass_measured=True
         station_by_time=dict(zip(times,station));delta_by_time=dict(zip(times,delta_station))
         meta=json.loads((root/'mount.json').read_text()) if (root/'mount.json').is_file() else {}
         transitions=meta.get('track',{}).get('transitions_m',[])
@@ -160,6 +218,18 @@ def evaluate_target(root,target_name=None):
             and changed and run.get('experimental_lane_change_completed',0)>0
             and returned and run.get('experimental_return_completed',0)>0
             and run.get('lidar_lane_change_allowed') and run.get('min_yellow_clearance_m',0)>0)
+    fleet_fields={}
+    if fixture.get('target_count')==10:
+        per_target_ok=bool(coverage and safe and distance>1 and lap_verified and not run.get('error')
+                           and run.get('lidar_scan_status')=='PASS' and run.get('min_yellow_clearance_m',0)>0)
+        fleet_fields=dict(status_scope='legacy strict single-target completion, overtaking and return; not fleet endurance',
+                          target_endurance_status='PASS' if per_target_ok else 'FAIL',
+                          pass_events_scope='local ahead/alongside/behind encounters; independent of legacy station-pass flag',
+                          pass_events_measured=fleet_pass_measured,
+                          observed_forward_pass_status='PASS' if fleet_pass_measured and pass_events>0 and safe and coverage else 'UNVERIFIED',
+                          actual_overtake_status_scope='legacy station progress and lateral-alignment gate',
+                          actual_return_status_scope='alignment relative to target guide; not proof of ego original-guide return',
+                          ego_original_guide_return_status='UNVERIFIED')
     return dict(status='PASS' if ok else 'FAIL',target_name=name,target_static=False,target_distance_m=distance,
         minimum_sampled_clearance_lower_bound_m=float(min(gaps)),required_safety_gap_m=.10,
         clearance_status='PASS' if safe and coverage else 'FAIL',aligned_pose_coverage=bool(coverage),
@@ -169,7 +239,7 @@ def evaluate_target(root,target_name=None):
         lane_change_aligned_duration_s=change_duration,returned_to_original_guide=bool(returned),
         actual_return_status='PASS' if returned and safe and coverage else 'UNVERIFIED',actual_overtake_status='PASS' if passed and (encounter_profile or changed) and safe and coverage else 'UNVERIFIED',
         lane_change_allowed=bool(run.get('lidar_lane_change_allowed')),termination=run.get('end'),
-        scope='scripted moving envelope; sampled geometry only, no continuous-time certification',**pace)
+        scope='scripted moving envelope; sampled geometry only, no continuous-time certification',**pace,**fleet_fields)
 
 def fleet_evidence(root,names):
     """Check sampled target-target clearance and actual independent LiDAR data."""
@@ -244,9 +314,17 @@ def evaluate(root):
         ok=bool(completed and safe and moving and fleet['status']=='PASS'
                 and run.get('lidar_scan_status')=='PASS' and not run.get('error')
                 and run.get('min_yellow_clearance_m',0)>0)
+        laps=min(r.get('completed_laps',0) for r in results)
+        metrics=fleet_performance_metrics(results,run,ok,laps)
+        gaps=[r['minimum_sampled_clearance_lower_bound_m'] for r in results if 'minimum_sampled_clearance_lower_bound_m' in r]
         return dict(status='PASS' if ok else 'FAIL',target_count=count,required_laps=run.get('required_laps',2),scope='ten-target lidar-follow/overtake endurance; sampled clearance, not continuous certification',
-            completed_laps=min(r.get('completed_laps',0) for r in results),clearance_status='PASS' if safe else 'FAIL',
-            target_results=results,fleet=fleet,npc_maneuvers=maneuvers,all_targets_overtaken=all_passed,termination=run.get('end'))
+            completed_laps=laps,clearance_status='PASS' if safe else 'FAIL',
+            minimum_sampled_clearance_lower_bound_m=min(gaps) if gaps else None,
+            legacy_overtake_pass_targets=[r.get('target_name') for r in results if r.get('actual_overtake_status')=='PASS'],
+            observed_forward_pass_targets=[r.get('target_name') for r in results if r.get('observed_forward_pass_status')=='PASS'],
+            observed_forward_pass_events=sum(r.get('pass_events',0) for r in results),
+            ego_original_guide_return_status='UNVERIFIED',
+            target_results=results,fleet=fleet,npc_maneuvers=maneuvers,all_targets_overtaken=all_passed,termination=run.get('end'),**metrics)
     pace={k:v for k,v in results[0].items() if k.startswith('measured_') or k=='speed_window_s'}
     target=run.get('pace_target_kmh')
     pace_ok=bool(completed and all(r.get('aligned_pose_coverage') for r in results) and pace.get('measured_average_kmh',0.)>=target) if target is not None else None

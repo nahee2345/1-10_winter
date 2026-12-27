@@ -149,17 +149,24 @@ for i in selected:
     r=json.loads(p.read_text()) if p.is_file() else dict(lane=i,status='BLOCKED',reason='missing completed evaluation')
     if (root/'controller_exit.txt').is_file() and (root/'controller_exit.txt').read_text().strip()!='0':
         r['status']='FAIL';r['reason']=r.get('error') or 'controller exited with error'
+        if 'endurance_status' in r:r['endurance_status']='FAIL'
+        if 'performance_goal_status' in r:r['performance_goal_status']='FAIL'
     results.append(r)
 summary=dict(profile=sys.argv[4],straight_length_m=float(sys.argv[3]),target_speed_kmh=float(sys.argv[2]),results=results,tested_lanes=list(selected),tested_lanes_pass=all(r['status']=='PASS' for r in results),all_lanes_pass=all(r['status']=='PASS' for r in results) if len(selected)==3 else None,all_speed_pass=all(r.get('speed_status')=='PASS' for r in results) if len(selected)==3 and float(sys.argv[2])>8 else None)
 if os.environ.get('TT02_TRACK100M')=='1':
     summary.pop('straight_length_m',None);summary.update(track='track_3lane_100m',lighting=os.environ['TT02_TRACK_LIGHTING'],trial_seconds=int(sys.argv[6]),required_laps=int(os.environ.get('TT02_REQUIRED_LAPS','2')) if os.environ.get('TT02_TRAFFIC_MOVING')=='1' and int(sys.argv[6])>=150 else None,traffic_case=os.environ.get('TT02_TRAFFIC_CASE'))
+if os.environ.get('TT02_TRAFFIC_COUNT')=='10':
+    summary['tested_lanes_pass_scope']='10-target endurance only; performance goals reported separately'
+    for field,key in (('endurance_status','tested_lanes_endurance_pass'),('performance_goal_status','tested_lanes_performance_goal_pass')):
+        values=[r.get(field) for r in results]
+        summary[key]=False if 'FAIL' in values else True if values and all(v=='PASS' for v in values) else None
 (base/'summary.json').write_text(json.dumps(summary,indent=2))
 print(json.dumps(summary,indent=2));print('Evidence:',base)
 PY
 # Local diagnostic archive only. Never upload logs or delete the originals.
 archive="$(realpath "$base")/diagnostics.tar.gz"
 if (cd "$base" && find . -maxdepth 2 -type f \
-    \( -name '*.csv' -o -name '*.json' -o -name '*.log' -o -name 'boundary*.png' -o -name 'boundary*.jpg' \) \
+    \( -name '*.csv' -o -name '*.json' -o -name '*.log' -o -name 'traffic_scan_points.jsonl' -o -name 'controller_exit.txt' -o -name 'boundary*.png' -o -name 'boundary*.jpg' \) \
     -print0 | tar --null -T - -czf "$archive.tmp") && mv "$archive.tmp" "$archive"; then
     echo "Diagnostics: $archive"
 else
