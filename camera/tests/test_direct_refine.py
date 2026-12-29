@@ -618,11 +618,14 @@ class RefineTests(unittest.TestCase):
             self.assertEqual(call(t,.90,1_000_000_000+i*100_000_000,extra=((1.2,.45),)),(1.2,0.,'TRACKING'))
         self.assertEqual(t.gap_open_attempts,0)
         t=SingleTargetOvertakeTrial(10)
-        for i in range(76):
+        for i in range(80):
             result=call(t,.90,1_000_000_000+i*100_000_000,previous=.10)
+        self.assertEqual(t.reason,'GAP_OPEN_FOR_OVERTAKE')
+        self.assertEqual(t.gap_open_since,6_000_000_000)
+        result=call(t,.90,9_000_000_000,previous=.10)
         self.assertEqual(t.reason,'GAP_OPEN_TIMEOUT_FOLLOW');self.assertEqual(result,(1.2,0.,'TRACKING'))
         self.assertEqual(t.gap_open_timeouts,1)
-        self.assertEqual(call(t,.90,8_600_000_000),(1.2,0.,'TRACKING'))
+        self.assertEqual(call(t,.90,9_100_000_000),(1.2,0.,'TRACKING'))
         t=SingleTargetOvertakeTrial(10)
         for i in range(40):call(t,.90,1_000_000_000+i*100_000_000)
         call(t,.90,5_000_000_000,age=.30)
