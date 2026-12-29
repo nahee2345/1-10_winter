@@ -46,7 +46,8 @@ def pass_time(gap, ego, lead):
 
 
 class Predictor:
-    def __init__(self):
+    def __init__(self,*,close_pass=False):
+        self.close_pass=close_pass
         self.counts = Counter()
         self.ego = 0.
         self.origin = None
@@ -66,7 +67,7 @@ class Predictor:
         self.lead_id = self.start = None
         self.windows = {}
         self.retry_samples = {}
-        self.moving_lower = None
+        self.lane_error = self.moving_lower = None
         self.recovery_gate = PaceEligibility()
         self.recovery_until = 0
         self.ranges = {}
@@ -155,6 +156,7 @@ class Predictor:
             self.windows[ident] = (self.start,True)
             self.counts['deadline_follow'] += 1
         self.lead_id,self.gap = ident,gap
+        self.lane_error=abs(y-np.interp(x,a[:,0],a[:,1])) if x<=a[-1,0] else None
         latency = max(age,delta,0.)
         history = self.ranges[ident]
         if stable and len(history)==4 and history[-1][0]-history[0][0]>=.10:
@@ -203,6 +205,38 @@ class Predictor:
                 self.allowed = True
                 self.reason = 'CANDIDATE' if need+.20 <= preview else 'LOCAL_CHANGE_ONLY'
         self.counts[self.reason] += 1
+
+    def opening_forecast(self,guard):
+        """Only an isolated, consistently receding lead on a visible straight.
+        Forecast is for steering selection only, never for stopping distance.
+        """
+        if not (self.close_pass and self.allowed and not self.short_candidate
+                and self.seq==guard.seq and guard.valid and not guard.bad_count
+                and self.gap is not None and .20-1e-12<=self.gap<1.
+                and self.ego<=.05 and self.moving_lower is not None
+                and self.moving_lower>.12 and self.required<=self.gap):
+            return None
+        front=[o for o in self.objects if o[0]==self.lead_id and o[6]]
+        # During steering the lead rotates away from the sensor axis.
+        # Check its lateral error on the observed guide, never extrapolate.
+        if len(front)!=1 or self.lane_error is None or self.lane_error>.08 or abs(front[0][4])>.08:return None
+        if any(o[0]!=self.lead_id and hypot(o[1],o[2])<3. for o in self.objects):return None
+        history=self.ranges.get(self.lead_id,[])
+        if len(history)!=4 or min(d for _,d in history)<SAFETY_GAP:return None
+        rates=[]
+        for (t,x),(u,y) in zip(history,history[1:]):
+            if not .04<=u-t<=.16:return None
+            rates.append((y-x)/(u-t))
+        if min(rates)<.06 or max(rates)-min(rates)>.20:return None
+        # Forecast only this measured cluster. Unassociated points stay fixed.
+        clusters=[c for c in guard.scan_frame.clusters
+                  if abs(min(x for x,y in c.points)-FRONT_EXTENT-self.gap)<.005
+                  and abs(c.center[1]-front[0][2])<.03]
+        if len(clusters)!=1:return None
+        points=np.asarray(clusters[0].points)
+        if (len(points)<3 or np.ptp(points[:,0])>.10 or np.ptp(points[:,1])<.08
+                or np.max(np.abs(points[:,1]))>.22):return None
+        return points,max(0.,min(self.moving_lower,min(rates))-.05)
 
     def retry(self,stamp):
         """Start a new decision window, never authorize steering here."""
@@ -264,7 +298,7 @@ class Predictor:
                 self.return_reason,self.passed_id,len(self.objects)]
 
     def evidence(self):
-        return dict(predictive_counts=dict(self.counts),predictive_5cm_scans=self.emergencies,
+        return dict(close_pass_enabled=self.close_pass,predictive_counts=dict(self.counts),predictive_5cm_scans=self.emergencies,
                     predictive_closing_source='C1_RANGE_RATE',predictive_speed_source='COMMAND_DEAD_RECKONING',predictive_return=self.return_reason)
 
     def begin(self, signature, direction):
