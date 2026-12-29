@@ -1,0 +1,213 @@
+"""Opt-in ten-target Gazebo prediction. Never authorizes blind return.
+Local coordinates use command dead reckoning, not measured odometry.
+The C1 stop guard and observed lane/arc checks retain final authority.
+"""
+from collections import Counter
+from math import cos, sin, hypot, isfinite, sqrt
+import numpy as np
+from c1_follow_guard import BRAKE, REACTION, MAX_AGE, SAFETY_GAP
+from c1_core import FRONT_EXTENT, CAR_LENGTH, CAR_WIDTH
+from c1_tracking import Tracker, ScanFrame, Cluster, Pose, xy
+
+MAX_V = 11 / 3.6
+CHANGE_V = 1.65
+ACCEL = .8
+ERROR = .05
+LEAD_BRAKE = 3.0  # provisional stronger braking by the lead car
+DEADLINE = 3_000_000_000
+
+
+def headway(ego, lead, latency):
+    reaction = REACTION + latency
+    reserve = SAFETY_GAP + ERROR + .25*max(0.,ego-lead)
+    stop = ego * reaction + ego**2 / (2 * BRAKE) - lead**2 / (2 * LEAD_BRAKE)
+    return reserve + max(0., stop)
+
+
+def pass_time(gap, ego, lead):
+    """Estimated time through longitudinal clearance, excluding blind return.
+    Budget a 1.65 m lane change, then acceleration and cruise at most 11 km/h.
+    """
+    if lead >= MAX_V:
+        return None
+    v = min(ego, CHANGE_V)
+    ramp = (CHANGE_V - v) / ACCEL
+    distance = (v + CHANGE_V) * ramp / 2
+    change = (sqrt(v*v + 2*ACCEL*1.65)-v)/ACCEL if distance >= 1.65 else ramp+(1.65-distance)/CHANGE_V
+    v = min(CHANGE_V, v + ACCEL*change)
+    remaining = gap + 2*CAR_LENGTH + .20 + lead*change - 1.65
+    if remaining <= 0:
+        return change
+    ramp = (MAX_V-v)/ACCEL
+    gain = (v-lead)*ramp + .5*ACCEL*ramp**2
+    if gain >= remaining:
+        return change + (sqrt((v-lead)**2 + 2*ACCEL*remaining)-(v-lead))/ACCEL
+    return change + ramp + (remaining-gain)/(MAX_V-lead)
+
+
+class Predictor:
+    def __init__(self):
+        self.counts = Counter()
+        self.ego = 0.
+        self.origin = None
+        self.passed_id = None
+        self.return_reason = 'NO_PASS'
+        self.emergencies = 0
+        self.last_stamp = None
+        self.reset()
+
+    def reset(self):
+        self.tracker = Tracker(retention=.22)
+        self.pose = Pose(0., 0., 0.)
+        self.seq = None
+        self.objects = []
+        self.lead_id = self.start = None
+        self.expiry = 0
+        self.cap = self.eta = self.gap = self.required = self.lead = None
+        self.reason = 'FOLLOW_NO_EVIDENCE'
+        self.allowed = False
+        if self.origin is not None:
+            self.return_reason = 'HOLD_TRACK_LOST'
+            self.passed_id = None
+
+    def observe(self, stamp, guard, age, delta, speed, yaw, follow, preview, curve, merge):
+        dt = 0. if self.last_stamp is None else (stamp-self.last_stamp)/1e9
+        self.last_stamp = stamp
+        frame = guard.scan_frame
+        if (not guard.valid or frame is None or not 0 <= age <= MAX_AGE
+                or not -.10 <= delta <= MAX_AGE or not 0 <= dt <= .15
+                or not all(map(isfinite, (speed, yaw, frame.stamp)))):
+            self.reset()
+            return
+        self.ego += max(-BRAKE*dt, min(1.5*dt, speed-self.ego))
+        p = self.pose
+        angle = p.yaw + yaw*dt/2
+        self.pose = Pose(p.x+self.ego*dt*cos(angle), p.y+self.ego*dt*sin(angle), p.yaw+yaw*dt)
+        p = self.pose
+        if guard.seq != self.seq:
+            last = self.tracker.last_stamp
+            if last is not None and (not 0 < frame.stamp-last <= .21 or guard.seq < self.seq):
+                self.reset()
+                return
+            self.seq = guard.seq
+            clusters = tuple(Cluster(tuple(xy(p,*q) for q in c.points)) for c in frame.clusters)
+            tracks = self.tracker.update(ScanFrame(frame.stamp,clusters,frame.valid_fraction,frame.masked_fraction))
+            self.objects = []
+            c,s = cos(p.yaw),sin(p.yaw)
+            for t in tracks:
+                x,y = t.center[0]-p.x,t.center[1]-p.y
+                vx,vy = t.velocity or (0.,0.)
+                stable = t.hits >= 4 and t.velocity is not None and t.stamp == frame.stamp and len(t.points)>=3
+                front = min((a-p.x)*c+(b-p.y)*s for a,b in t.points)-FRONT_EXTENT
+                self.objects.append((t.id,c*x+s*y,c*y-s*x,c*vx+s*vy,c*vy-s*vx,front,stable))
+            if any(hypot(max(0.,x-FRONT_EXTENT,-(CAR_LENGTH-FRONT_EXTENT)-x),
+                         max(0.,abs(y)-CAR_WIDTH/2)) <= .05 for x,y in guard.points):
+                self.emergencies += 1
+        self.allowed = False
+        self.cap = self.eta = self.gap = self.required = self.lead = None
+        self.reason = 'FOLLOW_NO_LEAD'
+        if self.origin is not None:
+            self.return_reason = 'TRACKING_PASS' if any(o[0]==self.passed_id and o[6] for o in self.objects) else 'HOLD_TRACK_LOST'
+        a = np.asarray(follow,float)
+        if a.ndim != 2 or a.shape[1]!=2 or len(a)<2 or not np.isfinite(a).all() or np.any(np.diff(a[:,0])<0):
+            self.reason = 'FOLLOW_GUIDE_UNKNOWN'
+            return
+        candidates = [o for o in self.objects if 0 <= o[5] <= 4 and o[1] <= a[-1,0]+.25
+                      and abs(o[2]-np.interp(o[1],a[:,0],a[:,1])) <= CAR_WIDTH+.04]
+        if not candidates:
+            self.lead_id = self.start = None
+            return
+        ident,x,y,vx,vy,gap,stable = min(candidates,key=lambda o:o[5])
+        if self.start is None:
+            self.start = stamp
+        if stamp-self.start >= DEADLINE:
+            self.expiry = stamp+500_000_000
+            self.start = None
+            self.counts['deadline_follow'] += 1
+        self.lead_id,self.gap = ident,gap
+        latency = max(age,delta,0.)
+        lead = max(0.,vx-.15) if stable else 0.
+        self.required = headway(self.ego,lead,latency)
+        reserve = SAFETY_GAP + ERROR + .25*max(0.,self.ego-lead)
+        # Positive root of the stopping inequality. The original static C1
+        # check still runs afterwards, even if the moving estimate is faster.
+        b = BRAKE*(REACTION+latency)
+        self.cap = max(0.,sqrt(b*b+2*BRAKE*max(0.,gap-reserve+lead**2/(2*LEAD_BRAKE)))-b)
+        if stamp < self.expiry:
+            self.reason = 'FOLLOW_DEADLINE'
+        elif not stable or abs(vy)>.35 or vx<-.15:
+            self.reason = 'FOLLOW_UNCERTAIN_MOTION'
+        else:
+            self.lead = max(0.,vx)
+            self.eta = pass_time(gap,self.ego,self.lead)
+            need = gap+2*CAR_LENGTH+.20+self.lead*(self.eta or 0.)
+            if self.eta is None or self.lead+.15 >= MAX_V:
+                self.reason = 'FOLLOW_SPEED_LIMIT'
+            elif merge is not None or (curve is not None and curve < need+.20):
+                self.reason = 'FOLLOW_CURVE_OR_MERGE'
+            elif not isfinite(preview) or preview < 2.10:
+                self.reason = 'FOLLOW_SHORT_PREVIEW'
+            elif need+.20 > preview and self.eta > 5.:
+                self.reason = 'FOLLOW_LONG_PASS_UNOBSERVED'
+            else:
+                # Only propose the locally observed lane change. The 3.5 m
+                # BEV cannot certify the entire pass. Replan on each frame,
+                # retain baseline merge handling and never promise a return.
+                self.allowed = True
+                self.reason = 'CANDIDATE' if need+.20 <= preview else 'LOCAL_CHANGE_ONLY'
+        self.counts[self.reason] += 1
+
+    def conflicts(self, fit):
+        # Veto traffic that may cross the candidate lane during the pass.
+        # Include missed/tentative tracks as hazards. No clearance from absence.
+        for ident,x,y,vx,vy,gap,stable in self.objects:
+            if ident == self.lead_id:
+                continue
+            for t in np.linspace(0.,min(3.,self.eta or 3.),16):
+                px = x+vx*t
+                width = CAR_WIDTH+.13+.05*t if stable else CAR_WIDTH+.20+.35*t
+                if -1.-MAX_V*t <= px <= 2.1+MAX_V*t and abs(y+vy*t-fit[0]-fit[1]*px) <= width:
+                    return True
+        return False
+
+    def limit(self,v,w):
+        if self.cap is None or v<=self.cap:
+            return v,w
+        return self.cap,w*self.cap/v
+
+    def log(self,stamp):
+        return [self.reason,self.lead_id,self.ego,self.lead,
+                None if self.lead is None else self.ego-self.lead,self.gap,self.required,
+                self.eta,self.cap,None if self.start is None else (stamp-self.start)/1e9,
+                self.return_reason,self.passed_id,len(self.objects)]
+
+    def evidence(self):
+        return dict(predictive_counts=dict(self.counts),predictive_5cm_scans=self.emergencies,
+                    predictive_speed_source='COMMAND_DEAD_RECKONING',predictive_return=self.return_reason)
+
+    def begin(self, signature, direction):
+        if self.origin is None:
+            self.origin = signature
+            self.direction = direction
+        else:
+            self.counts['successive_entry'] += 1
+        self.passed_id = self.lead_id
+        self.return_reason = 'TRACKING_PASS'
+        self.counts['entries'] += 1
+        self.start = None
+
+    def return_check(self, matches, fit):
+        """C1 rear mask cannot establish clearance. Never use a timed return."""
+        if not matches:
+            self.return_reason = 'HOLD_ORIGINAL_GUIDE_UNKNOWN'
+            return False
+        target = next((o for o in self.objects if o[0]==self.passed_id and o[6]),None)
+        if target is None:
+            self.return_reason = 'HOLD_TRACK_LOST'
+        elif target[1] > -CAR_LENGTH-SAFETY_GAP:
+            self.return_reason = 'HOLD_PASS_UNCONFIRMED'
+        elif self.conflicts(fit):
+            self.return_reason = 'HOLD_RETURN_TRAFFIC'
+        else:
+            self.return_reason = 'HOLD_REAR_UNKNOWN'
+        return False

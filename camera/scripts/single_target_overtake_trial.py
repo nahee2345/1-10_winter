@@ -308,6 +308,7 @@ class SingleTargetOvertakeTrial:
     def __init__(self,target_count=1,*,shadow_prefix=False,early_pass=False):
         if target_count not in (1,2,3,10):raise ValueError('invalid scripted target count')
         if early_pass and target_count!=10:raise ValueError('early pass requires ten simulated targets')
+        self.predictor=None
         self.early_pass=early_pass
         self.early_gap_attempts=0
         self.reset_early_gap()
@@ -390,7 +391,15 @@ class SingleTargetOvertakeTrial:
         if lane_signature(yellow,current) is None:
             self.reset_stall();return pool
         if self.early_pass:
-            sides={1 if q[0]>current[0] else -1 for q in pool if adjacent_available(q,current,yellow,guard)}
+            sides=set()
+            for q in pool:
+                d=q[0]-current[0]
+                if self.predictor is not None and (
+                    (self.predictor.origin is not None and self.predictor.direction*d<=0)
+                    or self.predictor.conflicts(q)):
+                    continue
+                if adjacent_available(q,current,yellow,guard):
+                    sides.add(1 if d>0 else -1)
             if not sides:
                 self.reset_stall();return pool
             self.observe_early_gap(stamp,guard.seq,gap,sides)
@@ -405,7 +414,7 @@ class SingleTargetOvertakeTrial:
     def gap_open(self,v,w,state,stamp,previous_speed,dt):
         if not self.stall_adjacent:return v,w,state
         if self.gap_open_since is None and self.stall_elapsed_s<self.STALL_WAIT_NS/1e9:
-            if not self.early_ready:
+            if not self.early_ready and self.predictor is None:
                 self.reason='FOLLOW_WAIT_CLEARANCE_5S';return v,w,state
         if stamp<self.gap_open_retry_after:
             self.reason='GAP_OPEN_COOLDOWN';return v,w,state
@@ -548,6 +557,14 @@ class SingleTargetOvertakeTrial:
             self.reset_stall()
             self.centered_time=0.;self.prepared=0.;self.front_proxy=None;self.side_scans=0
             self.pending_signature=None;self.recovery_time=0.;self.merge_clear_time=0.
+        prediction=self.predictor
+        if prediction is not None and prediction.origin is not None and self.phase in ('PASSING','FOLLOW','PREPARE'):
+            original=[q for q in guides(wide) if same_lane_signature(prediction.origin,lane_signature(yellow,q))]
+            prediction.return_check(len(original)==1,original[0] if original else None)
+        if prediction is not None and self.phase in ('FOLLOW','PREPARE') and not prediction.allowed:
+            self.reset_stall()
+            self.phase='FOLLOW';self.prepared=0.;self.reason=prediction.reason
+            return v,w,state
         if self.front_proxy is not None and self.phase in ('PASSING','RETURNING'):
             # Count closing motion even when the current guide is temporarily lost.
             # No forward credit after a missed frame or during a stopped command.
@@ -662,12 +679,27 @@ class SingleTargetOvertakeTrial:
                 self.gap_open_since=None
                 self.phase='FOLLOW';self.prepared=0
                 return v,w,state
+            if prediction is not None and (not prediction.allowed or abs(prediction.gap-gap)>.20):
+                self.phase='FOLLOW';self.prepared=0.;self.reset_stall()
+                self.reason='FOLLOW_PREDICTION_MISMATCH'
+                return v,w,state
             self.front_trigger_frames+=1
             options=[];details=[]
             for fit in fits:
                 d=fit[0]-current[0]
                 detail=[]
                 rejection=adjacent_rejection(fit,current,yellow,guard,detail=detail)
+                if rejection is None and prediction is not None:
+                    # Check the full observed lateral move including front overhang.
+                    if not any(abs(q[0]-fit[0])<.035 and abs(q[1]-fit[1])<.06
+                               for q in guides(wide,2.05)):
+                        rejection='SHORT_TARGET_GUIDE'
+                if rejection is None and prediction is not None and prediction.origin is not None:
+                    # Do not reclassify a blind return as a successive pass.
+                    if prediction.direction*d<=0:
+                        rejection='RETURN_REAR_UNKNOWN'
+                if rejection is None and prediction is not None and prediction.conflicts(fit):
+                    rejection='PREDICTED_ADJACENT_CONFLICT'
                 if rejection is None:
                     path=transition(*fit)
                     if self.safe(path,yellow,guard):
@@ -690,6 +722,9 @@ class SingleTargetOvertakeTrial:
                     self.entry_shadow_status=shadow_prefix_candidate(wide,near,fits,current,yellow,guard,gap)
                     self.shadow_counts[self.entry_shadow_status]=self.shadow_counts.get(self.entry_shadow_status,0)+1
                 self.phase='FOLLOW';self.prepared=0
+                if prediction is not None and not options and not too_close:
+                    self.reason='FOLLOW_NO_PREDICTED_OPTION'
+                    return v,w,state
                 if adaptive and self.stall_adjacent:
                     return self.gap_open(v,w,state,stamp,previous_speed,dt)
                 self.gap_open_since=None
@@ -708,6 +743,12 @@ class SingleTargetOvertakeTrial:
                     cap=min(v,self.prepare_cap);return cap,cap*w/v,state
             if self.gap_open_since is not None:self.gap_open_to_change+=1
             self.reset_stall()
+            if prediction is not None:
+                origin=lane_signature(yellow,current)
+                if origin is None:
+                    self.phase='FOLLOW';self.reason='FOLLOW_ORIGIN_UNKNOWN'
+                    return v,w,state
+                prediction.begin(origin,1 if d>0 else -1)
             self.candidate_generated+=1
             self.last_fit=fit;self.path=plan
             self.target_signature=lane_signature(yellow,fit);self.pending_signature=None
