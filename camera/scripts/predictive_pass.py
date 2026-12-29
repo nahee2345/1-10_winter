@@ -51,6 +51,8 @@ class Predictor:
         self.ego = 0.
         self.origin = None
         self.passed_id = None
+        self.pass_ids = set()
+        self.lost_pass = False
         self.return_reason = 'NO_PASS'
         self.emergencies = 0
         self.last_stamp = None
@@ -62,12 +64,17 @@ class Predictor:
         self.seq = None
         self.objects = []
         self.lead_id = self.start = None
-        self.expiry = 0
+        self.windows = {}
+        self.ranges = {}
+        self.closing = None
+        self.short_candidate = False
         self.cap = self.eta = self.gap = self.required = self.lead = None
         self.reason = 'FOLLOW_NO_EVIDENCE'
         self.allowed = False
         if self.origin is not None:
             self.return_reason = 'HOLD_TRACK_LOST'
+            self.lost_pass = True
+            self.pass_ids.clear()
             self.passed_id = None
 
     def observe(self, stamp, guard, age, delta, speed, yaw, follow, preview, curve, merge):
@@ -100,14 +107,33 @@ class Predictor:
                 stable = t.hits >= 4 and t.velocity is not None and t.stamp == frame.stamp and len(t.points)>=3
                 front = min((a-p.x)*c+(b-p.y)*s for a,b in t.points)-FRONT_EXTENT
                 self.objects.append((t.id,c*x+s*y,c*y-s*x,c*vx+s*vy,c*vy-s*vx,front,stable))
+            # Distinct lidar timestamps only. Closing speed is independent
+            # of command dead reckoning, absolute speed still depends on it.
+            histories = {}
+            observed = {t.id for t in tracks if t.stamp==frame.stamp}
+            for ident,_,_,_,_,gap,_ in self.objects:
+                history = self.ranges.get(ident, [])
+                if history and frame.stamp-history[-1][0] > .21:
+                    history = []
+                if ident in observed:
+                    history = (history+[(frame.stamp,gap)])[-4:]
+                histories[ident] = history
+            self.ranges = histories
+            self.windows = {i:w for i,w in self.windows.items() if i in histories}
             if any(hypot(max(0.,x-FRONT_EXTENT,-(CAR_LENGTH-FRONT_EXTENT)-x),
                          max(0.,abs(y)-CAR_WIDTH/2)) <= .05 for x,y in guard.points):
                 self.emergencies += 1
         self.allowed = False
         self.cap = self.eta = self.gap = self.required = self.lead = None
+        self.short_candidate = False
+        self.lead_id = self.start = self.closing = None
         self.reason = 'FOLLOW_NO_LEAD'
         if self.origin is not None:
-            self.return_reason = 'TRACKING_PASS' if any(o[0]==self.passed_id and o[6] for o in self.objects) else 'HOLD_TRACK_LOST'
+            ids = {o[0] for o in self.objects}
+            if not self.pass_ids.issubset(ids):
+                self.lost_pass = True
+                self.pass_ids.intersection_update(ids)
+            self.return_reason = 'HOLD_TRACK_LOST' if self.lost_pass else 'TRACKING_PASS'
         a = np.asarray(follow,float)
         if a.ndim != 2 or a.shape[1]!=2 or len(a)<2 or not np.isfinite(a).all() or np.any(np.diff(a[:,0])<0):
             self.reason = 'FOLLOW_GUIDE_UNKNOWN'
@@ -118,34 +144,39 @@ class Predictor:
             self.lead_id = self.start = None
             return
         ident,x,y,vx,vy,gap,stable = min(candidates,key=lambda o:o[5])
-        if self.start is None:
-            self.start = stamp
-        if stamp-self.start >= DEADLINE:
-            self.expiry = stamp+500_000_000
-            self.start = None
+        self.start, expired = self.windows.setdefault(ident,(stamp,False))
+        if not expired and stamp-self.start >= DEADLINE:
+            expired = True
+            self.windows[ident] = (self.start,True)
             self.counts['deadline_follow'] += 1
         self.lead_id,self.gap = ident,gap
         latency = max(age,delta,0.)
-        lead = max(0.,vx-.15) if stable else 0.
+        history = self.ranges[ident]
+        if stable and len(history)==4 and history[-1][0]-history[0][0]>=.10:
+            self.closing = (history[0][1]-history[-1][1])/(history[-1][0]-history[0][0])
+        # Credit the slower estimate for braking and the faster for passing.
+        range_lead = self.ego-self.closing if self.closing is not None else 0.
+        lead = max(0.,min(vx,range_lead)-.15) if stable else 0.
         self.required = headway(self.ego,lead,latency)
         reserve = SAFETY_GAP + ERROR + .25*max(0.,self.ego-lead)
         # Positive root of the stopping inequality. The original static C1
         # check still runs afterwards, even if the moving estimate is faster.
         b = BRAKE*(REACTION+latency)
         self.cap = max(0.,sqrt(b*b+2*BRAKE*max(0.,gap-reserve+lead**2/(2*LEAD_BRAKE)))-b)
-        if stamp < self.expiry:
+        if expired:
             self.reason = 'FOLLOW_DEADLINE'
-        elif not stable or abs(vy)>.35 or vx<-.15:
+        elif not stable or self.closing is None or abs(vy)>.35 or vx<-.15 or abs(range_lead-vx)>.35:
             self.reason = 'FOLLOW_UNCERTAIN_MOTION'
         else:
-            self.lead = max(0.,vx)
+            self.lead = max(0.,vx,range_lead)
             self.eta = pass_time(gap,self.ego,self.lead)
             need = gap+2*CAR_LENGTH+.20+self.lead*(self.eta or 0.)
             if self.eta is None or self.lead+.15 >= MAX_V:
                 self.reason = 'FOLLOW_SPEED_LIMIT'
-            elif merge is not None or (curve is not None and curve < need+.20):
+            elif merge is not None or (curve is not None and (not isfinite(curve) or curve < need+.20)):
                 self.reason = 'FOLLOW_CURVE_OR_MERGE'
-            elif not isfinite(preview) or preview < 2.10:
+            elif preview is None or not isfinite(preview) or preview < 2.10:
+                self.short_candidate = bool(preview is not None and 1.70 <= preview < 2.10 and self.eta <= 5.)
                 self.reason = 'FOLLOW_SHORT_PREVIEW'
             elif need+.20 > preview and self.eta > 5.:
                 self.reason = 'FOLLOW_LONG_PASS_UNOBSERVED'
@@ -157,13 +188,13 @@ class Predictor:
                 self.reason = 'CANDIDATE' if need+.20 <= preview else 'LOCAL_CHANGE_ONLY'
         self.counts[self.reason] += 1
 
-    def conflicts(self, fit):
+    def conflicts(self, fit, include_lead=False):
         # Veto traffic that may cross the candidate lane during the pass.
         # Include missed/tentative tracks as hazards. No clearance from absence.
         for ident,x,y,vx,vy,gap,stable in self.objects:
-            if ident == self.lead_id:
+            if not include_lead and ident == self.lead_id:
                 continue
-            for t in np.linspace(0.,min(3.,self.eta or 3.),16):
+            for t in np.linspace(0.,min(1.5 if include_lead else 3.,self.eta or 3.),16):
                 px = x+vx*t
                 width = CAR_WIDTH+.13+.05*t if stable else CAR_WIDTH+.20+.35*t
                 if -1.-MAX_V*t <= px <= 2.1+MAX_V*t and abs(y+vy*t-fit[0]-fit[1]*px) <= width:
@@ -177,13 +208,13 @@ class Predictor:
 
     def log(self,stamp):
         return [self.reason,self.lead_id,self.ego,self.lead,
-                None if self.lead is None else self.ego-self.lead,self.gap,self.required,
+                self.closing,self.gap,self.required,
                 self.eta,self.cap,None if self.start is None else (stamp-self.start)/1e9,
                 self.return_reason,self.passed_id,len(self.objects)]
 
     def evidence(self):
         return dict(predictive_counts=dict(self.counts),predictive_5cm_scans=self.emergencies,
-                    predictive_speed_source='COMMAND_DEAD_RECKONING',predictive_return=self.return_reason)
+                    predictive_closing_source='C1_RANGE_RATE',predictive_speed_source='COMMAND_DEAD_RECKONING',predictive_return=self.return_reason)
 
     def begin(self, signature, direction):
         if self.origin is None:
@@ -192,7 +223,8 @@ class Predictor:
         else:
             self.counts['successive_entry'] += 1
         self.passed_id = self.lead_id
-        self.return_reason = 'TRACKING_PASS'
+        self.pass_ids.add(self.lead_id)
+        self.return_reason = 'HOLD_TRACK_LOST' if self.lost_pass else 'TRACKING_PASS'
         self.counts['entries'] += 1
         self.start = None
 
@@ -201,12 +233,12 @@ class Predictor:
         if not matches:
             self.return_reason = 'HOLD_ORIGINAL_GUIDE_UNKNOWN'
             return False
-        target = next((o for o in self.objects if o[0]==self.passed_id and o[6]),None)
-        if target is None:
+        targets = [o for o in self.objects if o[0] in self.pass_ids and o[6]]
+        if self.lost_pass or not targets or len(targets)!=len(self.pass_ids):
             self.return_reason = 'HOLD_TRACK_LOST'
-        elif target[1] > -CAR_LENGTH-SAFETY_GAP:
+        elif any(t[1] > -CAR_LENGTH-SAFETY_GAP for t in targets):
             self.return_reason = 'HOLD_PASS_UNCONFIRMED'
-        elif self.conflicts(fit):
+        elif self.conflicts(fit,include_lead=True):
             self.return_reason = 'HOLD_RETURN_TRAFFIC'
         else:
             self.return_reason = 'HOLD_REAR_UNKNOWN'
