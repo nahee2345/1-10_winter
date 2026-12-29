@@ -430,6 +430,32 @@ class SingleTargetOvertakeTrial:
         self.stall_max_s=max(self.stall_max_s,self.stall_elapsed_s)
         self.stall_qualified_frames+=1
         return pool
+    def opening_speed(self,previous_speed,dt):
+        deficit=max(0.,self.FLEET_ENTRY_GAP+.05-self.predictor.gap)
+        lead=self.predictor.moving_lower
+        goal=lead-min(.40,max(.10,deficit),lead*.65)
+        return min(previous_speed+.8*dt,goal)
+
+    def follow_speed(self,v,w,state,previous_speed,dt):
+        prediction=self.predictor
+        if (prediction is not None and self.phase in ('FOLLOW','PREPARE') and
+                state=='TRACKING' and v>0 and prediction.moving_lower is not None
+                and prediction.gap<self.FLEET_ENTRY_GAP):
+            # Preserve the opening through retry windows and blocked lanes.
+            # Always speed-only, including during a merge. Never reverse.
+            lead=prediction.moving_lower
+            if lead<=.05 and abs(prediction.closing)<=.08 and prediction.ego<=.12:
+                self.reset_stall()
+                self.phase='FOLLOW';self.prepared=0.;self.reason='HOLD_STOPPED_LEAD'
+                return 0.,0.,'OVERTAKE_WAIT'
+            if lead>.05 and dt>0:
+                goal=self.opening_speed(previous_speed,dt)
+                cap=min(v,max(goal,previous_speed-self.GAP_OPEN_DECEL*dt))
+                if cap<v:prediction.counts["moving_gap_frames"]+=1
+                w*=cap/v
+                v=cap
+        return v,w,state
+
     def gap_open(self,v,w,state,stamp,previous_speed,dt):
         if not self.stall_adjacent:return v,w,state
         if self.gap_open_since is None and self.stall_elapsed_s<self.STALL_WAIT_NS/1e9:
@@ -447,7 +473,10 @@ class SingleTargetOvertakeTrial:
         self.gap_open_frames+=1;self.reason='GAP_OPEN_FOR_OVERTAKE'
         # Avoid a sudden new braking demand in dense simulated traffic.
         # Final C1 braking may still reduce the speed immediately if needed.
-        cap=min(v,max(self.GAP_OPEN_SPEED,previous_speed-self.GAP_OPEN_DECEL*dt))
+        goal=self.GAP_OPEN_SPEED
+        if self.predictor is not None and self.predictor.moving_lower is not None:
+            goal=self.opening_speed(previous_speed,dt)
+        cap=min(v,max(goal,previous_speed-self.GAP_OPEN_DECEL*dt))
         return cap,cap*w/v,state
     def cancel_pending_entry(self):
         if self.pending_entry is None:return
@@ -591,6 +620,8 @@ class SingleTargetOvertakeTrial:
             self.centered_time=0.;self.prepared=0.;self.front_proxy=None;self.side_scans=0
             self.pending_signature=None;self.recovery_time=0.;self.merge_clear_time=0.
         prediction=self.predictor
+        v,w,state=self.follow_speed(v,w,state,previous_speed,dt)
+        if state=='OVERTAKE_WAIT' and self.reason=='HOLD_STOPPED_LEAD':return v,w,state
         if prediction is not None and prediction.origin is not None and self.phase in ('PASSING','FOLLOW','PREPARE'):
             original=[q for q in guides(wide) if same_lane_signature(prediction.origin,lane_signature(yellow,q))]
             prediction.return_check(len(original)==1,original[0] if original else None)
@@ -603,6 +634,8 @@ class SingleTargetOvertakeTrial:
                 prediction.reason='LOCAL_CONFIRMED_TARGET'
                 prediction.counts[prediction.reason]+=1
         if prediction is not None and self.phase in ('FOLLOW','PREPARE') and not prediction.allowed:
+            if state=='TRACKING' and raw_dt>0 and raw_dt<=.15:
+                prediction.retry(stamp)
             self.reset_stall()
             self.phase='FOLLOW';self.prepared=0.;self.reason=prediction.reason
             return v,w,state
@@ -962,7 +995,9 @@ class SingleTargetOvertakeTrial:
         self.centered_time=self.centered_time+min(.10,max(0.,dt)) if valid else 0.
         if valid:self.completion_checks+=1
         if self.centered_time>=.35:
-            if self.phase=='CHANGING':self.phase='PASSING';self.changed+=1
+            if self.phase=='CHANGING':
+                self.phase='PASSING';self.changed+=1
+                if self.predictor is not None:self.predictor.aligned(self.last_stamp)
             else:self.phase='RETURN_COMPLETE';self.return_completed+=1
             self.reason='TRIAL_'+self.phase;self.centered_time=0.
     def evidence(self):

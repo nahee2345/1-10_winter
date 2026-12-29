@@ -1,0 +1,46 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1080" height="600" viewBox="0 0 1080 600" font-family="Noto Sans CJK KR, sans-serif">
+<title>TT-02 예측 추월 재시도와 직선 재가속</title>
+<defs>
+ <g id="road">
+  <rect width="310" height="172" rx="12" fill="#20344a"/>
+  <path d="M8 14H302M8 158H302" stroke="#ffcd60" stroke-width="3"/>
+  <path d="M8 86H302" stroke="#aebccd" stroke-width="2" stroke-dasharray="16 10"/>
+ </g>
+ <g id="car">
+  <rect x="-27" y="-15" width="54" height="30" rx="7"/>
+  <path d="M-15 -11H10L16 -8V8L10 11H-15Z" fill="#102139"/>
+  <rect x="-10" y="-10" width="15" height="20" rx="2"/>
+  <path d="M23 -10v5M23 5v5" stroke="white" stroke-width="3"/>
+ </g>
+</defs>
+<rect width="1080" height="600" fill="#f1f5fa"/>
+<g fill="#11263b" font-weight="bold">
+<text x="40" y="57" font-size="33">TT-02   |   간격 확보부터 재가속까지</text>
+<text x="40" y="100" font-size="20" fill="#475569">Gazebo 10대 예측 모드 · 차량 간 안전거리 기준 10cm 유지</text>
+<g font-size="23">
+<text x="40" y="156">01   간격 확보</text>
+<text x="385" y="156">02   추월 재시도</text>
+<text x="730" y="156">03   직선 재가속</text>
+</g></g>
+<g transform="translate(40 178)">
+<use xlink:href="#road"/><use xlink:href="#car" x="52" y="122" fill="#44dbc6"/><use xlink:href="#car" x="235" y="122" fill="#ffb55c"/>
+<use xlink:href="#car" x="150" y="50" fill="#ffb55c"/>
+<path d="M88 112V132M88 122H198M198 112V132" stroke="#fff" stroke-width="2"/>
+</g>
+<g transform="translate(385 178)">
+<use xlink:href="#road"/><use xlink:href="#car" x="50" y="122" fill="#44dbc6"/><use xlink:href="#car" x="222" y="122" fill="#ffb55c"/>
+<path d="M82 122C147 122 113 50 191 50H272M259 39L272 50L259 61" stroke="#44dbc6" stroke-width="5" fill="none"/>
+</g>
+<g transform="translate(730 178)">
+<use xlink:href="#road"/><use xlink:href="#car" x="156" y="50" fill="#44dbc6"/><use xlink:href="#car" x="65" y="122" fill="#ffb55c"/>
+<path d="M192 50H275M261 38L275 50L261 62" stroke="#44dbc6" stroke-width="5" fill="none"/>
+</g>
+<g fill="#273e55" font-size="19">
+<text x="40" y="390">앞차가 움직이면 감속해</text><text x="40" y="421">추월 진입 간격 85cm 확보</text>
+<text x="385" y="390">3초 내 진입하지 못하면</text><text x="385" y="421">새 관측과 옆 차선 재검사</text>
+<text x="730" y="390">차선 정렬과 전방 여유 확인 후</text><text x="730" y="421">최대 11km/h까지 가속 요청</text>
+</g>
+<rect x="40" y="462" width="1000" height="90" rx="12" fill="#d9e9f6"/>
+<text x="64" y="498" fill="#122f4a" font-size="21" font-weight="bold">합성 직선 시험  |  2.88 → 11km/h 명령 도달 시간    1.12초 → 1.08초</text>
+<text x="64" y="531" font-size="17" fill="#46576a">50Hz 제어 입력 기준 · 실제 속도와 10바퀴 완주 성능은 미검증 · 도식은 축척과 무관</text>
+</svg>
