@@ -188,6 +188,57 @@ class Predictions(unittest.TestCase):
             self.assertIsNone(self.t.pending_entry)
         self.assertGreaterEqual(self.p.counts['retry_windows'],2)
 
+    def test_search_floor_uses_tracked_gap(self):
+        for gap in (.099,.10,.101):
+            self.setUp()
+            self.t.shadow_prefix=True
+            for i in range(4):v,w,state=self.drive(i,gap,ego=.6,preview=3.5)
+            self.assertAlmostEqual(self.p.gap,gap)
+            self.assertEqual(self.p.counts['paths_checked'],int(gap>=.10))
+            if gap>=.10:
+                self.assertLess(self.t.entry_front_gap,.10)
+                self.assertIn('TRANSITION_OBSTACLE_CLEARANCE',self.t.entry_rejection_detail)
+                self.assertNotEqual(self.t.entry_shadow_status,'FRONT_GAP_TOO_SHORT')
+            self.assertEqual((v,w),(0.,0.))
+            self.assertIsNone(self.t.pending_entry)
+            self.assertEqual(self.t.started,0)
+
+    def test_short_gap_entry_requires_final_guards(self):
+        for gap in (.65,.75,.80):
+            self.setUp()
+            for i in range(4):v,w,state=self.drive(i,gap,ego=.6,preview=3.5)
+            self.assertIsNotNone(self.t.pending_entry)
+            self.assertGreaterEqual(self.t.candidate_obstacle_clearance,.13)
+            self.assertGreaterEqual(self.t.command_arc_clearance,.13)
+            v,w=self.p.limit(v,w)
+            v,w,state=self.g.apply(v,w,state,.03,.03,self.t.path,.6)
+            self.assertGreater(v,0.)
+            self.t.confirm_command(True,v,state,.1,w)
+            self.assertEqual(self.t.started,1)
+
+    def test_speed_and_arc_can_veto_short_gap(self):
+        for gap in (.75,.84):
+            self.setUp()
+            for i in range(4):v,w,state=self.drive(i,gap,ego=1.2,preview=3.5)
+            self.assertGreater(self.p.counts['paths_checked'],0)
+            if gap==.75:
+                self.assertGreater(self.p.required,gap)
+                self.assertEqual(self.t.entry_block_reason,'FRONT_GAP_TOO_SHORT')
+            else:
+                self.assertLess(self.t.command_arc_clearance,.13)
+                self.assertEqual(self.t.reason,'COMMAND_ARC_OBSTACLE_CLEARANCE')
+            v,w=self.p.limit(v,w)
+            v,w,state=self.g.apply(v,w,state,.03,.03,self.t.path,1.2)
+            self.t.confirm_command(True,v,state,.1,w)
+            self.assertEqual(self.t.started,0)
+
+    def test_short_gap_blocked_or_merge(self):
+        for kw in (dict(extra=[(1.,.45)]),dict(merge=1.),dict(curve=1.)):
+            self.setUp()
+            for i in range(6):self.drive(i,.75,ego=.6,**kw)
+            self.assertIsNone(self.t.pending_entry)
+            self.assertEqual(self.t.started,0)
+
     def test_stopped_lead_restart_and_gap(self):
         for i in range(41):
             v,w,state=self.drive(i,.60,ego=0.)
@@ -195,9 +246,12 @@ class Predictions(unittest.TestCase):
         self.assertEqual(self.p.counts['retry_windows'],0)
         for i in range(41,45):
             v,w,state=self.drive(i,.60+.04*(i-40),ego=0.)
+            if i<44:self.assertIsNone(self.t.pending_entry)
         self.assertGreater(v,0.)
         self.assertLess(v,.40)
-        self.assertIsNone(self.t.pending_entry)
+        # Four moving scans, safe path at 76 cm. Still pending until accepted.
+        self.assertIsNotNone(self.t.pending_entry)
+        self.assertEqual(self.t.started,0)
 
     def test_moving_lead_preserves_nonzero_gap_speed(self):
         for i in range(5):

@@ -5,7 +5,7 @@ No rear visibility certification. Never enable on hardware or multi-traffic.
 import math
 import numpy as np
 from stage60_camera_control import CAMERA_X,MAX_K,command as camera_command
-from c1_follow_guard import swept_gap,MAX_AGE
+from c1_follow_guard import swept_gap,MAX_AGE,SAFETY_GAP
 from c1_core import FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
 from yellow_envelope_control import clearance as yellow_arc_clearance, X_MIN, X_MAX, HALF_WIDTH
 
@@ -288,9 +288,9 @@ def lane_signature(yellow,fit,*,detail=None):
 def same_lane_signature(a,b):
     return a is not None and b is not None and max(abs(x-y) for x,y in zip(a,b))<=.085 and abs(sum(a)-sum(b))<=.10
 
-def shadow_prefix_candidate(wide,near,fits,current,yellow,guard,gap):
+def shadow_prefix_candidate(wide,near,fits,current,yellow,guard,gap,*,minimum=.85):
     """Diagnostic only. Forward geometry is not rear clearance or permission to move."""
-    if gap is None or gap<.85:return 'FRONT_GAP_TOO_SHORT'
+    if gap is None or gap<minimum:return 'FRONT_GAP_TOO_SHORT'
     extra=local_entry_guides(wide,near,fits)
     if not extra:return 'NO_CORROBORATED_PREFIX'
     rejections=set()
@@ -311,8 +311,7 @@ class SingleTargetOvertakeTrial:
     # Lateral maneuver speed is determined by predicted corridor clearance.
     ENTRY_SPEED=1.65
     CHANGE_SPEED=1.65
-    # Restore the pre-close-entry trial threshold after the clearance failure.
-    # Close returns still qualify for the separate forward-only gap-opening policy.
+    # Legacy fleet trials only. Predictive entry checks the actual maneuver.
     FLEET_ENTRY_GAP=.85
     STALL_WAIT_NS=5_000_000_000
     STALL_FRONT_MAX=1.65
@@ -421,7 +420,7 @@ class SingleTargetOvertakeTrial:
                     sides.add(1 if d>0 else -1)
             if not sides:
                 self.reset_stall();return pool
-            self.observe_early_gap(stamp,guard.seq,gap,sides)
+            if self.predictor is None:self.observe_early_gap(stamp,guard.seq,gap,sides)
         elif not any(adjacent_available(q,current,yellow,guard) for q in pool):
             self.reset_stall();return pool
         self.stall_adjacent=True
@@ -430,8 +429,19 @@ class SingleTargetOvertakeTrial:
         self.stall_max_s=max(self.stall_max_s,self.stall_elapsed_s)
         self.stall_qualified_frames+=1
         return pool
+    def following_target(self):
+        # Speed shaping only. Half a second of lead travel beyond the
+        # braking estimate is not a minimum distance for lateral entry.
+        p=self.predictor
+        return p.required+.5*p.moving_lower
+
+    def stopped_pair(self):
+        p=self.predictor
+        return (p.moving_lower is not None and p.moving_lower<=.05
+                and abs(p.closing)<=.08 and p.ego<=.12)
+
     def opening_speed(self,previous_speed,dt):
-        deficit=max(0.,self.FLEET_ENTRY_GAP+.05-self.predictor.gap)
+        deficit=max(0.,self.following_target()-self.predictor.gap)
         lead=self.predictor.moving_lower
         goal=lead-min(.40,max(.10,deficit),lead*.65)
         return min(previous_speed+.8*dt,goal)
@@ -440,11 +450,12 @@ class SingleTargetOvertakeTrial:
         prediction=self.predictor
         if (prediction is not None and self.phase in ('FOLLOW','PREPARE') and
                 state=='TRACKING' and v>0 and prediction.moving_lower is not None
-                and prediction.gap<self.FLEET_ENTRY_GAP):
+                and (prediction.gap<self.following_target() or
+                     (not prediction.allowed and prediction.ego<=.12))):
             # Preserve the opening through retry windows and blocked lanes.
             # Always speed-only, including during a merge. Never reverse.
             lead=prediction.moving_lower
-            if lead<=.05 and abs(prediction.closing)<=.08 and prediction.ego<=.12:
+            if not prediction.allowed and self.stopped_pair():
                 self.reset_stall()
                 self.phase='FOLLOW';self.prepared=0.;self.reason='HOLD_STOPPED_LEAD'
                 return 0.,0.,'OVERTAKE_WAIT'
@@ -620,6 +631,12 @@ class SingleTargetOvertakeTrial:
             self.centered_time=0.;self.prepared=0.;self.front_proxy=None;self.side_scans=0
             self.pending_signature=None;self.recovery_time=0.;self.merge_clear_time=0.
         prediction=self.predictor
+        if (prediction is not None and self.phase in ('FOLLOW','PREPARE')
+                and prediction.gap is not None and prediction.gap<SAFETY_GAP
+                and not math.isclose(prediction.gap,SAFETY_GAP,rel_tol=0.,abs_tol=1e-12)):
+            self.phase='FOLLOW';self.prepared=0.;self.reset_stall()
+            prediction.counts['below_search_floor']+=1
+            return self.wait('BELOW_SEARCH_FLOOR')
         v,w,state=self.follow_speed(v,w,state,previous_speed,dt)
         if state=='OVERTAKE_WAIT' and self.reason=='HOLD_STOPPED_LEAD':return v,w,state
         if prediction is not None and prediction.origin is not None and self.phase in ('PASSING','FOLLOW','PREPARE'):
@@ -753,10 +770,14 @@ class SingleTargetOvertakeTrial:
                 self.gap_open_since=None
                 self.phase='FOLLOW';self.prepared=0
                 return v,w,state
-            if prediction is not None and (not prediction.allowed or abs(prediction.gap-gap)>.20):
+            if prediction is not None and (not prediction.allowed or prediction.gap is None or not math.isfinite(prediction.gap) or abs(prediction.gap-gap)>.20):
                 self.phase='FOLLOW';self.prepared=0.;self.reset_stall()
                 self.reason='FOLLOW_PREDICTION_MISMATCH'
                 return v,w,state
+            # Search on the tracked body gap, not the padded/discretized
+            # swept distance. Never round up a clearance for motion.
+            if prediction is not None:
+                prediction.counts['search_frames']+=1
             self.front_trigger_frames+=1
             options=[];details=[]
             for fit in fits:
@@ -778,13 +799,20 @@ class SingleTargetOvertakeTrial:
                     rejection='PREDICTED_ADJACENT_CONFLICT'
                 if rejection is None:
                     path=transition(*fit)
+                    if prediction is not None:prediction.counts['paths_checked']+=1
                     if self.safe(path,yellow,guard):
                         options.append((abs(abs(d)-.45),fit,path,d))
                     else:rejection='TRANSITION_'+str(self.candidate_rejection or 'UNKNOWN')
                 if rejection is not None:
                     details.append(f'{d:+.3f}:{rejection}'+(':'+','.join(detail) if detail else ''))
                     self.entry_candidate_rejection_counts[rejection]=self.entry_candidate_rejection_counts.get(rejection,0)+1
-            too_close=adaptive and gap<self.FLEET_ENTRY_GAP
+            if prediction is None:
+                too_close=adaptive and gap<self.FLEET_ENTRY_GAP
+            else:
+                # Independent motion veto even when a path was generated.
+                too_close=(prediction.gap<SAFETY_GAP or prediction.required is None
+                           or not math.isfinite(prediction.required)
+                           or prediction.gap<prediction.required)
             if not options or too_close:
                 self.entry_block_reason=('FRONT_GAP_TOO_SHORT' if options and too_close else
                                          'NO_WIDE_GUIDES' if not fits else 'NO_SAFE_ADJACENT')
@@ -795,10 +823,18 @@ class SingleTargetOvertakeTrial:
                 # without ever feeding it to options, path, steering or speed.
                 if self.shadow_prefix and not options and self.shadow_last_scan!=guard.seq:
                     self.shadow_last_scan=guard.seq
-                    self.entry_shadow_status=shadow_prefix_candidate(wide,near,fits,current,yellow,guard,gap)
+                    self.entry_shadow_status=shadow_prefix_candidate(
+                        wide,near,fits,current,yellow,guard,prediction.gap if prediction is not None else gap,
+                        minimum=SAFETY_GAP if prediction is not None else self.FLEET_ENTRY_GAP)
                     self.shadow_counts[self.entry_shadow_status]=self.shadow_counts.get(self.entry_shadow_status,0)+1
                 self.phase='FOLLOW';self.prepared=0
-                if prediction is not None and not options and not too_close:
+                if prediction is not None and self.stopped_pair():
+                    self.reset_stall()
+                    return self.wait('HOLD_STOPPED_LEAD')
+                if prediction is not None and prediction.cap==0.:
+                    self.reset_stall()
+                    return self.wait('NO_BRAKING_MARGIN')
+                if prediction is not None and not self.stall_adjacent:
                     self.reason='FOLLOW_NO_PREDICTED_OPTION'
                     return v,w,state
                 if adaptive and self.stall_adjacent:

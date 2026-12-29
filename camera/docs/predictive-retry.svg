@@ -18,7 +18,7 @@
 <text x="40" y="57" font-size="33">TT-02   |   간격 확보부터 재가속까지</text>
 <text x="40" y="100" font-size="20" fill="#475569">Gazebo 10대 예측 모드 · 차량 간 안전거리 기준 10cm 유지</text>
 <g font-size="23">
-<text x="40" y="156">01   간격 확보</text>
+<text x="40" y="156">01   경로 탐색</text>
 <text x="385" y="156">02   추월 재시도</text>
 <text x="730" y="156">03   직선 재가속</text>
 </g></g>
@@ -36,7 +36,7 @@
 <path d="M192 50H275M261 38L275 50L261 62" stroke="#44dbc6" stroke-width="5" fill="none"/>
 </g>
 <g fill="#273e55" font-size="19">
-<text x="40" y="390">앞차가 움직이면 감속해</text><text x="40" y="421">추월 진입 간격 85cm 확보</text>
+<text x="40" y="390">앞차 간격 10cm부터 경로 탐색</text><text x="40" y="421">경로·조향 여유 13cm 이상 확인</text>
 <text x="385" y="390">3초 내 진입하지 못하면</text><text x="385" y="421">새 관측과 옆 차선 재검사</text>
 <text x="730" y="390">차선 정렬과 전방 여유 확인 후</text><text x="730" y="421">최대 11km/h까지 가속 요청</text>
 </g>
