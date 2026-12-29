@@ -14,7 +14,7 @@ HALF_WIDTH=.12
 MARGIN=.012  # includes raster sampling allowance; independent of trial supervisor
 TARGET=.025
 
-def yellow_points(mask,res):
+def yellow_points(mask,res,*,lateral_limit=.85):
     # At 1cm spacing, retain occupancy from each small cell. INTER_AREA
     # averages integer-sized cells; for binary 255 masks, one pixel survives.
     stride=max(1,round(.01/res))
@@ -27,13 +27,15 @@ def yellow_points(mask,res):
     r,c=np.nonzero(occupied)
     x=(h-r0-(r+.5)*stride)*res+CAMERA_X
     y=(w/2-(c+.5)*stride)*res
-    take=(x<=1.55)&(np.abs(y)<=.85)
+    take=(x<=1.55)&(np.abs(y)<=lateral_limit)
     return np.column_stack((x[take],y[take]))
 
-def observed_points(scales,near_res,wide_res):
+def observed_points(scales,near_res,wide_res,*,wide_edges=False):
     a=yellow_points(scales[0]['result']['yellow'],near_res)
     if len(scales)<2:return a
-    b=yellow_points(scales[1]['result']['yellow'],wide_res)
+    # Keep actually observed outer edges on three-lane straights. Do not
+    # infer the far edge from lane width or extend the camera view.
+    b=yellow_points(scales[1]['result']['yellow'],wide_res,lateral_limit=1.5 if wide_edges else .85)
     # Near raster is more precise; wide adds support outside the near view.
     b=b[(b[:,0]>.85)|(np.abs(b[:,1])>.74)]
     return np.vstack((a,b))
