@@ -5,6 +5,7 @@ The upstream rear mask is provisional; real C1 rolling scans need deskew.
 import math,sys
 from pathlib import Path
 import numpy as np
+from stage60_camera_control import MAX_K
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'lidar_native'))
 from c1_core import Scan,FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
 from c1_tracking import decode,Pose,DEFAULT_MASK,blocked
@@ -15,6 +16,16 @@ PAD=.045
 STEP=.025
 SAFETY_GAP=.10
 STOP_MARGIN=.05
+CREEP_MAX=.05  # m/s, opt-in ten-target simulator only
+
+def creep_stop_bound(speed,k,age):
+    """Max travel of any body point through an immediate lead stop.
+    Includes one additional 10 Hz scan, the reaction budget, stale time
+    and a worst-case corner swept at the physical steering limit. No lead credit.
+    """
+    travel=speed*(REACTION+.10+age)+speed**2/(2*BRAKE)
+    return SAFETY_GAP+STOP_MARGIN+travel*(1.+.41*abs(k))
+
 # Only the pinned simulation hardware-c1 model c94ae0d: power proxy
 # center (.185,.020,.055), size (.070,.050,.035), intersects scan z=.0713.
 # Relative to sensor (.225,0), its near edge is x=-.005m, y=-.005..+.045.
@@ -175,7 +186,7 @@ class C1FollowGuard:
         frame=decode(scan,pose,pose,acquisition_s=0.,mask=SIM_MASK)
         self.points=np.array([p for group in frame.clusters for p in group.points],dtype=float).reshape(-1,2)
         self.scan_frame=frame;self.valid=True;self.scan_updates+=1;self.scan_reason='VALID'
-    def apply(self,v,w,state,age_s,stamp_delta_s,follow=None,previous_speed=0.):
+    def apply(self,v,w,state,age_s,stamp_delta_s,follow=None,previous_speed=0.,*,creep_seq=None):
         self.gap=None;self.cap=None;self.near_clearance=None
         if not self.valid or not 0<=age_s<=MAX_AGE or not -.10<=stamp_delta_s<=MAX_AGE:
             self.reason='LIDAR_STALE_OR_INVALID';self.stale+=1
@@ -195,6 +206,27 @@ class C1FollowGuard:
         if v<=0:
             self.reason='NO_MOVING_CAMERA_PATH';return v,w,state
         k=w/v
+        if creep_seq is not None:
+            # Dedicated short-motion envelope instead of discretizing a
+            # half-metre arc at 25 mm steps. Bound every raw observed point,
+            # including the lead, as stationary through the entire stop.
+            age=max(age_s,abs(stamp_delta_s))
+            ok=(state=='TRACKING' and creep_seq==self.seq and age<=.10
+                and 0<=previous_speed<=CREEP_MAX and 0<v<=CREEP_MAX
+                and abs(k)<=.95 and len(self.points)>=3 and not self.bad_count
+                and self.scan_frame is not None and np.isfinite(self.points).all())
+            if ok:
+                x,y=self.points.T
+                gap=float(np.min(np.hypot(np.maximum(0.,np.maximum(-.125-x,x-.38)),
+                                          np.maximum(0.,np.abs(y)-.125))))
+                self.gap=gap
+                # Use maximum curvature and speed even during ramp-up.
+                if gap>=creep_stop_bound(CREEP_MAX,MAX_K,age):
+                    self.reason='LIDAR_CREEP_STOP_ENVELOPE_CLEAR'
+                    self.cap=CREEP_MAX
+                    return v,w,state
+            self.cap=0.;self.stopped+=1;self.reason='LIDAR_CREEP_VETO'
+            return 0.,0.,'LIDAR_OBSTACLE_STOP'
         # Use prior accepted command as a conservative proxy, NOT measured
         # speed. Age adds to reaction budget; braking remains provisional.
         speed=max(v,previous_speed)

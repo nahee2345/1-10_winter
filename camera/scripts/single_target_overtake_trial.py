@@ -5,7 +5,7 @@ No rear visibility certification. Never enable on hardware or multi-traffic.
 import math
 import numpy as np
 from stage60_camera_control import CAMERA_X,MAX_K,command as camera_command
-from c1_follow_guard import swept_gap,MAX_AGE,SAFETY_GAP
+from c1_follow_guard import swept_gap,MAX_AGE,SAFETY_GAP,CREEP_MAX
 from c1_core import FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
 from yellow_envelope_control import clearance as yellow_arc_clearance, X_MIN, X_MAX, HALF_WIDTH
 
@@ -325,6 +325,8 @@ class SingleTargetOvertakeTrial:
         if target_count not in (1,2,3,10):raise ValueError('invalid scripted target count')
         if early_pass and target_count!=10:raise ValueError('early pass requires ten simulated targets')
         self.predictor=None
+        self.creep_seq=None
+        self.creep_id=None
         self.pending_entry=None
         self.early_pass=early_pass
         self.early_gap_attempts=0
@@ -489,6 +491,29 @@ class SingleTargetOvertakeTrial:
             goal=self.opening_speed(previous_speed,dt)
         cap=min(v,max(goal,previous_speed-self.GAP_OPEN_DECEL*dt))
         return cap,cap*w/v,state
+    def creep_clear(self,fit,guard,previous_speed,age,delta):
+        if not (0<=previous_speed<=CREEP_MAX and max(age,abs(delta))<=.10
+                and abs(fit[1])<=.12):return False
+        forecast=self.predictor.opening_forecast(guard)
+        if forecast is None:return False
+        points,lead=forecast
+        k=tracking_curvature(fit)
+        if abs(k)<.1:return False
+        # Forecast the first 1.5 s of the actual steering arc, not the whole
+        # pass. Inflate the lead's observed rear face to at least 25 cm.
+        t=np.linspace(0.,1.5,31)
+        theta=k*CREEP_MAX*t
+        c,s=np.cos(theta),np.sin(theta)
+        y0=float(np.mean(points[:,1]))
+        y=np.linspace(min(y0-.125,points[:,1].min()),max(y0+.125,points[:,1].max()),31)
+        dx=(points[:,0].min()+lead*t-s/k)[:,None]
+        dy=y[None,:]-((1.-c)/k)[:,None]
+        u=c[:,None]*dx+s[:,None]*dy
+        z=c[:,None]*dy-s[:,None]*dx
+        clearance=np.hypot(np.maximum(0.,u-.38),np.maximum(0.,np.abs(z)-.125))
+        # Include sample spacing, and require clearance to grow by the end.
+        return bool(clearance.min()>=.14 and clearance[-1].min()>=.19)
+
     def cancel_pending_entry(self):
         if self.pending_entry is None:return
         self.pending_entry=None
@@ -501,6 +526,7 @@ class SingleTargetOvertakeTrial:
         self.predictor.counts['entry_cancelled']+=1
 
     def pause_for_sensor_loss(self):
+        self.creep_id=self.creep_seq=None
         self.cancel_pending_entry()
         # The next command must come from freshly validated ordinary camera
         # control, never a stale transition or an interrupted completion.
@@ -614,6 +640,7 @@ class SingleTargetOvertakeTrial:
     def update(self,v,w,state,*,stamp,wide,follow,yellow,guard,age,delta,previous_speed,near=()):
         # An unacknowledged proposal must never survive to the next frame.
         self.cancel_pending_entry()
+        self.creep_seq=None
         raw_dt=.03 if self.last_stamp is None else (stamp-self.last_stamp)/1e9
         dt=max(0.,min(.10,raw_dt))
         self.last_stamp=stamp;self.path=None;self.completion_pending=False;self.recovery_pending=False;self.recovery_follow=None
@@ -631,6 +658,11 @@ class SingleTargetOvertakeTrial:
             self.centered_time=0.;self.prepared=0.;self.front_proxy=None;self.side_scans=0
             self.pending_signature=None;self.recovery_time=0.;self.merge_clear_time=0.
         prediction=self.predictor
+        if self.creep_id is not None and (state!='TRACKING' or v<=0 or not 0<raw_dt<=.15
+                or prediction.lead_id!=self.creep_id or prediction.opening_forecast(guard) is None):
+            prediction.counts['close_motion_lost']+=1
+            self.pause_for_sensor_loss()
+            return self.wait('CLOSE_MOTION_LOST')
         if (prediction is not None and self.phase in ('FOLLOW','PREPARE')
                 and prediction.gap is not None and prediction.gap<SAFETY_GAP
                 and not math.isclose(prediction.gap,SAFETY_GAP,rel_tol=0.,abs_tol=1e-12)):
@@ -801,7 +833,12 @@ class SingleTargetOvertakeTrial:
                     path=transition(*fit)
                     if prediction is not None:prediction.counts['paths_checked']+=1
                     if self.safe(path,yellow,guard):
-                        options.append((abs(abs(d)-.45),fit,path,d))
+                        options.append((abs(abs(d)-.45),fit,path,d,False))
+                    elif (prediction is not None and prediction.close_pass and state=='TRACKING' and v>0
+                          and self.target_count==10 and 0<raw_dt<=.15
+                          and self.candidate_rejection=='OBSTACLE_CLEARANCE'
+                          and self.creep_clear(fit,guard,previous_speed,age,delta)):
+                        options.append((10.+abs(abs(d)-.45),fit,path,d,True))
                     else:rejection='TRANSITION_'+str(self.candidate_rejection or 'UNKNOWN')
                 if rejection is not None:
                     details.append(f'{d:+.3f}:{rejection}'+(':'+','.join(detail) if detail else ''))
@@ -843,7 +880,7 @@ class SingleTargetOvertakeTrial:
                 self.no_adjacent_frames+=1
                 self.reason='NO_OBSERVED_SAFE_ADJACENT_GUIDE';return v,w,state
             options.sort(key=lambda item:item[0])
-            _,fit,plan,d=options[0]
+            _,fit,plan,d,creep=options[0]
             entry_cap=self.ENTRY_SPEED
             if previous_speed>entry_cap or preparing:
                 if not preparing or entry_cap<self.prepare_cap:
@@ -861,6 +898,7 @@ class SingleTargetOvertakeTrial:
                     self.phase='FOLLOW';self.reason='FOLLOW_ORIGIN_UNKNOWN'
                     return v,w,state
                 self.pending_entry=(origin,1 if d>0 else -1)
+                if creep:self.creep_seq=guard.seq
             self.candidate_generated+=1
             self.last_fit=fit;self.path=plan
             self.target_signature=lane_signature(yellow,fit);self.pending_signature=None
@@ -883,14 +921,32 @@ class SingleTargetOvertakeTrial:
                 local=recover_local_guide(near,wide,self.last_fit)
                 if local is not None:
                     options=[local[0]];short=True;self.local_recovered+=1
+            if not options and self.creep_id is not None:
+                self.pause_for_sensor_loss()
+                return self.wait('CLOSE_GUIDE_LOST')
             if not options:
                 return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'TARGET_GUIDE_LOST')
             fit=options[0]
-            if prediction is not None and self.phase=='CHANGING' and (
+            if self.creep_id is None and prediction is not None and self.phase=='CHANGING' and (
                     prediction.seq!=guard.seq or prediction.conflicts(fit,include_lead=True)):
                 return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'UPDATED_TRAFFIC_CONFLICT')
             path=transition(*fit,horizon=local[1] if local is not None else .90 if short else 1.65)
-            if not self.safe(path,yellow,guard,required=1):
+            if self.creep_id is not None:
+                if (short or not any(abs(q[0]-fit[0])<.035 and abs(q[1]-fit[1])<.06 for q in guides(wide,2.05))
+                        or not same_lane_signature(self.target_signature,lane_signature(yellow,fit))
+                        or prediction.conflicts(fit,include_lead=True)
+                        or not self.creep_clear(fit,guard,previous_speed,age,delta)):
+                    self.pause_for_sensor_loss()
+                    return self.wait('CLOSE_GUIDE_OR_TRAFFIC_LOST')
+                if self.safe(path,yellow,guard,required=2):
+                    self.creep_id=None
+                    prediction.counts['close_static_handoff']+=1
+                elif self.candidate_rejection=='OBSTACLE_CLEARANCE':
+                    self.creep_seq=guard.seq
+                else:
+                    self.pause_for_sensor_loss()
+                    return self.wait('CLOSE_BOUNDARY_LOST')
+            elif not self.safe(path,yellow,guard,required=1):
                 if self.phase=='PASSING':
                     return self.merge_follow(v,w,state,follow,yellow,guard,'MERGE_FOLLOW_CURVED_OR_BLOCKED')
                 reason='CANDIDATE_'+str(self.candidate_rejection or 'CLEARANCE_UNKNOWN_OR_BLOCKED')
@@ -958,6 +1014,9 @@ class SingleTargetOvertakeTrial:
         if self.phase=='PASSING' and abs(self.last_fit[0])>.08:limit=min(limit,self.CHANGE_SPEED)
         if self.path[-1,0]<1.0:limit=min(limit,.60)
         speed=min(limit,max(0.,previous_speed)+.8*dt)
+        if self.creep_seq is not None:
+            speed=min(speed,CREEP_MAX,v)
+            self.reason='CLOSE_PREDICTED_PREFIX'
         if speed<=0:return self.wait('WAIT_SPEED_RAMP')
         # Check actual commanded arc against the conservative yellow envelope,
         # including estimated braking distance. Do not blindly trust the display path.
@@ -969,6 +1028,8 @@ class SingleTargetOvertakeTrial:
         if boundary is None or len(boundary)<8:
             return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'YELLOW_SUPPORT_LOST')
         self.guard_clearance=yellow_arc_clearance(boundary,k,horizon,cap=.15,step=.025)
+        if self.guard_clearance<.055 and self.creep_seq is not None:
+            return self.wait('CLOSE_YELLOW_VETO')
         if self.guard_clearance<.055:
             # Only accept alternatives with independently checked obstacle clearance.
             alternatives=[]
@@ -985,12 +1046,16 @@ class SingleTargetOvertakeTrial:
             # The cubic display path and commanded curvature may disagree.
             # Check the actual forward arc against all currently observed returns.
             s=max(previous_speed,speed)
-            q=np.linspace(0.,min(1.65,max(.35,s*.35+s*s/3.+.15)),50)
+            # Creep validates a short executable prefix against frozen
+            # points plus the independent all-point C1 stop bound.
+            horizon=.04 if self.creep_seq is not None else min(1.65,max(.35,s*.35+s*s/3.+.15))
+            q=np.linspace(0.,horizon,50)
             arc=np.column_stack((q if abs(k)<1e-8 else np.sin(k*q)/k,
                                  np.zeros_like(q) if abs(k)<1e-8 else (1-np.cos(k*q))/k))
             self.command_arc_clearance=path_clearance(guard.points,arc)
             if self.command_arc_clearance<.13:
                 self.arc_blocked_frames+=1
+                if self.creep_seq is not None:return self.wait('CLOSE_ARC_VETO')
                 return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'COMMAND_ARC_OBSTACLE_CLEARANCE')
         if self.pending_entry is not None and k*self.side<=0:
             self.cancel_pending_entry()
@@ -1004,11 +1069,16 @@ class SingleTargetOvertakeTrial:
                 origin,direction=self.pending_entry
                 if (not interrupted and self.phase=='CHANGING' and self.path is not None
                         and state=='TRACKING' and speed>0 and yaw_rate*direction>0):
+                    if self.creep_seq is not None:
+                        self.creep_id=self.predictor.lead_id
+                        self.predictor.counts['close_entries']+=1
                     self.predictor.begin(origin,direction)
                     self.pending_entry=None
                     self.started+=1
                 else:
                     self.cancel_pending_entry()
+            if self.creep_id is not None and (speed<=0 or state!='TRACKING' or interrupted):
+                self.pause_for_sensor_loss()
             if interrupted:
                 if self.phase in ('CHANGING','PASSING','PREPARE'):
                     self.pause_for_sensor_loss()

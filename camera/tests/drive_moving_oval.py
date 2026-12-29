@@ -97,7 +97,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
             overtake_trial=SingleTargetOvertakeTrial(target_count=fixture['target_count'],shadow_prefix=shadow_prefix,early_pass=early_pass)
             if predictive:
                 from predictive_pass import Predictor
-                predictor=Predictor()
+                predictor=Predictor(close_pass=os.environ.get('TT02_CLOSE_PASS','0')=='1')
                 overtake_trial.predictor=predictor
         lib.bridge_read_lidar.argtypes=[C.c_void_p,C.POINTER(C.c_double),C.POINTER(C.c_double),C.POINTER(C.c_int64),C.c_int64]
         lib.bridge_read_lidar.restype=C.c_int
@@ -377,7 +377,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     # Never send a command using a scan that expired meanwhile.
                     age_s+=max(0.,time.monotonic()-lidar_read_wall)-max(0.,scan_age_elapsed)
                     lidar_age_ms=age_s*1000 if np.isfinite(age_s) else None
-                    v,w,state=lidar_guard.apply(v,w,state,age_s,delta_s,controller.follow_points,previous_speed)
+                    v,w,state=lidar_guard.apply(v,w,state,age_s,delta_s,controller.follow_points,previous_speed,
+                        creep_seq=overtake_trial.creep_seq if predictor is not None and not priority_active else None)
                     post_final_lidar_speed=v
                     if state=='LIDAR_UNAVAILABLE':
                         scan_gate.update(time.monotonic(),lidar_guard,age_s,delta_s)

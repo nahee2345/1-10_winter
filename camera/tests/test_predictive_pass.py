@@ -390,5 +390,136 @@ class Predictions(unittest.TestCase):
         self.assertEqual(self.p.return_reason,'HOLD_TRACK_LOST')
 
 
+    def close_step(self,i,gap,*,age=.03,merge=None,blocked=False,valid=True):
+        """Synthetic C1 rays through decoder, tracker and final command guards."""
+        from yellow_envelope_control import YellowGuard, BrakeEnvelopeGuard
+        if i==0:
+            self.yg=YellowGuard(refine=True)
+            self.bg=BrakeEnvelopeGuard()
+            self.old=self.old_w=self.heading=self.lateral=0.
+        stamp=1_000_000_000+i*100_000_000
+        th=-np.pi+np.arange(500)*2*np.pi/500
+        x=FRONT_EXTENT+gap-.225
+        # The lead goes straight while ego turns. Project the lead rear
+        # face into the changing sensor frame rather than rotating it with ego.
+        self.lateral+=self.old*.1*np.sin(self.heading+.05*self.old_w)
+        self.heading+=self.old_w*.1
+        rays=th+self.heading
+        ranges=np.where((np.abs(rays)<1.)&(np.abs(self.lateral+.225*np.sin(self.heading)+x*np.tan(rays))<.125),
+                        x/np.cos(rays),np.inf)
+        if blocked:ranges[(th>.48)&(th<.58)]=.9
+        if not valid:ranges[250]=.02
+        self.g.ingest(i+1,stamp,(-np.pi,2*np.pi/500),ranges)
+        # Reproject both lane markings and boundaries into the same ego frame.
+        def stripe(y):
+            return np.column_stack((self.x,(y-self.lateral-self.x*np.sin(self.heading))/np.cos(self.heading)))
+        self.a=stripe(0.)
+        self.yellow=np.vstack([stripe(-.225),stripe(.675)])
+        self.wide=[dict(points_xy_m=stripe(y)-[.1285,0.]) for y in (0.,.45)]
+        self.p.observe(stamp,self.g,age,.03,self.old,self.old_w,self.a,3.5,None,merge)
+        v,w,state=self.t.update(1.2,0.,'TRACKING',stamp=stamp,wide=self.wide,
+            follow=self.a,yellow=self.yellow,guard=self.g,age=age,delta=.03,previous_speed=self.old)
+        follow=self.a
+        if self.t.path is not None:
+            follow=self.t.path[8:]
+            v,w,state=self.yg.apply(v,w,state,self.yellow)
+            self.assertEqual(self.yg.reason,'YELLOW_CLEAR')
+        v,w=self.p.limit(v,w)
+        v,w,state=self.bg.apply(v,w,state,self.yellow,stamp,self.old,.03,
+            lidar_points=self.g.points,lidar_valid=self.g.valid)
+        v,w,state=self.g.apply(v,w,state,age,.03,follow,self.old,creep_seq=self.t.creep_seq)
+        self.t.confirm_command(True,v,state,.1,w)
+        self.bg.confirm(v,w)
+        self.old,self.old_w=v,w
+        return v,w
+
+    def close_start(self):
+        self.p.close_pass=True
+        for i,gap in enumerate((.14,.16,.18,.20)):
+            v,w=self.close_step(i,gap)
+        self.assertEqual(self.g.reason,'LIDAR_CREEP_STOP_ENVELOPE_CLEAR')
+        self.assertGreater(w,0.)
+        self.assertEqual(v,.05)
+        self.assertEqual(self.t.started,1)
+        self.assertEqual(self.t.changed,0)
+
+    def test_close_handoff_after_static_clearance(self):
+        self.close_start()
+        for i in range(4,27):
+            v,w=self.close_step(i,.14+i*.02)
+            if self.p.counts['close_static_handoff']:break
+            self.assertTrue(0<v<=.05)
+        self.assertEqual(self.p.counts['close_static_handoff'],1)
+        self.assertGreaterEqual(self.t.candidate_obstacle_clearance,.13)
+        self.assertGreaterEqual(self.t.command_arc_clearance,.13)
+        self.assertIsNone(self.t.creep_seq)
+
+    def test_close_stop_at_next_scan(self):
+        for age in (0.,.03,.06,.10):
+            for i in range(4,25):
+                with self.subTest(age=age,stop_scan=i):
+                    self.setUp()
+                    self.p.close_pass=True
+                    for j in range(i):
+                        v,w=self.close_step(j,.14+j*.02,age=age)
+                    self.assertEqual(v,.05)
+                    # Frozen lead, ego advances 5 mm over one 100 ms scan.
+                    self.assertEqual(self.close_step(i,.14+(i-1)*.02-.005,age=age),(0.,0.))
+                    self.assertEqual(self.t.reason,'CLOSE_MOTION_LOST')
+                    self.assertIsNone(self.t.creep_id)
+                    self.assertEqual(self.t.changed,0)
+
+    def test_close_new_obstacle_merge_stale_invalid(self):
+        for kw in (dict(blocked=True),dict(merge=1.),dict(age=.11),dict(valid=False)):
+            self.setUp()
+            self.close_start()
+            self.assertEqual(self.close_step(4,.22,**kw),(0.,0.))
+            self.assertIsNone(self.t.creep_id)
+
+    def test_close_requires_opt_in_and_consistent_opening(self):
+        for enabled,distances in ((False,(.14,.16,.18,.20)),(True,(.20,)*4),
+                                 (True,(.14,.18,.18,.20)),(True,(.14,.16,.18,.199))):
+            self.setUp()
+            self.p.close_pass=enabled
+            for i,d in enumerate(distances):v,w=self.close_step(i,d)
+            self.assertEqual((v,w),(0.,0.))
+            self.assertEqual(self.t.started,0)
+        for speed in (1/3.6,.6):
+            self.setUp()
+            self.p.close_pass=True
+            for i in range(4):v,w,state=self.drive(i,.14+.02*i,ego=speed,preview=3.5)
+            self.assertIsNone(self.t.creep_seq)
+            self.assertEqual(self.g.apply(v,w,state,.03,.03,self.a,speed)[0],0.)
+
+    def test_close_lidar_rechecks_final_inputs(self):
+        self.close_start()
+        for age,seq,speed,prior in ((.101,4,.05,.05),(.03,3,.05,.05),
+                                   (.03,4,.051,.05),(.03,4,.05,.051)):
+            self.assertEqual(self.g.apply(speed,.03,'TRACKING',age,.03,self.a,prior,
+                                          creep_seq=seq)[0],0.)
+        self.g.points=np.vstack([self.g.points,[0.,.25]])
+        self.assertEqual(self.g.apply(.05,.03,'TRACKING',.03,.03,self.a,.05,creep_seq=4)[0],0.)
+        self.assertEqual(self.g.reason,'LIDAR_CREEP_VETO')
+
+    def test_close_frozen_lead_stop_bound(self):
+        from c1_follow_guard import creep_stop_bound,CREEP_MAX,MAX_K,BRAKE,REACTION
+        for age in (0.,.03,.06,.10):
+            bound=creep_stop_bound(CREEP_MAX,MAX_K,age)
+            self.assertLess(bound,.197)
+            for k in np.linspace(-MAX_K,MAX_K,9):
+                # Instant lead stop, one missed 100ms interval plus age
+                # and reaction at full creep, then brake to zero.
+                v=CREEP_MAX
+                x=y=yaw=0.
+                for n in range(550):
+                    x+=v*.001*np.cos(yaw)
+                    y+=v*.001*np.sin(yaw)
+                    yaw+=v*.001*k
+                    if n*.001>=REACTION+.10+age:v=max(0.,v-BRAKE*.001)
+                    front=x+.38*np.cos(yaw)+.125*abs(np.sin(yaw))
+                    self.assertGreaterEqual(FRONT_EXTENT+.20-front,.15)
+                self.assertEqual(v,0.)
+
+
 if __name__=='__main__':
     unittest.main()
