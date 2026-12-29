@@ -168,6 +168,86 @@ class Predictions(unittest.TestCase):
         self.assertIsNone(self.p.origin)
         self.assertEqual(self.t.started,0)
 
+    def test_retry_same_moving_vehicle(self):
+        for i in range(35):
+            self.drive(i,1.,extra=[(1.,.45)])
+            self.assertIsNone(self.t.pending_entry)
+        old=self.p.lead_id
+        for i in range(35,45):
+            v,w,state=self.drive(i,1.)
+            if self.t.pending_entry is not None:break
+        self.assertEqual(self.p.lead_id,old)
+        self.assertEqual(self.p.counts['retry_windows'],1)
+        v,w,state=self.g.apply(v,w,state,.03,.03,self.t.path,.8)
+        self.t.confirm_command(True,v,state,.1,w)
+        self.assertEqual(self.t.started,1)
+
+    def test_retries_respect_traffic_and_merges(self):
+        for i in range(100):
+            self.drive(i,1.,extra=[(1.,.45)] if i<50 else [],merge=None if i<50 else 1.)
+            self.assertIsNone(self.t.pending_entry)
+        self.assertGreaterEqual(self.p.counts['retry_windows'],2)
+
+    def test_stopped_lead_restart_and_gap(self):
+        for i in range(41):
+            v,w,state=self.drive(i,.60,ego=0.)
+        self.assertEqual((v,w,state),(0.,0.,'OVERTAKE_WAIT'))
+        self.assertEqual(self.p.counts['retry_windows'],0)
+        for i in range(41,45):
+            v,w,state=self.drive(i,.60+.04*(i-40),ego=0.)
+        self.assertGreater(v,0.)
+        self.assertLess(v,.40)
+        self.assertIsNone(self.t.pending_entry)
+
+    def test_moving_lead_preserves_nonzero_gap_speed(self):
+        for i in range(5):
+            self.frame(i,.65,ego=.6,merge=1.)
+        v,w,state=self.t.follow_speed(.8,.08,'TRACKING',.6,.1)
+        self.assertGreater(v,0.)
+        self.assertLess(v,.6)
+        self.assertAlmostEqual(w/v,.10)
+        self.assertEqual(self.t.follow_speed(0.,0.,'TRACKING',.6,.1)[0],0.)
+        self.g.points=np.array([[FRONT_EXTENT+.099,0.]])
+        self.assertEqual(self.g.apply(v,w,state,.03,.03,self.a,.6)[0],0.)
+
+    def test_recovery_ramp_straight_guarded(self):
+        from stage71_camera_control import Stage71Controller
+        from variable_branch_control import BranchControl
+        def path(end):
+            x=np.linspace(.29,end,120)
+            return dict(points_xy_m=np.column_stack((x,np.zeros_like(x))).tolist(),length_m=end-.29)
+        near,wide=path(.95),path(3.3)
+        def simulate(mode):
+            self.setUp()
+            b=BranchControl(Stage71Controller(refine=12),enhanced=True,merge_priority=True)
+            b.v=b.base.speed=.8
+            if mode!='base':
+                self.t.phase='CHANGING'
+                self.t.last_stamp=1_000_000_000
+                self.t.completion_pending=True
+                for _ in range(4):self.t.confirm_command(True,.8,'TRACKING',.1,0.)
+                self.assertEqual(self.t.phase,'PASSING')
+                self.t.phase='FOLLOW'
+            for i in range(1,101):
+                stamp=1_000_000_000+i*20_000_000
+                old=b.v
+                v,w,state=b.update([near],MAX_V,[wide],stamp,boundary_visible=True)
+                self.g.seq=i//5
+                if mode=='merge':b.merge_distance=1.
+                if mode=='traffic':self.g.points=np.array([[2.,.5]])
+                if mode=='curve':b.base.curve_distance_m=1.
+                v,w=self.p.recover_speed(v,w,state,stamp,self.g,.18 if mode=='stale' else .03,.03,self.t,b,old,.02)
+                v,w,state=self.g.apply(v,w,state,.03,.03,b.base.follow_points,old)
+                self.assertLessEqual(v,MAX_V)
+                b.v=b.base.speed=v
+                if v>=MAX_V-1e-6:return i
+            self.fail('straight ramp did not reach speed cap')
+        base=simulate('base')
+        self.assertLess(simulate('clear'),base)
+        for mode in ('merge','traffic','curve','stale'):
+            self.assertEqual(simulate(mode),base)
+            self.assertEqual(self.p.counts['recovery_ramp_proposals'],0)
+
     def test_lateral_prediction(self):
         for i in range(5):
             self.frame(i,extra=[(1.,1.05-.02*i)])

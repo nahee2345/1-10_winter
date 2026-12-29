@@ -5,7 +5,7 @@ The C1 stop guard and observed lane/arc checks retain final authority.
 from collections import Counter
 from math import cos, sin, hypot, isfinite, sqrt
 import numpy as np
-from c1_follow_guard import BRAKE, REACTION, MAX_AGE, SAFETY_GAP
+from c1_follow_guard import BRAKE, REACTION, MAX_AGE, SAFETY_GAP, PaceEligibility
 from c1_core import FRONT_EXTENT, CAR_LENGTH, CAR_WIDTH
 from c1_tracking import Tracker, ScanFrame, Cluster, Pose, xy
 
@@ -65,6 +65,10 @@ class Predictor:
         self.objects = []
         self.lead_id = self.start = None
         self.windows = {}
+        self.retry_samples = {}
+        self.moving_lower = None
+        self.recovery_gate = PaceEligibility()
+        self.recovery_until = 0
         self.ranges = {}
         self.closing = None
         self.short_candidate = False
@@ -119,6 +123,7 @@ class Predictor:
                     history = (history+[(frame.stamp,gap)])[-4:]
                 histories[ident] = history
             self.ranges = histories
+            self.retry_samples = {i:r for i,r in self.retry_samples.items() if i in observed}
             self.windows = {i:w for i,w in self.windows.items() if i in histories}
             if any(hypot(max(0.,x-FRONT_EXTENT,-(CAR_LENGTH-FRONT_EXTENT)-x),
                          max(0.,abs(y)-CAR_WIDTH/2)) <= .05 for x,y in guard.points):
@@ -126,7 +131,7 @@ class Predictor:
         self.allowed = False
         self.cap = self.eta = self.gap = self.required = self.lead = None
         self.short_candidate = False
-        self.lead_id = self.start = self.closing = None
+        self.lead_id = self.start = self.closing = self.moving_lower = None
         self.reason = 'FOLLOW_NO_LEAD'
         if self.origin is not None:
             ids = {o[0] for o in self.objects}
@@ -163,9 +168,20 @@ class Predictor:
         # check still runs afterwards, even if the moving estimate is faster.
         b = BRAKE*(REACTION+latency)
         self.cap = max(0.,sqrt(b*b+2*BRAKE*max(0.,gap-reserve+lead**2/(2*LEAD_BRAKE)))-b)
+        reliable = (stable and self.closing is not None and abs(vy)<=.35
+                    and vx>=-.15 and abs(range_lead-vx)<=.35)
+        if reliable:
+            self.moving_lower = max(0.,min(vx,range_lead))
+        if expired and reliable and self.moving_lower>.05:
+            # A fresh scan, not a camera frame, can contribute once.
+            seq,n = self.retry_samples.get(ident,(None,0))
+            if self.seq!=seq:
+                self.retry_samples[ident]=(self.seq,n+1)
+        else:
+            self.retry_samples.pop(ident,None)
         if expired:
             self.reason = 'FOLLOW_DEADLINE'
-        elif not stable or self.closing is None or abs(vy)>.35 or vx<-.15 or abs(range_lead-vx)>.35:
+        elif not reliable:
             self.reason = 'FOLLOW_UNCERTAIN_MOTION'
         else:
             self.lead = max(0.,vx,range_lead)
@@ -187,6 +203,41 @@ class Predictor:
                 self.allowed = True
                 self.reason = 'CANDIDATE' if need+.20 <= preview else 'LOCAL_CHANGE_ONLY'
         self.counts[self.reason] += 1
+
+    def retry(self,stamp):
+        """Start a new decision window, never authorize steering here."""
+        if self.reason!='FOLLOW_DEADLINE' or self.start is None:return False
+        if stamp-self.start<DEADLINE+500_000_000:return False
+        if self.retry_samples.get(self.lead_id,(None,0))[1]<3:return False
+        self.retry_samples.pop(self.lead_id,None)
+        self.windows[self.lead_id]=(stamp,False)
+        self.counts['retry_windows']+=1
+        # Recompute motion, curve, merge, preview and clearance next frame.
+        return True
+
+    def aligned(self,stamp):
+        self.recovery_gate=PaceEligibility()
+        self.recovery_until=stamp+5_000_000_000
+
+    def recover_speed(self,v,w,state,stamp,guard,age,delta,trial,branch,previous,dt):
+        """Increase only the ramp on a stable straight before all final guards."""
+        if not self.recovery_until or stamp>self.recovery_until:return v,w
+        c=branch.base
+        eligible=(state=='TRACKING' and v>0 and trial.phase=='FOLLOW'
+                  and branch.reason=='BASE' and branch.merge_distance is None
+                  and not c.tight_preview and c.curve_distance_m is None and abs(w/v)<.20
+                  and 0<dt<=.15 and not len(guard.points))
+        if not self.recovery_gate.update(stamp,guard,age,delta,'FOLLOW' if eligible else 'WAIT'):
+            return v,w
+        # Accumulate clean scans concurrently with camera stabilization.
+        # Both gates must pass on the very frame that requests extra speed.
+        if not (c.mode=='STRAIGHT_STABILIZED' and c.allow_straight_boost and c.fast
+                and abs(c.offset)<=.012 and abs(c.heading)<=.026
+                and c.speed_limit_mps>=MAX_V-1e-6):return v,w
+        target=min(MAX_V,c.speed_limit_mps,previous+2.50*dt)
+        if target<=v:return v,w
+        self.counts['recovery_ramp_proposals']+=1
+        return target,w*target/v
 
     def conflicts(self, fit, include_lead=False):
         # Veto traffic that may cross the candidate lane during the pass.
@@ -217,6 +268,7 @@ class Predictor:
                     predictive_closing_source='C1_RANGE_RATE',predictive_speed_source='COMMAND_DEAD_RECKONING',predictive_return=self.return_reason)
 
     def begin(self, signature, direction):
+        self.recovery_until=0
         if self.origin is None:
             self.origin = signature
             self.direction = direction

@@ -274,6 +274,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     raw_observations=tuple((q['result']['center_raw'],q['valid'],res) for q,res in zip(scales,(near.resolution,wide.resolution))) if direct_refine in (8,9,10,11,12) and do_wide else None
                     priority_dt=.03 if branch_control.stamp is None else max(0.,min(.10,(stamp-branch_control.stamp)/1e9))
                     v,w,state=branch_control.update(paths,speed,wp,stamp,boundary_visible=yellow is not None and visible_near_boundary(yellow),near_observation=near_observation,raw_observations=raw_observations)
+                    if predictor is not None and not scan_gate.paused:
+                        v,w=predictor.recover_speed(v,w,state,int(stamp),lidar_guard,
+                            age_s+max(0.,time.monotonic()-lidar_read_wall),delta_s,
+                            overtake_trial,branch_control,previous_speed,priority_dt)
                     merge_normal_speed=v
                     priority_active=bool(merge_priority is not None and branch_control.merge_distance is not None and overtake_trial.phase=='FOLLOW')
                     if priority_active and not scan_gate.paused:
@@ -336,6 +340,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     elif priority_active:
                         # No NEW overtaking transition across an observed merge.
                         overtake_trial.reset_stall();overtake_trial.path=None;merge_keep_reason='MERGE_PRIORITY_KEEP_GUIDE'
+                        if predictor is not None:
+                            v,w,state=overtake_trial.follow_speed(v,w,state,previous_speed,min(.10,priority_dt))
+                            if state=='OVERTAKE_WAIT':merge_keep_reason=overtake_trial.reason
                         overtake_trial.reason=merge_keep_reason;overtake_trial.last_stamp=stamp
                         controller.trial_overtake_path=None
                         controller.trial_overtake_reason=merge_keep_reason
