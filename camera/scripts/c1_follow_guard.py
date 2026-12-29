@@ -16,14 +16,27 @@ PAD=.045
 STEP=.025
 SAFETY_GAP=.10
 STOP_MARGIN=.05
-CREEP_MAX=.05  # m/s, opt-in ten-target simulator only
+# Tracked bumper gap in metres, speed ceiling in km/h. Gazebo only.
+CREEP_GAPS=(.20,.25,.30,.35,.40,.45)
+CREEP_KMH=(.18,.35,.55,.70,.90,1.)
+CREEP_MAX=CREEP_KMH[-1]/3.6
+CREEP_AGE=.10
+
+def creep_limit(gap):
+    if gap is None or not math.isfinite(gap) or gap<CREEP_GAPS[0]-1e-12:
+        return 0.
+    return float(np.interp(gap,CREEP_GAPS,CREEP_KMH))/3.6
+
+def creep_stop_travel(speed,age):
+    return speed*(REACTION+.10+age)+speed**2/(2*BRAKE)
+
 
 def creep_stop_bound(speed,k,age):
     """Max travel of any body point through an immediate lead stop.
     Includes one additional 10 Hz scan, the reaction budget, stale time
     and a worst-case corner swept at the physical steering limit. No lead credit.
     """
-    travel=speed*(REACTION+.10+age)+speed**2/(2*BRAKE)
+    travel=creep_stop_travel(speed,age)
     return SAFETY_GAP+STOP_MARGIN+travel*(1.+.41*abs(k))
 
 # Only the pinned simulation hardware-c1 model c94ae0d: power proxy
@@ -186,7 +199,7 @@ class C1FollowGuard:
         frame=decode(scan,pose,pose,acquisition_s=0.,mask=SIM_MASK)
         self.points=np.array([p for group in frame.clusters for p in group.points],dtype=float).reshape(-1,2)
         self.scan_frame=frame;self.valid=True;self.scan_updates+=1;self.scan_reason='VALID'
-    def apply(self,v,w,state,age_s,stamp_delta_s,follow=None,previous_speed=0.,*,creep_seq=None):
+    def apply(self,v,w,state,age_s,stamp_delta_s,follow=None,previous_speed=0.,*,creep_seq=None,creep_ego=0.):
         self.gap=None;self.cap=None;self.near_clearance=None
         if not self.valid or not 0<=age_s<=MAX_AGE or not -.10<=stamp_delta_s<=MAX_AGE:
             self.reason='LIDAR_STALE_OR_INVALID';self.stale+=1
@@ -211,8 +224,13 @@ class C1FollowGuard:
             # half-metre arc at 25 mm steps. Bound every raw observed point,
             # including the lead, as stationary through the entire stop.
             age=max(age_s,abs(stamp_delta_s))
-            ok=(state=='TRACKING' and creep_seq==self.seq and age<=.10
-                and 0<=previous_speed<=CREEP_MAX and 0<v<=CREEP_MAX
+            # Independently recheck the nearest observed body clearance.
+            # A lower command cannot erase the speed already committed.
+            ceiling=creep_limit(self.near_clearance)
+            speed=max(previous_speed,v,creep_ego)
+            ok=(state=='TRACKING' and creep_seq==self.seq and age<=CREEP_AGE
+                and 0<=previous_speed<=CREEP_MAX and 0<=creep_ego<=CREEP_MAX
+                and 0<v<=CREEP_MAX and speed<=ceiling+1e-12
                 and abs(k)<=.95 and len(self.points)>=3 and not self.bad_count
                 and self.scan_frame is not None and np.isfinite(self.points).all())
             if ok:
@@ -220,10 +238,10 @@ class C1FollowGuard:
                 gap=float(np.min(np.hypot(np.maximum(0.,np.maximum(-.125-x,x-.38)),
                                           np.maximum(0.,np.abs(y)-.125))))
                 self.gap=gap
-                # Use maximum curvature and speed even during ramp-up.
-                if gap>=creep_stop_bound(CREEP_MAX,MAX_K,age):
+                # Frozen obstacles, maximum curvature, no forecast credit.
+                if gap>=creep_stop_bound(speed,MAX_K,age):
                     self.reason='LIDAR_CREEP_STOP_ENVELOPE_CLEAR'
-                    self.cap=CREEP_MAX
+                    self.cap=ceiling
                     return v,w,state
             self.cap=0.;self.stopped+=1;self.reason='LIDAR_CREEP_VETO'
             return 0.,0.,'LIDAR_OBSTACLE_STOP'

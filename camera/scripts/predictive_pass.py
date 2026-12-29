@@ -5,7 +5,7 @@ The C1 stop guard and observed lane/arc checks retain final authority.
 from collections import Counter
 from math import cos, sin, hypot, isfinite, sqrt
 import numpy as np
-from c1_follow_guard import BRAKE, REACTION, MAX_AGE, SAFETY_GAP, PaceEligibility
+from c1_follow_guard import BRAKE, REACTION, MAX_AGE, SAFETY_GAP, PaceEligibility, creep_limit
 from c1_core import FRONT_EXTENT, CAR_LENGTH, CAR_WIDTH
 from c1_tracking import Tracker, ScanFrame, Cluster, Pose, xy
 
@@ -48,6 +48,7 @@ def pass_time(gap, ego, lead):
 class Predictor:
     def __init__(self,*,close_pass=False):
         self.close_pass=close_pass
+        self.close_peak=0.
         self.counts = Counter()
         self.ego = 0.
         self.origin = None
@@ -206,6 +207,12 @@ class Predictor:
                 self.reason = 'CANDIDATE' if need+.20 <= preview else 'LOCAL_CHANGE_ONLY'
         self.counts[self.reason] += 1
 
+    def creep_target(self):
+        # Preserve an opening speed above the 0.06 m/s tracking threshold.
+        # The schedule is a ceiling, not a reason to catch a slower lead.
+        if self.moving_lower is None or not isfinite(self.moving_lower):return 0.
+        return min(creep_limit(self.gap),max(0.,self.moving_lower-.10))
+
     def opening_forecast(self,guard):
         """Only an isolated, consistently receding lead on a visible straight.
         Forecast is for steering selection only, never for stopping distance.
@@ -213,7 +220,7 @@ class Predictor:
         if not (self.close_pass and self.allowed and not self.short_candidate
                 and self.seq==guard.seq and guard.valid and not guard.bad_count
                 and self.gap is not None and .20-1e-12<=self.gap<1.
-                and self.ego<=.05 and self.moving_lower is not None
+                and 0<=self.ego<=creep_limit(self.gap)+1e-12 and self.moving_lower is not None
                 and self.moving_lower>.12 and self.required<=self.gap):
             return None
         front=[o for o in self.objects if o[0]==self.lead_id and o[6]]
@@ -236,7 +243,9 @@ class Predictor:
         points=np.asarray(clusters[0].points)
         if (len(points)<3 or np.ptp(points[:,0])>.10 or np.ptp(points[:,1])<.08
                 or np.max(np.abs(points[:,1]))>.22):return None
-        return points,max(0.,min(self.moving_lower,min(rates))-.05)
+        # Range rates are relative. Convert to the same forward frame as
+        # the ego arc; the independent stop bound gives no motion credit.
+        return points,max(0.,min(self.moving_lower,self.ego+min(rates))-.05)
 
     def retry(self,stamp):
         """Start a new decision window, never authorize steering here."""
@@ -298,7 +307,8 @@ class Predictor:
                 self.return_reason,self.passed_id,len(self.objects)]
 
     def evidence(self):
-        return dict(close_pass_enabled=self.close_pass,predictive_counts=dict(self.counts),predictive_5cm_scans=self.emergencies,
+        return dict(close_pass_enabled=self.close_pass,close_peak_accepted_command_kmh=self.close_peak*3.6,
+                    predictive_counts=dict(self.counts),predictive_5cm_scans=self.emergencies,
                     predictive_closing_source='C1_RANGE_RATE',predictive_speed_source='COMMAND_DEAD_RECKONING',predictive_return=self.return_reason)
 
     def begin(self, signature, direction):

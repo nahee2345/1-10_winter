@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="988" viewBox="0 0 1200 988" font-family="Noto Sans CJK KR, Malgun Gothic, sans-serif">
+<title>TT-02 앞차 간격별 근접 추월 속도 상한과 급정지 시험</title>
+<desc>간격 20cm에서 0.18km/h, 45cm부터 최대 1km/h. 합성 시험에서는 급정지 84건 모두 다음 스캔에서 정지 명령을 보냈다.</desc>
+<rect width="1200" height="988" fill="#f1f5f8"/>
+<rect width="1200" height="160" fill="#0e263b"/>
+<text x="58" y="51" font-size="23" font-weight="bold" fill="#61e0cb" letter-spacing="2">TT-02   /   CPU   ·   합성 시험</text>
+<text x="56" y="118" font-size="46" font-weight="bold" fill="white">앞차와의 간격에 따른 근접 추월 속도</text>
+<rect x="38" y="188" width="1124" height="462" rx="24" fill="white"/>
+<g fill="#102c41" font-size="24">
+<text x="74" y="240" font-weight="bold">속도 상한 (km/h)</text>
+<path d="M703 230h42" stroke="#008376" stroke-width="7"/><text x="762" y="239">변경 후</text>
+<path d="M924 230h46" stroke="#6c7d90" stroke-dasharray="10 7" stroke-width="4"/><text x="980" y="239">기존 고정값</text>
+</g>
+<path d="M143 554H1090" stroke="#d4e0e5" stroke-width="2"/><text x="112" y="562" font-size="22" fill="#536879" text-anchor="end">0.0</text>
+<path d="M143 506H1090" stroke="#d4e0e5" stroke-width="2"/><text x="112" y="514" font-size="22" fill="#536879" text-anchor="end">0.2</text>
+<path d="M143 458H1090" stroke="#d4e0e5" stroke-width="2"/><text x="112" y="466" font-size="22" fill="#536879" text-anchor="end">0.4</text>
+<path d="M143 410H1090" stroke="#d4e0e5" stroke-width="2"/><text x="112" y="418" font-size="22" fill="#536879" text-anchor="end">0.6</text>
+<path d="M143 362H1090" stroke="#d4e0e5" stroke-width="2"/><text x="112" y="370" font-size="22" fill="#536879" text-anchor="end">0.8</text>
+<path d="M143 314H1090" stroke="#d4e0e5" stroke-width="2"/><text x="112" y="322" font-size="22" fill="#536879" text-anchor="end">1.0</text>
+<path d="M143 510.8H1090" stroke="#6c7d90" stroke-dasharray="12 9" stroke-width="4"/><polyline points="154,510.8 332,470 510,422 688,386 866,338 1044,314 1090,314" stroke="#008376" fill="none" stroke-width="7" stroke-linejoin="round"/>
+<circle cx="154" cy="510.8" r="10" fill="#008376" stroke="#fff" stroke-width="3"/><text x="154" y="490.8" font-size="29" font-weight="bold" text-anchor="middle" fill="#00776d">0.18</text><text x="154" y="594" font-size="23" text-anchor="middle" fill="#30465b">20</text>
+<circle cx="332" cy="470" r="10" fill="#008376" stroke="#fff" stroke-width="3"/><text x="332" y="450" font-size="29" font-weight="bold" text-anchor="middle" fill="#00776d">0.35</text><text x="332" y="594" font-size="23" text-anchor="middle" fill="#30465b">25</text>
+<circle cx="510" cy="422" r="10" fill="#008376" stroke="#fff" stroke-width="3"/><text x="510" y="402" font-size="29" font-weight="bold" text-anchor="middle" fill="#00776d">0.55</text><text x="510" y="594" font-size="23" text-anchor="middle" fill="#30465b">30</text>
+<circle cx="688" cy="386" r="10" fill="#008376" stroke="#fff" stroke-width="3"/><text x="688" y="366" font-size="29" font-weight="bold" text-anchor="middle" fill="#00776d">0.70</text><text x="688" y="594" font-size="23" text-anchor="middle" fill="#30465b">35</text>
+<circle cx="866" cy="338" r="10" fill="#008376" stroke="#fff" stroke-width="3"/><text x="866" y="318" font-size="29" font-weight="bold" text-anchor="middle" fill="#00776d">0.90</text><text x="866" y="594" font-size="23" text-anchor="middle" fill="#30465b">40</text>
+<circle cx="1044" cy="314" r="10" fill="#008376" stroke="#fff" stroke-width="3"/><text x="1044" y="294" font-size="29" font-weight="bold" text-anchor="middle" fill="#00776d">1.00</text><text x="1044" y="594" font-size="23" text-anchor="middle" fill="#30465b">45 이상</text>
+<text x="600" y="632" font-size="22" font-weight="bold" text-anchor="middle" fill="#30465b">앞차 간격 (cm)</text>
+<rect x="38" y="673" width="1124" height="177" rx="22" fill="#dfecee"/>
+<path d="M410 702V821M790 702V821" stroke="#bed1d6" stroke-width="2"/>
+<g text-anchor="middle"><text x="224" y="717" font-size="23" fill="#28435a">앞차 급정지</text><text x="224" y="777" font-size="43" font-weight="bold" fill="#005e58">84 / 84건</text><text x="224" y="820" font-size="21" fill="#28435a">다음 스캔에서 정지 명령</text></g>
+<g text-anchor="middle"><text x="600" y="717" font-size="23" fill="#28435a">제동 궤적 계산</text><text x="600" y="777" font-size="43" font-weight="bold" fill="#005e58">216 / 216건</text><text x="600" y="820" font-size="21" fill="#28435a">최소 10cm 기준 충족</text></g>
+<g text-anchor="middle"><text x="976" y="717" font-size="23" fill="#28435a">보수적 계산 하한</text><text x="976" y="777" font-size="43" font-weight="bold" fill="#005e58">15.06cm</text><text x="976" y="820" font-size="21" fill="#28435a">451개 간격 중 최솟값</text></g>
+<g fill="#364f64" font-size="23">
+<text x="56" y="902">앞차가 느리거나 간격이 좁아지면 상한보다 낮은 속도로 주행하거나 정지합니다.</text>
+<text x="56" y="946">센서 지연은 최대 100ms로 가정했습니다. Gazebo 10랩 및 실차 주행은 미검증입니다.</text>
+</g></svg>
