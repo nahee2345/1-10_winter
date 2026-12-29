@@ -56,6 +56,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     shadow_prefix=os.environ.get('TT02_OVERTAKE_SHADOW','0')=='1'
     brake_envelope=os.environ.get('TT02_BRAKE_ENVELOPE','0')=='1'
     early_pass=os.environ.get('TT02_EARLY_PASS','0')=='1'
+    predictive=os.environ.get('TT02_PREDICTIVE_PASS','0')=='1'
+    predictor=None
+    if predictive and not early_pass:raise ValueError('predictive trial requires early mode')
     if early_pass and not (brake_envelope and os.environ.get('TT02_EXPERIMENTAL_OVERTAKE')=='1'):
         raise ValueError('early pass requires the guarded brake trial')
     if brake_envelope and not (shadow_prefix and not speed6 and stage71 and direct_refine==12 and os.environ.get('TT02_TRAFFIC_COUNT')=='10' and os.environ.get('TT02_LIDAR_CONTROL')=='1' and os.environ.get('TT02_BOUNDARY_CONTROL')=='1' and os.environ.get('TT02_TRACK100M')=='1'):
@@ -92,6 +95,10 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 raise ValueError('experimental overtake requires 1, 2, 3 or 10 scripted moving Gazebo targets')
             from single_target_overtake_trial import SingleTargetOvertakeTrial
             overtake_trial=SingleTargetOvertakeTrial(target_count=fixture['target_count'],shadow_prefix=shadow_prefix,early_pass=early_pass)
+            if predictive:
+                from predictive_pass import Predictor
+                predictor=Predictor()
+                overtake_trial.predictor=predictor
         lib.bridge_read_lidar.argtypes=[C.c_void_p,C.POINTER(C.c_double),C.POINTER(C.c_double),C.POINTER(C.c_int64),C.c_int64]
         lib.bridge_read_lidar.restype=C.c_int
         scan_ranges=(C.c_double*500)();scan_angles=(C.c_double*2)();scan_info=(C.c_int64*3)()
@@ -148,7 +155,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     try:
         with log.open('w') as f,(root/'gpu_memory.csv').open('w') as mf:
             mem=csv.writer(mf);mem.writerow(['sequence','stamp_ns','device_free_bytes','device_total_bytes','pool_used_bytes','pool_total_bytes','released_bytes'])
-            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason','yellow_guard_ms','receiver_arrival_estimate_ns','straight_error_cap_mps','straight_predicted_offset_m','branch_reason','merge_reseed_reason','pre_yellow_speed_mps','pre_lidar_speed_mps','lidar_reason','lidar_gap_m','lidar_cap_mps','lidar_age_ms','overtake_phase','overtake_reason','return_front_proxy_m','pace_gate_reason','pace_eligible','overtake_stall_seconds','overtake_stall_adjacent_observed','overtake_entry_front_gap_m','overtake_command_arc_clearance_m','merge_preview_streak','merge_preview_cap_mps','merge_distance_m','merge_priority_reason','prior_accepted_speed_mps','post_maneuver_speed_mps','post_final_lidar_speed_mps','overtake_entry_block_reason','overtake_entry_rejection_detail','overtake_entry_shadow_status','brake_envelope_reason','brake_envelope_conflict_m','brake_envelope_path_kind','brake_envelope_cap_mps','brake_speed_proxy_mps','post_brake_envelope_speed_mps','brake_envelope_observed_side_gap_m'])
+            writer=csv.writer(f);writer.writerow(['sequence','stamp_ns','age_ms','near_paths','wide_paths','processing_ms','speed','yaw_rate','state','invalid_received','anchor_y_m','recovery_frames','command_curvature','control_mode','fit_offset_m','fit_heading_rad','steer_command_rad','preview_m','speed_limit_mps','lookahead_m','straight_stable_s','fast_stable_s','mode_reason','straight_hold_s','base_curvature','straight_blend','curve_distance_m','yellow_predicted_clearance_m','yellow_guard_reason','yellow_guard_ms','receiver_arrival_estimate_ns','straight_error_cap_mps','straight_predicted_offset_m','branch_reason','merge_reseed_reason','pre_yellow_speed_mps','pre_lidar_speed_mps','lidar_reason','lidar_gap_m','lidar_cap_mps','lidar_age_ms','overtake_phase','overtake_reason','return_front_proxy_m','pace_gate_reason','pace_eligible','overtake_stall_seconds','overtake_stall_adjacent_observed','overtake_entry_front_gap_m','overtake_command_arc_clearance_m','merge_preview_streak','merge_preview_cap_mps','merge_distance_m','merge_priority_reason','prior_accepted_speed_mps','post_maneuver_speed_mps','post_final_lidar_speed_mps','overtake_entry_block_reason','overtake_entry_rejection_detail','overtake_entry_shadow_status','brake_envelope_reason','brake_envelope_conflict_m','brake_envelope_path_kind','brake_envelope_cap_mps','brake_speed_proxy_mps','post_brake_envelope_speed_mps','brake_envelope_observed_side_gap_m']+(['prediction','lead_id','ego_est_mps','lead_est_mps','closing_mps','tracked_gap_m','required_gap_m','pass_eta_s','predictive_cap_mps','decision_elapsed_s','return_gate','pass_target_id','tracked_count'] if predictor is not None else []))
             while time.monotonic()-started<wall_limit_s:
                 if traffic_start_required and not traffic_start_released and time.monotonic()-started>=60.:
                     end='EGO_START_TIMEOUT';error=traffic_start_reason
@@ -295,6 +302,13 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                         # Current camera recovery path, in rear-axle coordinates.
                         controller.follow_points=np.asarray(controller.monitor_wide,float)+[.1285,0.]
                     scan_status=scan_gate.update(time.monotonic(),lidar_guard,age_s,delta_s)
+                    if predictor is not None:
+                        if scan_status in ('LOST','WAIT'):
+                            predictor.reset()
+                        else:
+                            predictor.observe(int(stamp),lidar_guard,max(age_s,(age+time.monotonic_ns()-received)/1e9),delta_s,previous_speed,
+                                previous_yaw_command,controller.follow_points,controller.preview_m,
+                                controller.curve_distance_m,branch_control.merge_distance)
                     if scan_status in ('LOST','WAIT'):
                         if overtake_trial is not None and overtake_trial.phase not in ('FOLLOW','MERGE_FOLLOW'):
                             overtake_trial.pause_for_sensor_loss()
@@ -327,6 +341,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                     overtake_trial.reason='WAIT_'+yellow_guard.reason
                                     controller.trial_overtake_reason=overtake_trial.reason
                     post_maneuver_speed=v
+                    if predictor is not None:
+                        v,w=predictor.limit(v,w)
                     if brake_guard is not None:
                         # Extra speed-only veto after the final maneuver path,
                         # before C1. Never change steering or weaken the C1 gate.
@@ -365,6 +381,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 command_ok=lib.bridge_command(handle,v,w,seq,age)
                 if not command_ok:v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
                 if not command_ok and branch_control is not None:branch_control.v=0.;branch_control.stamp=None
+                if predictor is not None and (not command_ok or state in ('STALE_FRAME','LIDAR_UNAVAILABLE')):
+                    predictor.reset()
                 previous_yaw_command=w if command_ok else 0.
                 if brake_guard is not None:brake_guard.confirm(v if command_ok else 0.,w if command_ok else 0.)
                 if merge_priority is not None:merge_priority.confirm(bool(command_ok),v)
@@ -403,7 +421,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 last_output_stamp=stamp
                 if state in ('TRACKING','RECOVERING_WIDE'):good+=1;loss=0
                 else:loss+=1
-                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),yellow_guard.clearance if yellow_guard is not None else None,yellow_guard.reason if yellow_guard is not None else None,guard_ms,rx_last[1],getattr(controller,'error_cap_mps',None),getattr(controller,'predicted_offset_m',None),getattr(branch_control,'reason',None),getattr(branch_control,'reseed_reason',None),pre_yellow_speed,pre_lidar_speed,lidar_guard.reason if lidar_guard is not None else None,lidar_guard.gap if lidar_guard is not None else None,lidar_guard.cap if lidar_guard is not None else None,lidar_age_ms,getattr(overtake_trial,'phase',None),getattr(overtake_trial,'reason',None),getattr(overtake_trial,'front_proxy',None),pace_gate.reason if speed6 else None,bool(controller.speed6) if speed6 else False,getattr(overtake_trial,'stall_elapsed_s',None),getattr(overtake_trial,'stall_adjacent',None),getattr(overtake_trial,'entry_front_gap',None),getattr(overtake_trial,'command_arc_clearance',None),getattr(branch_control,'preview_streak',None),getattr(branch_control,'preview_cap',None),getattr(branch_control,'merge_distance',None),getattr(merge_priority,'reason',None),previous_speed,post_maneuver_speed,post_final_lidar_speed,getattr(overtake_trial,'entry_block_reason',None),getattr(overtake_trial,'entry_rejection_detail',None),getattr(overtake_trial,'entry_shadow_status',None),getattr(brake_guard,'reason',None),getattr(brake_guard,'conflict',None),getattr(brake_guard,'path_kind',None),getattr(brake_guard,'cap',None),getattr(brake_guard,'speed_proxy',None),post_brake_speed,getattr(brake_guard,'side_gap',None)])
+                writer.writerow([seq,stamp,age/1e6,len(paths),len(last_wide['paths']['paths']) if do_wide else '',elapsed,v,w,state,bad,controller.anchor,controller.recovery,w/v if v else 0.,getattr(controller,'mode',''),getattr(controller,'offset',None),getattr(controller,'heading',None),float(np.arctan(.257*w/v)) if v else 0.,getattr(controller,'preview_m',None),getattr(controller,'speed_limit_mps',None),getattr(controller,'lookahead_m',None),getattr(controller,'stable_time',None),getattr(controller,'fast_stable_time',None),getattr(controller,'mode_reason',None),getattr(controller,'hold_s',None),getattr(controller,'raw_k',None),getattr(controller,'blend',None),getattr(controller,'curve_distance_m',None),yellow_guard.clearance if yellow_guard is not None else None,yellow_guard.reason if yellow_guard is not None else None,guard_ms,rx_last[1],getattr(controller,'error_cap_mps',None),getattr(controller,'predicted_offset_m',None),getattr(branch_control,'reason',None),getattr(branch_control,'reseed_reason',None),pre_yellow_speed,pre_lidar_speed,lidar_guard.reason if lidar_guard is not None else None,lidar_guard.gap if lidar_guard is not None else None,lidar_guard.cap if lidar_guard is not None else None,lidar_age_ms,getattr(overtake_trial,'phase',None),getattr(overtake_trial,'reason',None),getattr(overtake_trial,'front_proxy',None),pace_gate.reason if speed6 else None,bool(controller.speed6) if speed6 else False,getattr(overtake_trial,'stall_elapsed_s',None),getattr(overtake_trial,'stall_adjacent',None),getattr(overtake_trial,'entry_front_gap',None),getattr(overtake_trial,'command_arc_clearance',None),getattr(branch_control,'preview_streak',None),getattr(branch_control,'preview_cap',None),getattr(branch_control,'merge_distance',None),getattr(merge_priority,'reason',None),previous_speed,post_maneuver_speed,post_final_lidar_speed,getattr(overtake_trial,'entry_block_reason',None),getattr(overtake_trial,'entry_rejection_detail',None),getattr(overtake_trial,'entry_shadow_status',None),getattr(brake_guard,'reason',None),getattr(brake_guard,'conflict',None),getattr(brake_guard,'path_kind',None),getattr(brake_guard,'cap',None),getattr(brake_guard,'speed_proxy',None),post_brake_speed,getattr(brake_guard,'side_gap',None)]+(predictor.log(int(stamp)) if predictor is not None else []))
                 count+=1
                 if overtake_trial is not None:
                     key=(overtake_trial.phase,overtake_trial.reason,state)
@@ -476,6 +494,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         result.update(required_laps=int(os.environ.get('TT02_REQUIRED_LAPS','2')) if seconds>=150 else 0,trial_timeout_s=seconds,monitor_publish_fps=publish_hz)
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded,merge_raster_confirmed_frames=branch_control.raster_confirmed_frames,merge_fast_branch_frames=branch_control.fast_branch_frames,merge_reseed_attempts=branch_control.reseed_attempts,merge_reseed_frames=branch_control.reseed_frames,merge_common_prefix_frames=branch_control.common_frames,merge_near_only_attempts=branch_control.near_only_attempts,merge_near_only_frames=branch_control.near_only_frames,merge_raw_attempts=branch_control.raw_attempts,merge_raw_frames=branch_control.raw_frames,merge_raw_joined_frames=branch_control.raw_joined_frames,merge_preview_frames=branch_control.preview_frames,merge_raw_preview_frames=branch_control.preview_raw_frames)
     if yellow_guard is not None:result.update(yellow_guard.evidence())
+    if predictor is not None:result.update(predictor.evidence())
     if brake_guard is not None:result.update(brake_guard.evidence())
     if speed6:result.update(pace_observed_corner_ceiling_kmh=OBSERVED_PACE_CORNER_MAX*3.6,pace_observed_corner_min_support_m=OBSERVED_PACE_CORNER_SUPPORT,pace_eligible_frames=pace_gate.enabled_frames,pace_blocked_frames=pace_gate.blocked_frames,pace_last_gate_reason=pace_gate.reason,pace_gate_reason_counts=pace_gate.reason_counts,pace_lateral_ignored_frames=pace_gate.lateral_ignored_frames)
     from direct_receiver_fps import input_metrics
