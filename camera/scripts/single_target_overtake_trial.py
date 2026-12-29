@@ -43,6 +43,23 @@ def guides(wide,min_end=1.70):
             result.append(fit)
     return result
 
+def confirmed_target(fit,wide,near):
+    """Require continuous wide support and independent near agreement."""
+    for pool,end in ((wide,2.10),(near,.90)):
+        found=False
+        for path in pool:
+            try:a=np.asarray(path['points_xy_m'],float)+[CAMERA_X,0.]
+            except (KeyError,ValueError,TypeError):continue
+            q=straight_fit(a,min_end=end)
+            if q is None or abs(q[0]-fit[0])>.035 or abs(q[1]-fit[1])>.06:continue
+            if not base_matches(a,fit):continue
+            x=a[(a[:,0]>=.25)&(a[:,0]<=2.35),0]
+            if np.max(np.diff(x))>.15:continue
+            found=True
+            break
+        if not found:return False
+    return True
+
 def corroborated_entry_prefix(a,near):
     """Only for a fully observed transition prefix, not a blind short guide.
 
@@ -309,6 +326,7 @@ class SingleTargetOvertakeTrial:
         if target_count not in (1,2,3,10):raise ValueError('invalid scripted target count')
         if early_pass and target_count!=10:raise ValueError('early pass requires ten simulated targets')
         self.predictor=None
+        self.pending_entry=None
         self.early_pass=early_pass
         self.early_gap_attempts=0
         self.reset_early_gap()
@@ -369,7 +387,7 @@ class SingleTargetOvertakeTrial:
         self.reset_early_gap()
         self.stall_since=None;self.stall_elapsed_s=0.;self.stall_adjacent=False
         self.gap_open_since=None
-    def observe_stall(self,v,w,state,stamp,follow,wide,yellow,guard,front_gap):
+    def observe_stall(self,v,w,state,stamp,follow,wide,yellow,guard,front_gap,near=()):
         """Observe a blocked current corridor and a parallel adjacent stripe.
         Short current observations can authorize deceleration only, not steering.
         No lead speed/identity or rear clearance is inferred from missing returns.
@@ -396,6 +414,7 @@ class SingleTargetOvertakeTrial:
                 d=q[0]-current[0]
                 if self.predictor is not None and (
                     (self.predictor.origin is not None and self.predictor.direction*d<=0)
+                    or (self.predictor.short_candidate and not confirmed_target(q,wide,near))
                     or self.predictor.conflicts(q)):
                     continue
                 if adjacent_available(q,current,yellow,guard):
@@ -430,7 +449,19 @@ class SingleTargetOvertakeTrial:
         # Final C1 braking may still reduce the speed immediately if needed.
         cap=min(v,max(self.GAP_OPEN_SPEED,previous_speed-self.GAP_OPEN_DECEL*dt))
         return cap,cap*w/v,state
+    def cancel_pending_entry(self):
+        if self.pending_entry is None:return
+        self.pending_entry=None
+        self.phase='FOLLOW'
+        self.path=self.last_fit=self.target_signature=self.pending_signature=None
+        self.centered_time=self.prepared=0.
+        self.completion_pending=False
+        self.reset_stall()
+        self.reason='ENTRY_NOT_ISSUED'
+        self.predictor.counts['entry_cancelled']+=1
+
     def pause_for_sensor_loss(self):
+        self.cancel_pending_entry()
         # The next command must come from freshly validated ordinary camera
         # control, never a stale transition or an interrupted completion.
         if self.phase not in ('FOLLOW','MERGE_FOLLOW'):
@@ -541,6 +572,8 @@ class SingleTargetOvertakeTrial:
         elif len(p)>=3 and self.front_proxy is not None:
             self.front_proxy=max(self.front_proxy,float(p[:,0].max())+.55)
     def update(self,v,w,state,*,stamp,wide,follow,yellow,guard,age,delta,previous_speed,near=()):
+        # An unacknowledged proposal must never survive to the next frame.
+        self.cancel_pending_entry()
         raw_dt=.03 if self.last_stamp is None else (stamp-self.last_stamp)/1e9
         dt=max(0.,min(.10,raw_dt))
         self.last_stamp=stamp;self.path=None;self.completion_pending=False;self.recovery_pending=False;self.recovery_follow=None
@@ -561,6 +594,14 @@ class SingleTargetOvertakeTrial:
         if prediction is not None and prediction.origin is not None and self.phase in ('PASSING','FOLLOW','PREPARE'):
             original=[q for q in guides(wide) if same_lane_signature(prediction.origin,lane_signature(yellow,q))]
             prediction.return_check(len(original)==1,original[0] if original else None)
+        if prediction is not None and self.phase in ('FOLLOW','PREPARE') and prediction.short_candidate:
+            current=straight_fit(follow)
+            if current is not None and any(.32<=abs(q[0]-current[0])<=.58 and
+                    confirmed_target(q,wide,near) for q in guides(wide,2.10)):
+                prediction.counts[prediction.reason]-=1
+                prediction.allowed=True
+                prediction.reason='LOCAL_CONFIRMED_TARGET'
+                prediction.counts[prediction.reason]+=1
         if prediction is not None and self.phase in ('FOLLOW','PREPARE') and not prediction.allowed:
             self.reset_stall()
             self.phase='FOLLOW';self.prepared=0.;self.reason=prediction.reason
@@ -577,7 +618,7 @@ class SingleTargetOvertakeTrial:
         if self.phase in ('FOLLOW','PREPARE'):
             if self.target_count==10 and state=='TRACKING' and v>0 and follow is not None:
                 front_gap=observed_front_conflict(guard,follow,w/v);front_checked=True
-            fits=self.observe_stall(v,w,state,stamp,follow,wide,yellow,guard,front_gap)
+            fits=self.observe_stall(v,w,state,stamp,follow,wide,yellow,guard,front_gap,near)
         else:self.reset_stall()
         # Ordinary driving does not fit adjacent stripes or generate an
         # overtaking path until the current forward corridor is obstructed.
@@ -691,7 +732,9 @@ class SingleTargetOvertakeTrial:
                 rejection=adjacent_rejection(fit,current,yellow,guard,detail=detail)
                 if rejection is None and prediction is not None:
                     # Check the full observed lateral move including front overhang.
-                    if not any(abs(q[0]-fit[0])<.035 and abs(q[1]-fit[1])<.06
+                    if prediction.short_candidate and not confirmed_target(fit,wide,near):
+                        rejection='TARGET_NOT_CONFIRMED'
+                    elif not any(abs(q[0]-fit[0])<.035 and abs(q[1]-fit[1])<.06
                                for q in guides(wide,2.05)):
                         rejection='SHORT_TARGET_GUIDE'
                 if rejection is None and prediction is not None and prediction.origin is not None:
@@ -748,12 +791,14 @@ class SingleTargetOvertakeTrial:
                 if origin is None:
                     self.phase='FOLLOW';self.reason='FOLLOW_ORIGIN_UNKNOWN'
                     return v,w,state
-                prediction.begin(origin,1 if d>0 else -1)
+                self.pending_entry=(origin,1 if d>0 else -1)
             self.candidate_generated+=1
             self.last_fit=fit;self.path=plan
             self.target_signature=lane_signature(yellow,fit);self.pending_signature=None
             self.side=1 if d>0 else -1;self.spacing=abs(d)
-            self.phase='CHANGING';self.started+=1;self.centered=0;self.centered_time=0.;self.blocked_since=None
+            self.phase='CHANGING'
+            if prediction is None:self.started+=1
+            self.centered=0;self.centered_time=0.;self.blocked_since=None
             self.front_proxy=None;self.side_scans=0;self.last_scan=None
         elif self.path is None:
             # Prefer the same wide stripe; if the long fit disappears, use
@@ -772,6 +817,9 @@ class SingleTargetOvertakeTrial:
             if not options:
                 return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'TARGET_GUIDE_LOST')
             fit=options[0]
+            if prediction is not None and self.phase=='CHANGING' and (
+                    prediction.seq!=guard.seq or prediction.conflicts(fit,include_lead=True)):
+                return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'UPDATED_TRAFFIC_CONFLICT')
             path=transition(*fit,horizon=local[1] if local is not None else .90 if short else 1.65)
             if not self.safe(path,yellow,guard,required=1):
                 if self.phase=='PASSING':
@@ -875,9 +923,27 @@ class SingleTargetOvertakeTrial:
             if self.command_arc_clearance<.13:
                 self.arc_blocked_frames+=1
                 return self.abort_or_wait(v,w,state,follow,yellow,guard,previous_speed,near,dt,'COMMAND_ARC_OBSTACLE_CLEARANCE')
+        if self.pending_entry is not None and k*self.side<=0:
+            self.cancel_pending_entry()
+            return self.wait('ENTRY_DIRECTION_UNCONFIRMED')
         self.blocked_since=None;self.commanded_frames+=1
         return speed,speed*k,'TRACKING'
-    def confirm_command(self,accepted,speed,state,dt):
+    def confirm_command(self,accepted,speed,state,dt,yaw_rate=0.):
+        if self.predictor is not None:
+            interrupted=not accepted or state in ('STALE_FRAME','COMMAND_REJECTED','LIDAR_UNAVAILABLE','LIDAR_RECOVERY_WAIT')
+            if self.pending_entry is not None:
+                origin,direction=self.pending_entry
+                if (not interrupted and self.phase=='CHANGING' and self.path is not None
+                        and state=='TRACKING' and speed>0 and yaw_rate*direction>0):
+                    self.predictor.begin(origin,direction)
+                    self.pending_entry=None
+                    self.started+=1
+                else:
+                    self.cancel_pending_entry()
+            if interrupted:
+                if self.phase in ('CHANGING','PASSING','PREPARE'):
+                    self.pause_for_sensor_loss()
+                self.predictor.reset()
         # Never accumulate a 5 s blockage across rejected or stale commands.
         if self.target_count==10 and (not accepted or state in ('STALE_FRAME','COMMAND_REJECTED','LIDAR_UNAVAILABLE','LIDAR_RECOVERY_WAIT')):
             self.reset_stall()

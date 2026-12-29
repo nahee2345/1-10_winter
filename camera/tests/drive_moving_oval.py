@@ -194,16 +194,30 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                                 if branch_control is not None:branch_control.v=0.;branch_control.stamp=None
                                 if overtake_trial is not None:
                                     overtake_trial.pause_for_sensor_loss()
+                                if predictor is not None:
+                                    predictor.reset()
+                                    previous_yaw_command=0.
                                 last_pose_watchdog=dict(frame=count,ready=bool(ready),pose_age_ms=float(pose_times[1])/1e6,last_stamp_ns=monitor.last_stamp)
                                 (root/'supervisor_watchdog.json').write_text(json.dumps(last_pose_watchdog,indent=2))
                                 print('SUPERVISOR_POSE_WAIT',last_pose_watchdog,flush=True)
                             waited=now-pose_wait_since
                             pose_wait_max_s=max(pose_wait_max_s,waited)
-                            if gate_status=='TIMEOUT' or waited>=2.:end='SUPERVISOR_POSE_TIMEOUT';break
+                            if gate_status=='TIMEOUT' or waited>=2.:
+                                last_pose_watchdog.update(wait_s=waited,final_ready=bool(ready),
+                                    final_age_ms=float(pose_times[1])/1e6,final_stamp_ns=int(pose_times[0]),
+                                    recovery_samples=pose_gate.samples,since_last_read_ms=(now-last_frame)*1000)
+                                (root/'supervisor_watchdog.json').write_text(json.dumps(last_pose_watchdog,indent=2))
+                                end='SUPERVISOR_POSE_TIMEOUT';break
                         time.sleep(.005);continue
                 if not lib.bridge_read(handle,rgb.ctypes.data,info,last):
                     if time.monotonic()-last_frame>.25:
                         lib.bridge_command(handle,0.,0.,0,0)
+                        if predictor is not None and last_maneuver_stamp is not None:
+                            predictor.reset()
+                            overtake_trial.pause_for_sensor_loss()
+                            previous_yaw_command=0.
+                            controller.speed=0.
+                            last_maneuver_stamp=None
                         if count and time.monotonic()-last_frame>2:end='IMAGE_TIMEOUT';break
                     time.sleep(.002);continue
                 received=time.monotonic_ns();seq,stamp,age,bad=info;last=seq;last_frame=time.monotonic()
@@ -212,6 +226,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 if start_stamp is None:start_stamp=stamp
                 if (stamp-start_stamp)/1e9>=seconds:end='TIME_LIMIT';break
                 if age>150_000_000:
+                    if predictor is not None:
+                        predictor.reset()
+                        overtake_trial.pause_for_sensor_loss()
                     if merge_priority is not None:merge_priority.reset()
                     previous_yaw_command=0.
                     lib.bridge_command(handle,0.,0.,seq,age);controller.speed=0.
@@ -381,15 +398,13 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                 command_ok=lib.bridge_command(handle,v,w,seq,age)
                 if not command_ok:v=w=0.;state='COMMAND_REJECTED';controller.speed=0.
                 if not command_ok and branch_control is not None:branch_control.v=0.;branch_control.stamp=None
-                if predictor is not None and (not command_ok or state in ('STALE_FRAME','LIDAR_UNAVAILABLE')):
-                    predictor.reset()
                 previous_yaw_command=w if command_ok else 0.
                 if brake_guard is not None:brake_guard.confirm(v if command_ok else 0.,w if command_ok else 0.)
                 if merge_priority is not None:merge_priority.confirm(bool(command_ok),v)
                 if overtake_trial is not None:
                     dt_confirm=(stamp-last_maneuver_stamp)/1e9 if last_maneuver_stamp is not None else 0.
                     last_maneuver_stamp=stamp
-                    overtake_trial.confirm_command(command_ok and 0<dt_confirm<=.15,v,state,dt_confirm)
+                    overtake_trial.confirm_command(command_ok and 0<dt_confirm<=.15,v,state,dt_confirm,w)
                     controller.trial_overtake_reason=overtake_trial.reason
                 if traffic_start_required and not traffic_start_released:
                     # A safe zero command caused by a detected obstacle also confirms
@@ -494,7 +509,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
         result.update(required_laps=int(os.environ.get('TT02_REQUIRED_LAPS','2')) if seconds>=150 else 0,trial_timeout_s=seconds,monitor_publish_fps=publish_hz)
     if branch_control is not None:result.update(branch_selected_frames=branch_control.selected,branch_recovery_frames=branch_control.recovered,tight_guard_frames=branch_control.guarded,merge_raster_confirmed_frames=branch_control.raster_confirmed_frames,merge_fast_branch_frames=branch_control.fast_branch_frames,merge_reseed_attempts=branch_control.reseed_attempts,merge_reseed_frames=branch_control.reseed_frames,merge_common_prefix_frames=branch_control.common_frames,merge_near_only_attempts=branch_control.near_only_attempts,merge_near_only_frames=branch_control.near_only_frames,merge_raw_attempts=branch_control.raw_attempts,merge_raw_frames=branch_control.raw_frames,merge_raw_joined_frames=branch_control.raw_joined_frames,merge_preview_frames=branch_control.preview_frames,merge_raw_preview_frames=branch_control.preview_raw_frames)
     if yellow_guard is not None:result.update(yellow_guard.evidence())
-    if predictor is not None:result.update(predictor.evidence())
+    if predictor is not None:
+        result.update(predictor.evidence(),predictive_pose_watchdog=last_pose_watchdog)
     if brake_guard is not None:result.update(brake_guard.evidence())
     if speed6:result.update(pace_observed_corner_ceiling_kmh=OBSERVED_PACE_CORNER_MAX*3.6,pace_observed_corner_min_support_m=OBSERVED_PACE_CORNER_SUPPORT,pace_eligible_frames=pace_gate.enabled_frames,pace_blocked_frames=pace_gate.blocked_frames,pace_last_gate_reason=pace_gate.reason,pace_gate_reason_counts=pace_gate.reason_counts,pace_lateral_ignored_frames=pace_gate.lateral_ignored_frames)
     from direct_receiver_fps import input_metrics

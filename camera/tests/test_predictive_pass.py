@@ -35,11 +35,11 @@ class Predictions(unittest.TestCase):
         self.p.observe(stamp,self.g,age,.03,ego,0.,self.a,preview,curve,merge)
         return stamp
 
-    def drive(self,i,gap,ego=.8,**kw):
+    def drive(self,i,gap,ego=.8,near=(),**kw):
         stamp = self.frame(i,gap,ego,**kw)
         return self.t.update(1.2,0.,'TRACKING',stamp=stamp,wide=self.wide,
                              follow=self.a,yellow=self.yellow,guard=self.g,
-                             age=.03,delta=.03,previous_speed=ego)
+                             age=.03,delta=.03,previous_speed=ego,near=near)
 
     def test_speed_and_relative_motion(self):
         for i in range(6):
@@ -73,7 +73,8 @@ class Predictions(unittest.TestCase):
         self.assertLess(v,.8)
         self.assertEqual(w,0.)
         for i in range(5,16):
-            self.drive(i,.53+.05*(i-4),ego=.3)
+            v,w,state=self.drive(i,.53+.05*(i-4),ego=.3)
+            self.t.confirm_command(True,v,state,.1,w)
             if self.t.phase=='CHANGING':
                 break
         self.assertEqual(self.t.phase,'CHANGING')
@@ -87,6 +88,85 @@ class Predictions(unittest.TestCase):
         self.assertEqual(self.p.reason,'FOLLOW_DEADLINE')
         self.assertEqual(self.t.started,0)
         self.assertEqual(self.t.gap_open_attempts,0)
+
+    def propose(self,**kw):
+        for i in range(4):
+            out=self.drive(i,1.321+.064*(3-i),ego=1.2,**kw)
+        return out
+
+    def test_rejected_or_stopped_entry(self):
+        for accepted,state in ((False,'COMMAND_REJECTED'),(True,'LIDAR_OBSTACLE_STOP'),
+                               (True,'STALE_FRAME'),(True,'OVERTAKE_WAIT')):
+            self.setUp()
+            self.propose()
+            self.assertIsNotNone(self.t.pending_entry)
+            self.assertIsNone(self.p.origin)
+            self.t.confirm_command(accepted,0.,state,.1,0.)
+            self.assertEqual(self.t.phase,'FOLLOW')
+            self.assertIsNone(self.t.path)
+            self.assertIsNone(self.p.origin)
+            self.assertEqual(self.p.counts['entries'],0)
+            self.assertEqual(self.t.started,0)
+
+    def test_guarded_entry_and_interruption(self):
+        self.a=np.column_stack((np.linspace(.30,1.7114,40),np.zeros(40)))
+        near=[dict(points_xy_m=p['points_xy_m'][:24]) for p in self.wide]
+        self.wide=[dict(points_xy_m=p['points_xy_m'][:100]) for p in self.wide]
+        v,w,state=self.propose(preview=1.7114,near=near)
+        self.assertEqual(self.p.reason,'LOCAL_CONFIRMED_TARGET')
+        self.assertAlmostEqual(self.p.closing,.64)
+        self.assertAlmostEqual(self.p.lead,.56)
+        v,w=self.p.limit(v,w)
+        v,w,state=self.g.apply(v,w,state,.03,.03,self.t.path,1.2)
+        self.t.confirm_command(True,v,state,.1,w)
+        self.assertEqual(self.t.started,1)
+        self.assertEqual(self.p.counts['entries'],1)
+        origin=self.p.origin
+        self.assertIsNotNone(origin)
+        self.t.confirm_command(False,0.,'COMMAND_REJECTED',.1)
+        self.assertEqual(self.t.phase,'MERGE_FOLLOW')
+        self.assertIsNone(self.t.path)
+        self.assertEqual(self.p.origin,origin)
+        self.assertEqual(self.p.return_reason,'HOLD_TRACK_LOST')
+
+    def test_short_preview_requires_matching_target(self):
+        for kw in (dict(),dict(near=self.wide[:1]),dict(near=self.wide,merge=2.),
+                   dict(near=self.wide,curve=1.9),dict(near=self.wide,extra=[(1.,.45)])):
+            self.setUp()
+            self.propose(preview=1.7114,**kw)
+            self.assertIsNone(self.t.pending_entry)
+        self.setUp()
+        near=self.wide
+        self.wide=[dict(points_xy_m=p['points_xy_m'][:52]) for p in near]
+        self.propose(preview=1.7114,near=near)
+        self.assertIsNone(self.t.pending_entry)
+
+    def test_deadline_stays_with_track(self):
+        for i in range(41):
+            self.frame(i,1.)
+        self.assertFalse(self.p.allowed)
+        self.assertEqual(self.p.counts['deadline_follow'],1)
+        old=self.p.lead_id
+        for i in range(41,45):
+            self.frame(i,2.5)
+        self.assertNotEqual(self.p.lead_id,old)
+        self.assertTrue(self.p.allowed)
+
+    def test_new_conflict_during_change(self):
+        v,w,state=self.propose()
+        self.t.confirm_command(True,v,state,.1,w)
+        self.drive(4,1.26,ego=1.2,extra=[(2.2,.45)])
+        self.assertIsNone(self.t.path)
+        self.assertNotEqual(self.t.reason,'TRIAL_CHANGING')
+
+    def test_final_c1_stop(self):
+        v,w,state=self.propose()
+        self.g.points=np.array([[FRONT_EXTENT+.099,0.]])
+        v,w,state=self.g.apply(v,w,state,.03,.03,self.t.path,1.2)
+        self.assertEqual((v,w,state),(0.,0.,'LIDAR_OBSTACLE_STOP'))
+        self.t.confirm_command(True,v,state,.1,w)
+        self.assertIsNone(self.p.origin)
+        self.assertEqual(self.t.started,0)
 
     def test_lateral_prediction(self):
         for i in range(5):
@@ -144,6 +224,19 @@ class Predictions(unittest.TestCase):
         self.assertTrue(self.p.conflicts((.45,0.)))
         self.assertTrue(self.p.conflicts((-.45,0.)))
 
+    def test_multiple_targets_cannot_authorize_blind_return(self):
+        self.p.lead_id=1
+        self.p.begin((.225,.675),1)
+        self.p.lead_id=2
+        self.p.begin((.675,.225),1)
+        self.assertEqual(self.p.origin,(.225,.675))
+        self.p.objects=[(2,-1.,-.45,.8,0.,-1.4,True)]
+        self.assertFalse(self.p.return_check(True,(-.45,0.)))
+        self.assertEqual(self.p.return_reason,'HOLD_TRACK_LOST')
+        self.p.objects.append((1,.1,-.45,.8,0.,-.3,True))
+        self.assertFalse(self.p.return_check(True,(-.45,0.)))
+        self.assertEqual(self.p.return_reason,'HOLD_PASS_UNCONFIRMED')
+
     def test_rear_blind_and_original_identity(self):
         for i in range(5):
             self.frame(i)
@@ -153,6 +246,9 @@ class Predictions(unittest.TestCase):
         self.assertFalse(self.p.return_check(True,(-.45,0.)))
         self.assertEqual(self.p.return_reason,'HOLD_PASS_UNCONFIRMED')
         self.p.objects=[(self.p.passed_id,-1.,-.45,.8,0.,-1.4,True)]
+        self.assertFalse(self.p.return_check(True,(-.45,0.)))
+        self.assertEqual(self.p.return_reason,'HOLD_RETURN_TRAFFIC')
+        self.p.objects=[(self.p.passed_id,-9.,-.45,0.,0.,-9.4,True)]
         self.assertFalse(self.p.return_check(True,(-.45,0.)))
         self.assertEqual(self.p.return_reason,'HOLD_REAR_UNKNOWN')
         self.p.reset()
