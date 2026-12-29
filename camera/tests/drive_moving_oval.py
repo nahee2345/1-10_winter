@@ -55,6 +55,9 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
     speed6=pace=='1'
     shadow_prefix=os.environ.get('TT02_OVERTAKE_SHADOW','0')=='1'
     brake_envelope=os.environ.get('TT02_BRAKE_ENVELOPE','0')=='1'
+    early_pass=os.environ.get('TT02_EARLY_PASS','0')=='1'
+    if early_pass and not (brake_envelope and os.environ.get('TT02_EXPERIMENTAL_OVERTAKE')=='1'):
+        raise ValueError('early pass requires the guarded brake trial')
     if brake_envelope and not (shadow_prefix and not speed6 and stage71 and direct_refine==12 and os.environ.get('TT02_TRAFFIC_COUNT')=='10' and os.environ.get('TT02_LIDAR_CONTROL')=='1' and os.environ.get('TT02_BOUNDARY_CONTROL')=='1' and os.environ.get('TT02_TRACK100M')=='1'):
         raise ValueError('brake envelope requires R12 ten-target C1 100m baseline')
     if shadow_prefix and (speed6 or direct_refine!=12 or os.environ.get('TT02_TRAFFIC_COUNT')!='10'):
@@ -88,7 +91,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
             if os.environ.get('TT02_TRAFFIC_MOVING')!='1' or fixture.get('target_count') not in (1,2,3,10) or fixture.get('target_static') is not False:
                 raise ValueError('experimental overtake requires 1, 2, 3 or 10 scripted moving Gazebo targets')
             from single_target_overtake_trial import SingleTargetOvertakeTrial
-            overtake_trial=SingleTargetOvertakeTrial(target_count=fixture['target_count'],shadow_prefix=shadow_prefix)
+            overtake_trial=SingleTargetOvertakeTrial(target_count=fixture['target_count'],shadow_prefix=shadow_prefix,early_pass=early_pass)
         lib.bridge_read_lidar.argtypes=[C.c_void_p,C.POINTER(C.c_double),C.POINTER(C.c_double),C.POINTER(C.c_int64),C.c_int64]
         lib.bridge_read_lidar.restype=C.c_int
         scan_ranges=(C.c_double*500)();scan_angles=(C.c_double*2)();scan_info=(C.c_int64*3)()
@@ -242,7 +245,7 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     merge_priority.observe(lidar_guard,age_s,delta_s,previous_speed,previous_yaw_command)
                 if branch_control is not None:
                     guard_start=time.perf_counter()
-                    yellow=observed_points(scales,near.resolution,wide.resolution) if yellow_guard is not None else None
+                    yellow=observed_points(scales,near.resolution,wide.resolution,wide_edges=early_pass) if yellow_guard is not None else None
                     near_observation=(scales[0]['result']['center'],scales[0]['valid'],near.resolution) if direct_refine in (4,5,6,7,8,9,10,11,12) else None
                     raw_observations=tuple((q['result']['center_raw'],q['valid'],res) for q,res in zip(scales,(near.resolution,wide.resolution))) if direct_refine in (8,9,10,11,12) and do_wide else None
                     priority_dt=.03 if branch_control.stamp is None else max(0.,min(.10,(stamp-branch_control.stamp)/1e9))

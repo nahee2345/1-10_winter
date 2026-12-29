@@ -588,6 +588,73 @@ class RefineTests(unittest.TestCase):
         g.points=np.array([[1.2,.45]])
         self.assertEqual(g.apply(.8,0.,'TRACKING',.05,.05,previous_speed=1.5),
                          (.8,0.,'TRACKING'))
+    def test_early_gap_requires_new_scans_and_rechecks_before_steering(self):
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        from c1_follow_guard import C1FollowGuard
+        x=np.linspace(.30,2.4,100)
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist())
+        yellow=np.vstack((line(-.225,.20,1.55),line(.675,.20,1.55)))
+        g=C1FollowGuard();g.valid=True
+        def step(t,i,px=.90,blocked=False,age=.05,freeze=False):
+            g.seq=1 if freeze else i+1
+            g.points=np.column_stack((np.full(9,px),np.linspace(-.125,.125,9)))
+            if blocked:g.points=np.vstack((g.points,[[1.2,.45]]))
+            return t.update(1.2,0.,'TRACKING',stamp=1_000_000_000+i*100_000_000,
+                            wide=[guide(0.),guide(.45)],follow=np.column_stack((x,np.zeros_like(x))),
+                            yellow=yellow,guard=g,age=age,delta=.05,previous_speed=.45)
+        for enabled,wait in ((False,50),(True,10)):
+            t=SingleTargetOvertakeTrial(10,early_pass=enabled)
+            for i in range(wait):self.assertEqual(step(t,i),(1.2,0.,'TRACKING'))
+            v,w,_=step(t,wait)
+            self.assertAlmostEqual(v,.37);self.assertEqual(w,0.)
+            self.assertEqual(t.early_gap_attempts,int(enabled))
+            self.assertIsNone(t.path)
+            self.assertGreater(step(t,wait+1,px=1.40)[1],0.)
+            self.assertEqual(t.phase,'CHANGING')
+            self.assertGreaterEqual(t.command_arc_clearance,.13)
+        for mode in ('stale','blocked','repeat','rejected','opening'):
+            t=SingleTargetOvertakeTrial(10,early_pass=True)
+            for i in range(12):
+                step(t,i,px=1.10 if mode=='opening' and i>=6 else .90,
+                     age=.30 if mode=='stale' and i==6 else .05,
+                     blocked=mode=='blocked' and i==6,freeze=mode=='repeat')
+                if i==6 and mode=='rejected':t.confirm_command(False,0.,'COMMAND_REJECTED',.10)
+            self.assertEqual(t.gap_open_attempts,0,mode)
+            self.assertEqual(t.started,0,mode)
+        t=SingleTargetOvertakeTrial(10,early_pass=True)
+        for i in range(11):step(t,i)
+        self.assertEqual(step(t,11,px=1.40,blocked=True)[1],0.)
+        self.assertIsNone(t.path)
+        with self.assertRaises(ValueError):SingleTargetOvertakeTrial(1,early_pass=True)
+
+    def test_early_pass_uses_only_visible_outer_yellow_edges(self):
+        from yellow_envelope_control import observed_points
+        from single_target_overtake_trial import SingleTargetOvertakeTrial
+        from c1_follow_guard import C1FollowGuard
+        near=np.zeros((400,640),np.uint8);wide=np.zeros((700,600),np.uint8)
+        near[:,410:412]=255
+        wide[455:520,74:76]=255
+        scales=[dict(result=dict(yellow=a)) for a in (near,wide)]
+        x=np.linspace(.30,2.4,100)
+        def guide(y):return dict(points_xy_m=np.column_stack((x-.1285,np.full_like(x,y))).tolist())
+        def run(enabled,blocked=False):
+            p=observed_points(scales,.0025,.005,wide_edges=enabled)
+            g=C1FollowGuard();g.valid=True
+            g.points=np.column_stack((np.full(9,1.70),np.linspace(-.125,.125,9)))
+            if blocked:g.points=np.vstack((g.points,[[1.2,.45]]))
+            t=SingleTargetOvertakeTrial(10,early_pass=enabled)
+            cmd=t.update(1.2,0.,'TRACKING',stamp=1_000_000_000,wide=[guide(0.),guide(.45)],
+                         follow=np.column_stack((x,np.zeros_like(x))),yellow=p,guard=g,
+                         age=.05,delta=.05,previous_speed=1.2)
+            return t,cmd
+        self.assertEqual(run(False)[0].phase,'FOLLOW')
+        t,cmd=run(True)
+        self.assertEqual(t.phase,'CHANGING');self.assertGreater(cmd[1],0.)
+        self.assertGreaterEqual(t.command_arc_clearance,.13)
+        self.assertEqual(run(True,True)[0].phase,'FOLLOW')
+        wide.fill(0)
+        self.assertEqual(run(True)[0].phase,'FOLLOW')
+
     def test_fleet_gap_open_and_recheck_swept_path(self):
         from c1_follow_guard import C1FollowGuard
         from single_target_overtake_trial import SingleTargetOvertakeTrial

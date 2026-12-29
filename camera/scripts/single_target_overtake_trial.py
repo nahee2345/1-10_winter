@@ -305,8 +305,12 @@ class SingleTargetOvertakeTrial:
     TARGET_MAX=1.0
     EGO_FACTOR=.80
     RETURN_FRONT_LIMIT=-REAR_EXTENT-.10-.15
-    def __init__(self,target_count=1,*,shadow_prefix=False):
+    def __init__(self,target_count=1,*,shadow_prefix=False,early_pass=False):
         if target_count not in (1,2,3,10):raise ValueError('invalid scripted target count')
+        if early_pass and target_count!=10:raise ValueError('early pass requires ten simulated targets')
+        self.early_pass=early_pass
+        self.early_gap_attempts=0
+        self.reset_early_gap()
         self.target_count=target_count
         if shadow_prefix and target_count!=10:raise ValueError('shadow prefix requires the ten-target simulation')
         self.shadow_prefix=bool(shadow_prefix);self.shadow_last_scan=None;self.shadow_counts={}
@@ -342,7 +346,26 @@ class SingleTargetOvertakeTrial:
         if current is None and self.target_count==10 and previous_speed<=.80 and abs(k)<=.35:
             current=straight_fit(follow,min_end=.90)
         return current
+    def reset_early_gap(self):
+        self.early_since=None;self.early_scan=None;self.early_samples=0
+        self.early_sides=set();self.early_gap=None;self.early_ready=False
+
+    def observe_early_gap(self,stamp,seq,gap,sides):
+        # Only start making room earlier. This timer never grants steering.
+        # Require a persistent side and a short, stable gap across new scans.
+        if gap>=self.FLEET_ENTRY_GAP or not sides:
+            self.reset_early_gap();return
+        if (self.early_since is None or not self.early_sides.intersection(sides)
+                or abs(gap-self.early_gap)>.06 or seq<self.early_scan):
+            self.reset_early_gap()
+            self.early_since=stamp;self.early_gap=gap;self.early_sides=sides.copy()
+        self.early_sides.intersection_update(sides)
+        if seq!=self.early_scan:
+            self.early_scan=seq;self.early_samples+=1
+        self.early_ready=self.early_samples>=8 and stamp-self.early_since>=1_000_000_000
+
     def reset_stall(self):
+        self.reset_early_gap()
         self.stall_since=None;self.stall_elapsed_s=0.;self.stall_adjacent=False
         self.gap_open_since=None
     def observe_stall(self,v,w,state,stamp,follow,wide,yellow,guard,front_gap):
@@ -364,7 +387,14 @@ class SingleTargetOvertakeTrial:
         # Parallel stripes with both boundaries currently supported; do not
         # request a gap at a narrowing, junction or unobserved adjacent corridor.
         pool=guides(wide)
-        if lane_signature(yellow,current) is None or not any(adjacent_available(q,current,yellow,guard) for q in pool):
+        if lane_signature(yellow,current) is None:
+            self.reset_stall();return pool
+        if self.early_pass:
+            sides={1 if q[0]>current[0] else -1 for q in pool if adjacent_available(q,current,yellow,guard)}
+            if not sides:
+                self.reset_stall();return pool
+            self.observe_early_gap(stamp,guard.seq,gap,sides)
+        elif not any(adjacent_available(q,current,yellow,guard) for q in pool):
             self.reset_stall();return pool
         self.stall_adjacent=True
         if self.stall_since is None:self.stall_since=stamp
@@ -375,10 +405,13 @@ class SingleTargetOvertakeTrial:
     def gap_open(self,v,w,state,stamp,previous_speed,dt):
         if not self.stall_adjacent:return v,w,state
         if self.gap_open_since is None and self.stall_elapsed_s<self.STALL_WAIT_NS/1e9:
-            self.reason='FOLLOW_WAIT_CLEARANCE_5S';return v,w,state
+            if not self.early_ready:
+                self.reason='FOLLOW_WAIT_CLEARANCE_5S';return v,w,state
         if stamp<self.gap_open_retry_after:
             self.reason='GAP_OPEN_COOLDOWN';return v,w,state
         if self.gap_open_since is None:
+            if self.early_ready and self.stall_elapsed_s<self.STALL_WAIT_NS/1e9:
+                self.early_gap_attempts+=1
             self.gap_open_since=stamp;self.gap_open_attempts+=1
         if stamp-self.gap_open_since>=self.GAP_OPEN_LIMIT_NS:
             self.reset_stall();self.gap_open_retry_after=stamp+1_000_000_000
@@ -836,6 +869,7 @@ class SingleTargetOvertakeTrial:
             experimental_return_completed=self.return_completed,
             experimental_stall_qualified_frames=self.stall_qualified_frames,experimental_stall_max_s=self.stall_max_s,
             experimental_command_arc_blocked_frames=self.arc_blocked_frames,
+            experimental_early_pass=self.early_pass,experimental_early_gap_attempts=self.early_gap_attempts,
             experimental_gap_open_attempts=self.gap_open_attempts,experimental_gap_open_frames=self.gap_open_frames,
             experimental_gap_open_timeouts=self.gap_open_timeouts,experimental_gap_open_to_change=self.gap_open_to_change,
             experimental_front_trigger_frames=self.front_trigger_frames,experimental_overtake_paths_activated=self.candidate_generated,

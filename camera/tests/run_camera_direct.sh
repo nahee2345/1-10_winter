@@ -2,7 +2,7 @@
 # Stage73 baseline, native Gazebo transport only; no ROS nodes or topic bridge.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-unset TT02_BRAKE_ENVELOPE TT02_OVERTAKE_SHADOW TT02_ROS2 TT02_CPU_CI TT02_DIRECT_DIAGNOSTIC TT02_ROS_IMAGE_BACKEND TT02_CORRIDOR_CONTROL TT02_STAGE75 TT02_STAGE77 TT02_WIDE_RANGE TT02_BATCH_ROOT TT02_TRAFFIC_CASE TT02_TRAFFIC_MOVING TT02_EXPERIMENTAL_OVERTAKE TT02_TRAFFIC_COUNT
+unset TT02_EARLY_PASS TT02_BRAKE_ENVELOPE TT02_OVERTAKE_SHADOW TT02_ROS2 TT02_CPU_CI TT02_DIRECT_DIAGNOSTIC TT02_ROS_IMAGE_BACKEND TT02_CORRIDOR_CONTROL TT02_STAGE75 TT02_STAGE77 TT02_WIDE_RANGE TT02_BATCH_ROOT TT02_TRAFFIC_CASE TT02_TRAFFIC_MOVING TT02_EXPERIMENTAL_OVERTAKE TT02_TRAFFIC_COUNT
 export TT02_VARIABLE_BRANCH=1 TT02_BOUNDARY_CONTROL=1
 export TT02_DIRECT_REFINE="${TT02_DIRECT_REFINE:-12}"
 case "$TT02_DIRECT_REFINE" in 0|1|2|3|4|5|6|7|8|9|10|11|12) ;; *) echo 'TT02_DIRECT_REFINE must be 0 through 12' >&2;exit 2;; esac
@@ -32,10 +32,10 @@ if [[ "$TT02_LIDAR_CONTROL" == 1 && ( ( "$TT02_DIRECT_REFINE" != 11 && "$TT02_DI
 fi
 case "${1:-normal}" in
   all) exec bash camera/tests/run_variable_four_maps.sh ;;
-  traffic-moving|traffic-moving-2|traffic-moving-3|traffic-moving-10|traffic-moving-10-pace|traffic-moving-10-shadow|traffic-moving-10-brake)
+  traffic-moving|traffic-moving-2|traffic-moving-3|traffic-moving-10|traffic-moving-10-pace|traffic-moving-10-shadow|traffic-moving-10-brake|traffic-moving-10-early)
     [[ "$TT02_LIDAR_CONTROL" == 1 ]] || { echo 'traffic requires active C1 guard' >&2;exit 2; }
     export TT02_TRAFFIC_CASE=same TT02_TRAFFIC_MOVING=1 TT02_EXPERIMENTAL_OVERTAKE=1
-    case "$1" in traffic-moving-10|traffic-moving-10-pace|traffic-moving-10-shadow|traffic-moving-10-brake) export TT02_TRAFFIC_COUNT=10;; traffic-moving-2) export TT02_TRAFFIC_COUNT=2;; traffic-moving-3) export TT02_TRAFFIC_COUNT=3;; *) export TT02_TRAFFIC_COUNT=1;; esac
+    case "$1" in traffic-moving-10|traffic-moving-10-pace|traffic-moving-10-shadow|traffic-moving-10-brake|traffic-moving-10-early) export TT02_TRAFFIC_COUNT=10;; traffic-moving-2) export TT02_TRAFFIC_COUNT=2;; traffic-moving-3) export TT02_TRAFFIC_COUNT=3;; *) export TT02_TRAFFIC_COUNT=1;; esac
     # Explicit experimental comparison mode: keep the successful baseline
     # command unchanged and use the existing fresh-scan/observed-guide pace gate.
     if [[ "$1" == traffic-moving-10-pace ]]; then
@@ -46,7 +46,8 @@ case "${1:-normal}" in
         [[ "$TT02_DIRECT_REFINE" == 12 && "$TT02_VEHICLE_PROFILE" == c1 ]] || { echo 'shadow trial requires R12 and c1' >&2;exit 2; }
         export TT02_SPEED6=0 TT02_OVERTAKE_SHADOW=1 TT02_REQUIRED_LAPS=10 TT02_TRAFFIC_SECONDS=1200
     fi
-    if [[ "$1" == traffic-moving-10-brake ]]; then
+    if [[ "$1" == traffic-moving-10-brake || "$1" == traffic-moving-10-early ]]; then
+        if [[ "$1" == traffic-moving-10-early ]]; then export TT02_EARLY_PASS=1; fi
         [[ "$TT02_DIRECT_REFINE" == 12 && "$TT02_VEHICLE_PROFILE" == c1 ]] || { echo 'brake trial requires R12 and c1' >&2;exit 2; }
         export TT02_SPEED6=0 TT02_OVERTAKE_SHADOW=1 TT02_BRAKE_ENVELOPE=1 TT02_REQUIRED_LAPS=10 TT02_TRAFFIC_SECONDS=1200
     fi
@@ -62,6 +63,5 @@ case "${1:-normal}" in
     python camera/tests/test_variable_branch_control.py
     python camera/tests/test_yellow_envelope_control.py
     exec bash camera/tests/run_track100m.sh "${1:-normal}" two-laps fast ;;
-  *) echo 'Use normal|bright|dark|mixed|all|traffic-same|traffic-adjacent|traffic-moving|traffic-moving-2|traffic-moving-3|traffic-moving-10|traffic-moving-10-pace|traffic-moving-10-shadow|traffic-moving-10-brake' >&2;exit 2 ;;
+  *) echo 'Use normal|bright|dark|mixed|all|traffic-same|traffic-adjacent|traffic-moving|traffic-moving-2|traffic-moving-3|traffic-moving-10|traffic-moving-10-pace|traffic-moving-10-shadow|traffic-moving-10-brake|traffic-moving-10-early' >&2;exit 2 ;;
 esac
-
