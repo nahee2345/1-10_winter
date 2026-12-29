@@ -5,7 +5,7 @@ No rear visibility certification. Never enable on hardware or multi-traffic.
 import math
 import numpy as np
 from stage60_camera_control import CAMERA_X,MAX_K,command as camera_command
-from c1_follow_guard import swept_gap,MAX_AGE,SAFETY_GAP,CREEP_MAX
+from c1_follow_guard import swept_gap,MAX_AGE,SAFETY_GAP,CREEP_AGE,creep_limit,creep_stop_travel
 from c1_core import FRONT_EXTENT,REAR_EXTENT,CAR_WIDTH
 from yellow_envelope_control import clearance as yellow_arc_clearance, X_MIN, X_MAX, HALF_WIDTH
 
@@ -242,6 +242,12 @@ def tracking_curvature(fit):
     look=.95
     y=offset+slope*look
     return float(np.clip(2*y/(look*look+y*y),-.95,.95))
+
+def creep_curvature(fit,limit):
+    # Keep the lead in the tracking corridor while accelerating. Use the
+    # same steering geometry for the motion forecast and issued command.
+    k=tracking_curvature(fit)
+    return math.copysign(min(abs(k),.035/limit),k)
 
 def boundary_support(yellow,fit,*,detail=None):
     # Straight boundary lines from currently observed pixels only.
@@ -492,17 +498,18 @@ class SingleTargetOvertakeTrial:
         cap=min(v,max(goal,previous_speed-self.GAP_OPEN_DECEL*dt))
         return cap,cap*w/v,state
     def creep_clear(self,fit,guard,previous_speed,age,delta):
-        if not (0<=previous_speed<=CREEP_MAX and max(age,abs(delta))<=.10
+        limit=creep_limit(self.predictor.gap)
+        if not (limit>0 and 0<=previous_speed<=limit+1e-12 and max(age,abs(delta))<=CREEP_AGE
                 and abs(fit[1])<=.12):return False
         forecast=self.predictor.opening_forecast(guard)
         if forecast is None:return False
         points,lead=forecast
-        k=tracking_curvature(fit)
+        k=creep_curvature(fit,limit)
         if abs(k)<.1:return False
         # Forecast the first 1.5 s of the actual steering arc, not the whole
         # pass. Inflate the lead's observed rear face to at least 25 cm.
         t=np.linspace(0.,1.5,31)
-        theta=k*CREEP_MAX*t
+        theta=k*max(previous_speed,self.predictor.ego,self.predictor.creep_target())*t
         c,s=np.cos(theta),np.sin(theta)
         y0=float(np.mean(points[:,1]))
         y=np.linspace(min(y0-.125,points[:,1].min()),max(y0+.125,points[:,1].max()),31)
@@ -1015,7 +1022,10 @@ class SingleTargetOvertakeTrial:
         if self.path[-1,0]<1.0:limit=min(limit,.60)
         speed=min(limit,max(0.,previous_speed)+.8*dt)
         if self.creep_seq is not None:
-            speed=min(speed,CREEP_MAX,v)
+            ceiling=creep_limit(prediction.gap)
+            if ceiling<=0:return self.wait('CLOSE_INVALID_GAP')
+            k=creep_curvature(self.last_fit,ceiling)
+            speed=min(speed,prediction.creep_target(),v)
             self.reason='CLOSE_PREDICTED_PREFIX'
         if speed<=0:return self.wait('WAIT_SPEED_RAMP')
         # Check actual commanded arc against the conservative yellow envelope,
@@ -1048,7 +1058,11 @@ class SingleTargetOvertakeTrial:
             s=max(previous_speed,speed)
             # Creep validates a short executable prefix against frozen
             # points plus the independent all-point C1 stop bound.
-            horizon=.04 if self.creep_seq is not None else min(1.65,max(.35,s*.35+s*s/3.+.15))
+            if self.creep_seq is not None:
+                # Check the complete braking arc even at the maximum scan age.
+                horizon=max(.04,creep_stop_travel(max(s,prediction.ego),CREEP_AGE))
+            else:
+                horizon=min(1.65,max(.35,s*.35+s*s/3.+.15))
             q=np.linspace(0.,horizon,50)
             arc=np.column_stack((q if abs(k)<1e-8 else np.sin(k*q)/k,
                                  np.zeros_like(q) if abs(k)<1e-8 else (1-np.cos(k*q))/k))
@@ -1077,6 +1091,9 @@ class SingleTargetOvertakeTrial:
                     self.started+=1
                 else:
                     self.cancel_pending_entry()
+            if (self.creep_id is not None and self.creep_seq is not None
+                    and not interrupted and state=='TRACKING' and speed>0):
+                self.predictor.close_peak=max(self.predictor.close_peak,float(speed))
             if self.creep_id is not None and (speed<=0 or state!='TRACKING' or interrupted):
                 self.pause_for_sensor_loss()
             if interrupted:

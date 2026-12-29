@@ -378,7 +378,8 @@ def run(root,seconds,speed=.30,accuracy=False,stage66=False,baseline=False,stage
                     age_s+=max(0.,time.monotonic()-lidar_read_wall)-max(0.,scan_age_elapsed)
                     lidar_age_ms=age_s*1000 if np.isfinite(age_s) else None
                     v,w,state=lidar_guard.apply(v,w,state,age_s,delta_s,controller.follow_points,previous_speed,
-                        creep_seq=overtake_trial.creep_seq if predictor is not None and not priority_active else None)
+                        creep_seq=overtake_trial.creep_seq if predictor is not None and not priority_active else None,
+                        creep_ego=predictor.ego if predictor is not None else 0.)
                     post_final_lidar_speed=v
                     if state=='LIDAR_UNAVAILABLE':
                         scan_gate.update(time.monotonic(),lidar_guard,age_s,delta_s)
